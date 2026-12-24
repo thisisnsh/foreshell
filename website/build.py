@@ -192,6 +192,7 @@ def build(out):
     (out / "img/logo.svg").write_text(art("logo").replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"').replace("><path", '><path fill="#fff" d="M0 0h32v32H0z"/><path', 1))
     (out / "style.css").write_text(CSS)
     (out / "site.js").write_text(JS)
+    shutil.copy(HERE / "llms.txt", out)
     for n in PAGES:
         meta, body = load(n)
         e = lambda k: html.escape(meta[k])

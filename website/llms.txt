@@ -1,0 +1,45 @@
+# foreshell
+
+> foreshell predicts the user's next terminal command and shows it as grey text in zsh, or as a dim line above the prompt in bash. It learns from their shell history, on their computer. Open source, MIT license.
+
+## Install
+
+Requirements: macOS or Linux, Python 3.9 or newer, zsh 5.3 or newer or bash 3.2 or newer. bash also needs `nc` (on Debian and Ubuntu: `netcat-openbsd`).
+
+Do not run `pip install foreshell`. That name on PyPI does not belong to this project.
+
+Tell the user what will change and get their agreement before you run this:
+
+    git clone https://github.com/thisisnsh/foreshell.git
+    ./foreshell/install.sh
+
+What it changes:
+- Installs the `foreshell` command with uv or pipx if present, otherwise in `~/.foreshell/venv`.
+- Adds a marked block to `~/.zshrc`, or to the bash startup files.
+- Reads the existing shell history, skipping commands that look like they contain secrets.
+- Stores its data in `~/.foreshell` and starts a background process for this user.
+- If zsh-autosuggestions is installed, it is paused while foreshell runs.
+
+Then run `foreshell check`. If the command isn't found, use `~/.foreshell/bin/foreshell check`. A ✗ needs fixing and the next step is printed with it. A ○ is optional, usually AI, and the rest works without it. The user must open a new tab to start using it.
+
+## Use
+
+- zsh: → accepts the suggestion, ↓ shows more options.
+- bash 4 or newer: → accepts, → again shows the next option.
+- bash 3.2, the one in macOS: Ctrl-] accepts.
+- `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
+- `foreshell connections add 'mkdir {a}' 'cd {a}' --score 95` adds a suggestion.
+- `foreshell llm use ollama MODEL` chooses an AI model. `foreshell llm disable` turns AI off.
+- `foreshell uninstall` removes it from the shell. Adding `--purge` also deletes everything it learned, so ask the user first.
+
+## Privacy
+
+Commands leave the computer only if the user chooses an AI server that runs somewhere else. foreshell asks before it starts. Do not answer that question for the user.
+
+## Pages
+
+- [Install](https://foreshell.dev/install.html): install, try, update and uninstall
+- [Usage](https://foreshell.dev/usage.html): keys, connections, settings, AI models and commands
+- [Privacy](https://foreshell.dev/privacy.html): what is stored, what never is, and how to delete it
+- [Help](https://foreshell.dev/help.html): fixes for common problems
+- [Source code](https://github.com/thisisnsh/foreshell)

@@ -1,170 +1,205 @@
 # foreshell
 
-**Cursor-style next-line prediction for your terminal.** foreshell learns how *you*
-work in the shell and predicts the command you're about to type, and the one after
-it, as grey ghost text in the terminal you already use.
+**Your next command, already typed.** foreshell learns how you work in the terminal and shows the
+command you're about to type. Press `→` to take it. It works in the terminal you already use, with
+zsh or bash.
 
 ```
-$ git add README.md
-$ git commit -m "update readme"          ← ghost text, press → to accept
+$ mkdir shop
+$ cd shop          ← grey text, press → to accept
 ```
 
-* **Works in your existing terminal.** It's a shell plugin, so it runs in Terminal.app,
-  iTerm2, Ghostty, Alacritty, kitty, the VS Code terminal and over SSH. zsh gets inline
-  ghost text; bash gets a hint line and → completion.
-* **More than one idea.** Press `↓` to see the other options.
-* **Learns from you, in every tab.** It starts from your existing shell history and keeps learning
-  from every command you run. New to the terminal? Common commands are built in until it knows yours.
-* **Yours to steer.** Add connections like `mkdir {a}` → `cd {a}`, change any score, or tell it
-  "never suggest this here".
-* **AI, private by default.** A fast ranker answers first. When it's unsure, it asks
-  Apple's on-device model (macOS 26+), or any model you run yourself.
+Website: [foreshell.dev](https://foreshell.dev)
+
+## Features
+
+* **Suggests the next step.** Make a folder and it offers to enter it. Stage files and it writes the
+  commit message.
+* **Learns from every tab.** It starts from the history you already have, then learns from each
+  command in every tab. New to the terminal? Common commands are built in until it knows yours.
+* **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options. In bash,
+  press `→` again.
+* **Takes your corrections.** Add your own suggestions, change how strongly one is offered, or turn
+  one off for good.
+* **Asks AI only when unsure.** A small model on your computer goes first. When unsure, it can ask
+  Apple's AI or yours. AI is optional.
+* **Never runs anything.** Nothing runs until you accept it and press Enter. AI never offers commands
+  like `rm`.
 
 ## Install
 
-From a checkout:
-
 ```sh
-./install.sh            # uses uv, pipx or a private venv, then runs `foreshell install`
-./try.sh zsh            # or just try it first, in a sandbox (also: bash, bash-5.3, zsh --omz)
+git clone https://github.com/thisisnsh/foreshell.git
+./foreshell/install.sh
 ```
 
-foreshell isn't on PyPI yet, so don't `pip install foreshell`: that name isn't ours.
-To install from somewhere else, set `FORESHELL_SRC` to a path or `git+https://…` address.
-
-`foreshell install`:
-1. adds a small, clearly marked block to `~/.zshrc` (and/or `~/.bash_profile`/`~/.bashrc`),
-2. learns from `~/.zsh_history` / `~/.bash_history` (skipping anything that looks like a secret),
-3. trains the ranker on it,
-4. starts the background daemon (shells also start it on demand), and
-5. shows what works, and what to do about anything that's off.
-
-Run `foreshell check` to see that list again, for example after turning on Apple Intelligence:
+When it finishes, open a new tab and start typing. To see what works and how to fix the rest, run
+`foreshell check`:
 
 ```
 foreshell is ready
 
-✓  zsh       ready, replaces zsh-autosuggestions
+✓  zsh       ready
 ✓  history   learned from your commands
 ○  AI        off, Apple Intelligence is off
              turn it on in System Settings > Apple Intelligence & Siri
              then run  foreshell check
 ```
 
-Open a new tab and type. `foreshell uninstall` removes the hook (`--purge` also deletes all data).
+**You need** macOS or Linux, Python 3.9 or newer, and zsh 5.3 or newer or bash 3.2 or newer. bash
+also needs the `nc` command: macOS has it, and on Debian and Ubuntu you install `netcat-openbsd`.
+foreshell isn't on PyPI, so don't `pip install foreshell`: that name isn't ours.
 
-### Keys
+**What the installer does**
 
-| shell | suggestion | accept | more options | accept one word |
-|---|---|---|---|---|
-| zsh | grey text as you type, and on an empty prompt | `→` `Ctrl-F` `End` | `↓` and `↑` | `⌥→` `Alt-F` |
-| bash 4+ | dim line above the prompt with the next command | `→` (also completes what you typed) | `→` again | |
-| bash 3.2 (macOS `/bin/bash`) | the same dim line | `Ctrl-]` | | |
+1. Installs the `foreshell` command with uv or pipx if you have one, or in its own folder if you don't.
+2. Adds a short, marked block to `~/.zshrc`, or to your bash startup files.
+3. Learns from your existing shell history, skipping anything that looks like a secret.
+4. Starts a small background process that answers your shell.
 
-`↓` only opens the list on the line you're typing. While you browse history, both arrows work as before.
+If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps
+working as before.
 
-Tested on zsh 5.9 and bash 3.2, 4.2, 4.4, 5.2 and 5.3.
-
-**foreshell replaces zsh-autosuggestions.** You don't need it, and if you have it, it's paused while
-foreshell is loaded (`FORESHELL_KEEP_AUTOSUGGEST=1` keeps it). Tab completion keeps working.
-
-foreshell never runs anything by itself: a suggestion only becomes a command when you
-accept it *and* press Enter.
-
-## Connections
-
-A connection says "after this command, suggest that one". foreshell learns them, and you can add
-your own, in the browser with `foreshell ui` or on the command line:
+**Try it first.** This opens a sandbox that is deleted when you type `exit`. Your shell, history and
+settings aren't touched.
 
 ```sh
-foreshell connections                                      # every option after each command, with its score
+cd foreshell
+python3 -m venv .venv && .venv/bin/pip install -e .
+./try.sh zsh        # or: ./try.sh bash
+```
+
+**Update** with `git pull && ./install.sh`. **Uninstall** with `foreshell uninstall`, and add `--purge`
+to delete everything it has stored too.
+
+## Usage
+
+Type as you always do. When the grey text is what you want, press `→`.
+
+| Shell | You see | Accept | More options |
+|---|---|---|---|
+| zsh | Grey text after the cursor, also on an empty line | `→` `End` `Ctrl-F` | `↓` `↑` |
+| bash 4 or newer | The next command in a dim line above the prompt | `→` | `→` again |
+| bash 3.2, the one in macOS | The same dim line | `Ctrl-]` | |
+
+In zsh, `⌥→` or `Alt-F` accepts one word at a time. In bash 4 or newer, `→` also completes what you've
+started typing.
+
+`foreshell ui` opens a page on your computer with your settings, connections and stats.
+
+### Connections
+
+A connection says "after this command, suggest that one". foreshell learns them by itself, and you
+can add your own.
+
+```sh
+foreshell connections                                      # all of them, with their scores
 foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
-foreshell connections add 'git clone https://{host}/{user}/{repo}' 'cd {repo}'
 foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
 foreshell connections set 2 --score 40
 foreshell connections hide 'git push ...' 'git push --force'
 foreshell connections remove 2
 ```
 
-| in a template | means |
+| Write | To match |
 |---|---|
-| `{a}` | one argument; use as many names as you like |
-| `{user}/{repo}` | parts of one argument |
-| `{files...}` | one or more arguments |
-| `...` | anything or nothing, ignored (first command only) |
-| `{message}` | a commit message written from the staged files (second command only) |
-| `{{a}}` | a literal `{a}` |
+| `{a}` | One argument. Use any name you like. |
+| `{user}/{repo}` | Parts of one argument |
+| `{files...}` | One or more arguments |
+| `...` | Anything or nothing, in the first command only |
+| `{message}` | A commit message written from your staged files, in the second command only |
+| `{{a}}` | A literal `{a}` |
 
-Flags you don't mention are ignored, so `mkdir {a}` also matches `mkdir -p x`. Values are quoted
-for where they land.
+Scores go from 0 to 100. The highest is suggested first, and 0 means never. A score you set stays
+exactly as you set it. Your own connections are in `~/.foreshell/connections.json`, which you can also
+edit by hand.
 
-**Scores** run from 0 to 100, and the number you see is the one that decides: after a command, the
-highest is offered and the rest are the other options. Move any score and it becomes yours, exactly
-as you set it. 0 means never. Your connections are stored in `~/.foreshell/connections.json`, which
-you can edit by hand while foreshell is running.
-
-An option has one of three sources:
-
-* **yours**: you added it or changed its score,
-* **learned**: from your history, with foreshell's confidence as the score,
-* **starter**: built in (`foreshell/starters.py`), like `git clone …/{repo}` → `cd {repo}`. They count
-  in full for someone new and fade as foreshell learns what you do after that kind of command.
-
-## Settings
-
-`foreshell ui` has a Settings tab, or use the command line:
+### Settings
 
 ```sh
 foreshell settings                  # all of them
-foreshell settings list always      # show the options without pressing ↓
+foreshell settings list always      # change one
 ```
 
-| setting | default | |
+| Name | Default | What it does |
 |---|---|---|
-| `options` | 5 | how many options to choose from, 1 to 9 |
-| `list` | key | `key` shows the options on `↓`, `always` shows them all the time |
-| `next` | on | suggest the next command before you type |
-| `cutoff` | 30% | how sure to be before doing that |
-| `starters` | on | built-in suggestions |
-| `all-tabs` | on | also learn from tabs without foreshell, through the shell's history file |
-| `ai-context` | session | what the AI sees: `session`, `recent` (last 10 commands) or `none` |
-| `ai-screen` | off | also show it what's on the screen, only inside tmux |
-| `ai-next` | off | let the AI guess the next command before you type |
+| `options` | 5 | How many options to choose from, 1 to 9 |
+| `list` | key | `key` shows the options when you press `↓`, `always` keeps them open |
+| `next` | on | Suggests the next command before you type |
+| `cutoff` | 30% | How sure it has to be to do that |
+| `starters` | on | Built-in suggestions, until it knows yours |
+| `all-tabs` | on | Also learns from tabs without foreshell, through your history file |
+| `ai-context` | session | What the AI sees: this session, your `recent` 10 commands, or `none` |
+| `ai-screen` | off | Also shows the AI what's on the screen, only inside tmux |
+| `ai-next` | off | Lets the AI guess before you type. Often wrong. |
 
-**Every tab.** All tabs teach the same memory, and a new tab continues from what you last did in
-the others, the same folder first. After that each tab follows its own thread. Commands from tabs
-without foreshell are picked up a little later if the shell writes timestamps to its history
-file (zsh's `EXTENDED_HISTORY`, on in oh-my-zsh, or bash's `HISTTIMEFORMAT`).
+### AI model
 
-## AI model
+On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs
+Apple Intelligence turned on and Apple's Command Line Tools. You can use another model instead:
 
 ```sh
-foreshell llm use apple                          # the default: macOS 26+, nothing to download
-foreshell llm use ollama qwen2.5-coder:1.5b      # or leave the name out to use your first model
+foreshell llm use ollama qwen2.5-coder:1.5b                       # a model in Ollama
 foreshell llm use server http://localhost:1234/v1 --model NAME    # LM Studio, llama.cpp, vLLM, …
-foreshell llm use command 'my-model --quiet'     # prompt on stdin, command line on stdout
-foreshell llm use mlx                            # a small model you can train on your history
-foreshell llm test | status | disable
+foreshell llm use command 'my-model --quiet'                      # prompt on stdin, command on stdout
+foreshell llm use apple                                           # back to Apple's
+foreshell llm disable                                             # no AI at all
 ```
 
-Apple's model is reached through its public FoundationModels framework. That needs Apple silicon,
-Apple Intelligence turned on, and Apple's Command Line Tools, which compile a small helper once.
-Without them the AI stays off and everything else works.
+A model is saved only if it answers a test question. If you choose a server that isn't on your
+computer, foreshell tells you what it will receive and asks first. API keys stay in an environment
+variable that you name with `--key-env`.
 
-An AI guess is never shown for destructive commands (`rm`, `kill`, `git push --force`, …). Those
-are only completed from your own history.
+On Apple silicon you can also train a small model on your own history: run `./install.sh --mlx`, then
+`foreshell train --llm`.
 
-A choice is only saved if the model answers a test question. How good the suggestions are is up
-to the model you pick. foreshell asks only when its ranking is unsure and you pause typing; in
-bash, when you press `→` and there's nothing else to offer. Models don't guess on an empty prompt
-unless you turn on `foreshell settings ai-next on`, because they're often wrong there.
+### Commands
 
-The model sees the commands you ran in this tab, up to 50, topped up from other tabs when the tab is
-new. More commands give better suggestions. Only commands are recorded, not what they print. Inside tmux,
-`foreshell settings ai-screen on` lets it read the visible screen too, with secrets removed.
+| Command | |
+|---|---|
+| `foreshell check` | Shows what works here and how to fix the rest |
+| `foreshell ui` | Settings, stats and connections in the browser |
+| `foreshell settings` | Shows or changes settings |
+| `foreshell stats` | Typing saved, most used commands, what fails |
+| `foreshell connections` | Shows or changes connections |
+| `foreshell llm` | Chooses, tests or turns off the AI model |
+| `foreshell predict --after "git add ."` | What it would suggest, and why |
+| `foreshell eval` | Measures it on your own history |
+| `foreshell train` | Learns the ranking again from your history |
+| `foreshell forget TEXT` | Deletes recorded commands that contain the text |
+| `foreshell uninstall` | Removes it from your shell |
 
-A server that isn't on your computer receives the same: your commands (and the screen, if you turned that on), folder names and git file
-names, so foreshell asks first. API keys stay in an environment variable you name with `--key-env`.
+## Privacy
+
+* What it learns is stored on your computer, in `~/.foreshell`, which other users can't open.
+* There is no account, no tracking and no foreshell server.
+* Your commands leave your computer only if you choose an AI model that runs somewhere else. That
+  server gets your recent commands, folder names and git file names, and your tmux screen if you
+  turned that on.
+* **Stored for each command:** the text, the folder, when it ran, how long it took and whether it
+  failed. Never what it printed.
+* **Never stored:** commands that start with a space, commands with more than one line, and commands
+  that look like they contain a password, token or key. No filter catches everything, so start a
+  private command with a space.
+* **Delete:** `foreshell forget "text"` deletes matching commands, and `foreshell uninstall --purge`
+  deletes everything. Your shell keeps its own history file.
+
+## Help
+
+Run `foreshell check` first. It finds most problems and prints the fix.
+
+* **No suggestions?** Open a new tab. On an empty line it stays quiet unless it's sure enough. To see
+  more, lower the bar: `foreshell settings cutoff 15`.
+* **`→` does nothing in bash on a Mac?** The bash that comes with macOS is 3.2, and there the key is
+  `Ctrl-]`.
+* **`foreshell` isn't found?** `~/.foreshell/bin/foreshell check` always works.
+* **Want to keep zsh-autosuggestions?** Put `export FORESHELL_KEEP_AUTOSUGGEST=1` above the foreshell
+  block in `~/.zshrc`.
+* **It didn't learn from another tab?** Tabs without foreshell are picked up through the history file
+  if it has timestamps: `setopt EXTENDED_HISTORY` in zsh, or `HISTTIMEFORMAT` in bash.
+
+More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
+[open an issue](https://github.com/thisisnsh/foreshell/issues).
 
 ## How it works
 
@@ -210,45 +245,6 @@ prompt ending in `git st` or `$ ` sits on a token boundary the model never sees 
 training. foreshell ends the prompt before the partial word and uses a logits processor
 to force the first generated tokens to spell it out.
 
-## Measuring it on your own history
-
-```sh
-foreshell eval            # replays your history in time order, scores the newest 20%
-foreshell eval --llm 150  # also scores the MLX model on the newest 150 commands
-```
-
-Each command is predicted only from what came before it, which is how foreshell works live.
-Imported history has no folder or exit status, and live recording adds both.
-
-## Commands
-
-```
-foreshell ui                     settings, stats and connections in the browser
-foreshell settings [NAME VALUE]  see above
-foreshell stats [--json]         typing saved, most used, aliases worth making, what fails
-foreshell connections …          see above
-foreshell llm …                  see above
-foreshell check                  what works here, and what to do about the rest
-foreshell status                 daemon / data / hooks / AI model
-foreshell predict --after "git add README.md"   what it would suggest, and why
-foreshell train [--llm]          retrain the ranker; --llm post-trains the MLX model
-foreshell forget PATTERN         delete matching commands from memory
-foreshell config KEY VALUE       everything else, e.g. llm.threshold 0.6
-foreshell uninstall [--purge]
-```
-
-## Privacy
-
-* All data lives in `~/.foreshell` (mode 0700): a SQLite log, weights, LoRA adapters.
-  The socket is user-only (0600). Nothing goes over the network unless you choose an AI
-  server that isn't on your computer, or `mlx`, which downloads its model once.
-* `foreshell ui` listens on 127.0.0.1 only while it runs, and needs the random token in its link.
-* Never stored: commands starting with a space, multi-line commands, and anything matching
-  secret patterns (`*_TOKEN=`, `--password`, bearer headers, `sk-…`, `ghp_…`, AWS keys,
-  `user:pass@` URLs, `mysql -p…`, `curl -u user:pass`, `docker login -p`, …). No filter catches
-  everything: start a command with a space to be sure.
-* `foreshell forget <text>` deletes matching history; `foreshell uninstall --purge` deletes everything.
-
 ## Development
 
 ```sh
@@ -264,6 +260,9 @@ Layout: `foreshell/shellparse.py` (lexer, templates), `model.py` (ranker), `trai
 (all options with their scores), `settings.py`,
 `providers.py` (AI models), `llm.py` (MLX), `stats.py`, `ui.py` + `web/` (browser page), `daemon.py` (socket server), `cli.py`,
 `shell/foreshell.{zsh,bash}` (plugins).
+
+The website is in `website/`. `website/build.py OUT_DIR` builds it, and every push to `main` that
+changes it goes live at foreshell.dev.
 
 ## License
 

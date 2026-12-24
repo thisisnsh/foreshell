@@ -2,8 +2,8 @@
 const $ = (q, el = document) => el.querySelector(q), all = (q, el = document) => [...el.querySelectorAll(q)];
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
-// ---- the shell: a nautilus in 1-bit pixels, one full turn every 3 seconds. Its last chamber is only a ghost.
-const N = 168, TURN = 3000, FPS = 30, T = 2 * Math.PI, B = Math.log(3) / T, STEP = T / 15, CHAMBERS = 41;
+// ---- the shell: a nautilus in 1-bit pixels, still for 3 seconds, then one sudden full turn. Its last chamber is only a ghost.
+const N = 168, PAUSE = 3000, TURN = 600, T = 2 * Math.PI, B = Math.log(3) / T, STEP = T / 15, CHAMBERS = 41;
 const BAYER = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
 function draw(g, turn) {
   const img = g.createImageData(N, N), d = img.data, end = CHAMBERS * STEP, R = Math.log(N * .5);
@@ -20,13 +20,11 @@ function draw(g, turn) {
   g.putImageData(img, 0, 0);
 }
 const shells = all('canvas.shell').map(c => { c.width = c.height = N; const g = c.getContext('2d'); draw(g, 0); return [c, g]; });
-let frame = 0;
+let shown = 0;
 const spin = now => {
-  const n = Math.floor(now * FPS / 1000);
-  if (n !== frame && !still.matches) {
-    frame = n;
-    for (const [c, g] of shells) if (c.offsetParent) { const b = c.getBoundingClientRect(); if (b.bottom > 0 && b.top < innerHeight) draw(g, n / FPS * 1000 / TURN * T % T); }
-  }
+  const p = Math.max(0, now % (PAUSE + TURN) - PAUSE) / TURN;      // 0 while it rests
+  const turn = still.matches ? 0 : T * (1 - Math.pow(1 - p, 3));   // starts at full speed, then settles
+  if (turn !== shown) { shown = turn; for (const [c, g] of shells) if (c.offsetParent) draw(g, turn); }
   requestAnimationFrame(spin);
 };
 requestAnimationFrame(spin);
