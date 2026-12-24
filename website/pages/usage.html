@@ -1,6 +1,6 @@
 <!-- title: Use foreshell -->
 <!-- description: Keys, settings, connections, AI models and commands for foreshell. -->
-<!-- head: Usage | Type as you always do. When the grey text is what you want, press →. -->
+<!-- head: Usage | Type as you always do. When the grey text is what you want, press&nbsp;→. -->
 <section id="usage-keys"><h2>Keys</h2>
 <table class="stack"><thead><tr><th>Shell</th><th>You see</th><th>Accept</th><th>More options</th></tr></thead><tbody>
 <tr><td>zsh</td><td>Grey text after the cursor, also on an empty line</td><td><kbd>→</kbd> <kbd>End</kbd> <kbd>Ctrl-F</kbd></td><td><kbd>↓</kbd> <kbd>↑</kbd></td></tr>
@@ -18,21 +18,21 @@ foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
 foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
 foreshell connections hide 'git push ...' 'git push --force'</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Write</th><th>To match</th></tr></thead><tbody>
-<tr><td>{a}</td><td>One argument. Use any name you like.</td></tr><tr><td>{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td>{files...}</td><td>One or more arguments</td></tr><tr><td>...</td><td>Anything or nothing, in the first command only</td></tr><tr><td>{message}</td><td>A commit message written from your staged files, in the second command only</td></tr></tbody></table>
+<tr><td class="m">{a}</td><td>One argument. Use any name you like.</td></tr><tr><td class="m">{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td class="m">{files...}</td><td>One or more arguments</td></tr><tr><td class="m">...</td><td>Anything or nothing, in the first command only</td></tr><tr><td class="m">{message}</td><td>A commit message written from your staged files, in the second command only</td></tr></tbody></table>
 <p>Scores go from 0 to 100. The highest is suggested first, and 0 means never. A score you set stays exactly as you set it.</p></section>
 <section id="usage-settings"><h2>Settings</h2>
 <div class="code"><pre>foreshell settings
 foreshell settings list always</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Name</th><th>Default</th><th>What it does</th></tr></thead><tbody>
-<tr><td>options</td><td>5</td><td>How many options to choose from, 1 to 9</td></tr>
-<tr><td>list</td><td>key</td><td><code>key</code> shows the options when you press ↓, <code>always</code> keeps them open</td></tr>
-<tr><td>next</td><td>on</td><td>Suggests the next command before you type</td></tr>
-<tr><td>cutoff</td><td>30%</td><td>How sure it has to be to do that</td></tr>
-<tr><td>starters</td><td>on</td><td>Built-in suggestions, until it knows yours</td></tr>
-<tr><td>all-tabs</td><td>on</td><td>Also learns from tabs without foreshell, through your history file</td></tr>
-<tr><td>ai-context</td><td>session</td><td>What the AI sees: this session, your <code>recent</code> 10 commands, or <code>none</code></td></tr>
-<tr><td>ai-screen</td><td>off</td><td>Also shows the AI what's on the screen, only inside tmux</td></tr>
-<tr><td>ai-next</td><td>off</td><td>Lets the AI guess before you type. Often wrong.</td></tr></tbody></table></section>
+<tr><td class="m">options</td><td>5</td><td>How many options to choose from, 1 to 9</td></tr>
+<tr><td class="m">list</td><td>key</td><td><code>key</code> shows the options when you press ↓, <code>always</code> keeps them open</td></tr>
+<tr><td class="m">next</td><td>on</td><td>Suggests the next command before you type</td></tr>
+<tr><td class="m">cutoff</td><td>30%</td><td>How sure it has to be to do that</td></tr>
+<tr><td class="m">starters</td><td>on</td><td>Built-in suggestions, until it knows yours</td></tr>
+<tr><td class="m">all-tabs</td><td>on</td><td>Also learns from tabs without foreshell, through your history file</td></tr>
+<tr><td class="m">ai-context</td><td>session</td><td>What the AI sees: this session, your <code>recent</code> 10 commands, or <code>none</code></td></tr>
+<tr><td class="m">ai-screen</td><td>off</td><td>Also shows the AI what's on the screen, only inside tmux</td></tr>
+<tr><td class="m">ai-next</td><td>off</td><td>Lets the AI guess before you type. Often wrong.</td></tr></tbody></table></section>
 <section id="usage-ai"><h2>Choose an AI model</h2>
 <p>On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs Apple Intelligence turned on and Apple's Command Line Tools. You can use another model instead:</p>
 <div class="code"><pre># a model in Ollama
@@ -48,4 +48,4 @@ foreshell llm disable</pre><button type="button">Copy</button></div>
 <p>On Apple silicon you can also train a small model on your own history. Run <code>./install.sh --mlx</code>, then <code>foreshell train --llm</code>.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
-<tr><td>foreshell check</td><td>Shows what works here and how to fix the rest</td></tr><tr><td>foreshell ui</td><td>Settings, stats and connections in the browser</td></tr><tr><td>foreshell settings</td><td>Shows or changes settings</td></tr><tr><td>foreshell stats</td><td>Typing saved, most used commands, what fails</td></tr><tr><td>foreshell connections</td><td>Shows or changes connections</td></tr><tr><td>foreshell llm</td><td>Chooses, tests or turns off the AI model</td></tr><tr><td>foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td>foreshell eval</td><td>Measures it on your own history</td></tr><tr><td>foreshell train</td><td>Learns the ranking again from your history</td></tr><tr><td>foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td>foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>
+<tr><td class="m">foreshell check</td><td>Shows what works here and how to fix the rest</td></tr><tr><td class="m">foreshell ui</td><td>Settings, stats and connections in the browser</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes settings</td></tr><tr><td class="m">foreshell stats</td><td>Typing saved, most used commands, what fails</td></tr><tr><td class="m">foreshell connections</td><td>Shows or changes connections</td></tr><tr><td class="m">foreshell llm</td><td>Chooses, tests or turns off the AI model</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell eval</td><td>Measures it on your own history</td></tr><tr><td class="m">foreshell train</td><td>Learns the ranking again from your history</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

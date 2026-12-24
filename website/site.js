@@ -2,86 +2,124 @@
 const $ = (q, el = document) => el.querySelector(q), all = (q, el = document) => [...el.querySelectorAll(q)];
 const still = matchMedia('(prefers-reduced-motion: reduce)');
 
-// ---- the shell: a nautilus in 1-bit pixels, still for 3 seconds, then one sudden full turn. Its last chamber is only a ghost.
-const N = 168, PAUSE = 3000, TURN = 600, T = 2 * Math.PI, B = Math.log(3) / T, STEP = T / 15, CHAMBERS = 41;
+const seen = el => { const b = el && el.offsetParent && el.getBoundingClientRect(); return b && b.bottom > 80 && b.top < innerHeight - 80; };
+
+// ---- the shell: a nautilus in 1-bit pixels. It stays put and breathes, and its open end burns like a flame.
+const N = 168, FPS = 24, BREATH = 4.5, T = 2 * Math.PI, B = Math.log(3) / T, STEP = T / 15, CHAMBERS = 41;
 const BAYER = [0,32,8,40,2,34,10,42,48,16,56,24,50,18,58,26,12,44,4,36,14,46,6,38,60,28,52,20,62,30,54,22,3,35,11,43,1,33,9,41,51,19,59,27,49,17,57,25,15,47,7,39,13,45,5,37,63,31,55,23,61,29,53,21];
-function draw(g, turn) {
-  const img = g.createImageData(N, N), d = img.data, end = CHAMBERS * STEP, R = Math.log(N * .5);
-  for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) {
-    const dx = x - N * .5, dy = y - N * .5, r = Math.hypot(dx, dy) || .1, a = Math.atan2(dy, dx) - turn;
-    const low = (Math.log(r) - R) / B + end, phi = a + T * Math.ceil((low - a) / T);
-    if (phi > end) continue;
-    const u = (phi - low) / T, wall = r * (Math.exp(B * T * u) - 1), s = (phi + .5 * Math.sin(Math.PI * u)) / STEP, k = Math.floor(s), f = s - k;
-    let v = 0;
-    if (k < CHAMBERS - 1) v = wall < 2 ? 1 : f * STEP * r < 1.8 ? 0 : .06 + .94 * Math.pow(f, 1.5) * (1 - .45 * u);
-    else if (k === CHAMBERS - 1) v = wall < 2 || f * STEP * r < 2 ? .5 : .14;
-    if (v * 64 > BAYER[(y & 7) * 8 + (x & 7)] + .5) d.fill(255, (y * N + x) * 4, (y * N + x) * 4 + 4);
+function draw(g, t) {   // t in seconds
+  const img = g.createImageData(N, N), d = img.data, end = CHAMBERS * STEP, sin = Math.sin;
+  const breath = .5 - .5 * Math.cos(T * t / BREATH), R = Math.log(N * (.535 + .022 * breath));
+  const tip = end + STEP * (.55 + .35 * breath + .16 * sin(t * 5.3) + .1 * sin(t * 8.9 + 1));   // the flame licks out and back
+  for (let y = 0; y < N; y++) {
+    const dy = y - N * .63, h = Math.max(0, -dy / (N * .5)), lean = h * h * (5 * sin(t * 2.1 - h * 4) + 2.2 * sin(t * 4.7 - h * 9));
+    for (let x = 0; x < N; x++) {
+      const dx = x - N * .58 - lean, r = Math.hypot(dx, dy) || .1, a = Math.atan2(dy, dx) + .3;   // tilted, so the tip points up
+      const low = (Math.log(r) - R) / B + end, phi = a + T * Math.ceil((low - a) / T);
+      const u = (phi - low) / T, left = tip - phi - .95 * sin(Math.PI * Math.min(1, u * 1.15)) - .09 * sin(u * 11 + t * 7) * u;   // how far inside the flame's edge
+      if (left < 0) continue;
+      const wall = r * (Math.exp(B * T * u) - 1), s = (phi + .5 * sin(Math.PI * u)) / STEP, k = Math.floor(s), f = s - k;
+      const heat = sin(y * .13 + x * .04 + t * 4.2) * sin(x * .09 - y * .03 - t * 1.3);      // light rising through it
+      let v;
+      if (k < CHAMBERS - 1) v = wall < 2 ? 1 : f * STEP * r < 1.8 ? 0 : (.05 + .95 * Math.pow(f, 1.5) * (1 - .45 * u)) * (.72 + .42 * breath + .34 * heat);
+      else v = wall < 2 ? .7 : (.2 + .16 * breath + .26 * heat) * Math.min(1, .25 + left * 2.4);
+      if (v * 64 > BAYER[(y & 7) * 8 + (x & 7)] + .5) d.fill(255, (y * N + x) * 4, (y * N + x) * 4 + 4);
+    }
+  }
+  for (let i = 0; i < 7; i++) {   // sparks
+    const p = (t * (.22 + .05 * (i % 3)) + i * .37) % 1, x = Math.round(N * (.6 + .035 * i) + 7 * sin(t * 1.6 + i * 2.1) * p), y = Math.round(N * (.36 - .34 * p)), big = p < .45 ? 2 : 1;
+    if (p < .9) for (let a = 0; a < big; a++) for (let b = 0; b < big; b++) d.fill(255, ((y + a) * N + x + b) * 4, ((y + a) * N + x + b) * 4 + 4);
   }
   g.putImageData(img, 0, 0);
 }
-const shells = all('canvas.shell').map(c => { c.width = c.height = N; const g = c.getContext('2d'); draw(g, 0); return [c, g]; });
-let shown = 0;
-const spin = now => {
-  const p = Math.max(0, now % (PAUSE + TURN) - PAUSE) / TURN;      // 0 while it rests
-  const turn = still.matches ? 0 : T * (1 - Math.pow(1 - p, 3));   // starts at full speed, then settles
-  if (turn !== shown) { shown = turn; for (const [c, g] of shells) if (c.offsetParent) draw(g, turn); }
-  requestAnimationFrame(spin);
+const shells = all('canvas.shell').map(c => { c.width = c.height = N; const g = c.getContext('2d'); draw(g, BREATH / 2); return [c, g]; });
+let frame = -1;
+const live = now => {
+  const n = Math.floor(now * FPS / 1000);
+  if (n !== frame && !still.matches) { frame = n; for (const [c, g] of shells) if (seen(c)) draw(g, n / FPS); }
+  requestAnimationFrame(live);
 };
-requestAnimationFrame(spin);
+requestAnimationFrame(live);
 
-// ---- the demo: what foreshell really suggests after each of these commands
-const term = $('.term');
-if (term) {
+// ---- the headline is a suggestion too: → takes it
+const hero = $('.hero h1');
+
+// ---- the demo: what foreshell suggests after each of these commands, and why
+const demo = $('.demo');
+if (demo) {
   const STEPS = [
-    ['', ['cd shop']], ['git i', ['git init']], ['', ['git add .']],
-    ['', ['git commit -m "add readme"', 'git status']], ['', ['git push', 'git status']],
-    ['npm in', ['npm install']], ['', ['npm run dev']],
+    { opts: [['cd shop', 90]], why: 'You just made this folder, so it fills in the same name.' },
+    { typed: 'git i', opts: [['git init', 85]], why: 'It finishes what you started typing.', out: 'Initialized empty Git repository' },
+    { opts: [['git add .', 85]], why: 'A new repository has nothing in it yet, so adding files comes next.' },
+    { opts: [['git commit -m "add readme"', 90], ['git status', 20]], why: 'It wrote the message from the file you staged.', out: '[main] add readme' },
+    { opts: [['git push', 40], ['git status', 20]], why: 'Pushing often follows a commit, but not always, so it is less sure.' },
+    { typed: 'npm in', opts: [['npm install', 85]], why: 'It finishes what you started typing.' },
+    { opts: [['npm run dev', 80]], why: 'The packages are in place, so the app can start.' },
   ];
-  const screen = $('.screen', term), [bA, bM, bR] = all('button', term);
-  let i, pick, open, full, log, timer;
-  const el = (cls, text) => { const s = document.createElement('span'); s.className = cls; s.textContent = text; return s; };
-  const where = n => n < 1 ? '~ $ ' : '~/shop $ ';
+  const screen = $('.screen', demo), list = $('.mind ol', demo), why = $('.why', demo), [bA, bM, bR] = all('button', demo);
+  let i, pick, full, log, auto = !still.matches, wait = 0;
+  const el = (tag, cls, ...kids) => { const e = document.createElement(tag); e.className = cls; e.append(...kids); return e; };
+  const where = n => n < 1 ? '~ $ ' : '~/shop $ ', over = () => i >= STEPS.length;
   function show() {
-    screen.textContent = '';
-    for (const l of log.slice(-6)) { const p = document.createElement('div'); p.textContent = l; screen.append(p); }
-    const p = document.createElement('div'), done = i >= STEPS.length; p.append(where(i));
-    if (done) p.append(el('cur', ' '));
+    const now = el('div', '', where(i)), step = STEPS[i];
+    if (over()) now.append(el('i', 'cur', ' '));
     else {
-      const [typed, opts] = STEPS[i], cmd = opts[pick];
-      if (full) p.append(cmd, el('cur', ' '));
-      else p.append(typed, el('cur', cmd[typed.length]), el('g', cmd.slice(typed.length + 1)));
-      if (open && !full) opts.forEach((o, n) => p.append('\n', el(n === pick ? '' : 'g', (n === pick ? '  › ' : '    ') + o)));
+      const typed = step.typed || '', cmd = step.opts[pick][0];
+      full ? now.append(cmd, el('i', 'cur', ' ')) : now.append(typed, el('i', 'cur', cmd[typed.length]), el('span', 'g', cmd.slice(typed.length + 1)));
     }
-    screen.append(p);
-    bA.disabled = done || full; bM.disabled = done || full || STEPS[i][1].length < 2; bR.disabled = !done && !full;
+    screen.replaceChildren(...log.map(([t, c]) => el('div', c, t)), now);
+    while (screen.scrollHeight > screen.clientHeight && screen.children.length > 1) screen.firstChild.remove();
+    list.replaceChildren(...(over() ? [] : step.opts.map(([c, n], k) => {
+      const bar = el('span', 'bar'); bar.style.width = n + '%'; bar.style.width = `round(down, ${n}%, 12px)`;
+      return el('li', k === pick ? 'on' : '', c, bar);
+    })));
+    why.textContent = over() ? 'That was a whole session, and you barely had to type.' : pick ? 'Not its first choice. If you run it, foreshell learns from that.' : step.why;
+    bA.disabled = over() || full; bM.disabled = over() || full || step.opts.length < 2; bR.disabled = !over() && !full;
     bA.classList.toggle('on', !bA.disabled); bR.classList.toggle('on', !bR.disabled);
-    bR.textContent = done ? '↺ Start over' : '↵ Run';
+    bR.lastChild.textContent = over() ? 'Start over' : 'Run';
   }
-  function start() { i = pick = 0; open = full = false; log = ['~ $ mkdir shop']; show(); }
-  function accept() { if (i < STEPS.length && !full) { full = true; show(); } }
-  function more() { if (i < STEPS.length && !full && STEPS[i][1].length > 1) { pick = (pick + 1) % STEPS[i][1].length; open = true; show(); } }
-  function run() {
-    if (i >= STEPS.length) return start();
+  const start = (from = 0) => {
+    i = pick = 0; full = false; log = [['~ $ mkdir shop', '']];
+    while (i < from) { log.push([where(i) + STEPS[i].opts[0][0], '']); if (STEPS[i].out) log.push([STEPS[i].out, 'g']); i++; }
+    show();
+  };
+  const accept = () => { if (!over() && !full) { full = true; show(); } };
+  const more = () => { if (!over() && !full && STEPS[i].opts.length > 1) { pick = (pick + 1) % STEPS[i].opts.length; show(); } };
+  const run = () => {
+    if (over()) return start();
     if (!full) return;
-    log.push(where(i) + STEPS[i][1][pick]); i++; pick = 0; open = full = false; show();
-  }
-  const mine = f => () => { clearInterval(timer); f(); };
+    log.push([where(i) + STEPS[i].opts[pick][0], '']);
+    if (!pick) { if (STEPS[i].out) log.push([STEPS[i].out, 'g']); i++; }   // after another option, this step is still to do
+    pick = 0; full = false; show();
+  };
+  const mine = f => () => { auto = false; f(); };
   bA.onclick = mine(accept); bM.onclick = mine(more); bR.onclick = mine(run);
   document.addEventListener('keydown', e => {
-    const f = document.activeElement, inTerm = term.contains(f), box = term.getBoundingClientRect();
-    if (e.metaKey || e.ctrlKey || e.altKey || !(inTerm || f === document.body && box.height && box.bottom > 0 && box.top < innerHeight)) return;
-    const act = { ArrowRight: accept, ArrowDown: inTerm && more, Enter: f.tagName !== 'BUTTON' && run }[e.key];
+    const f = document.activeElement, inside = demo.contains(f);
+    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !(inside || f === document.body)) return;
+    if (!inside && e.key === 'ArrowRight' && seen(hero) && !hero.classList.contains('took')) { hero.classList.add('took'); return; }
+    if (!inside && !seen(demo)) return;
+    const act = { ArrowRight: accept, ArrowDown: inside && more, Enter: f.tagName !== 'BUTTON' && run }[e.key];
     if (act) { e.preventDefault(); mine(act)(); }
   });
-  start();
-  if (!still.matches) timer = setInterval(() => { if (i >= STEPS.length) return clearInterval(timer); if (term.offsetParent) full ? run() : accept(); }, 1500);
+  start(3);  // open in the middle of a session
+  // plays by itself once, while you can see it, until you take over
+  setInterval(() => { if (auto && !over() && seen(demo) && ++wait > 1) full ? (run(), wait = 0) : accept(); }, 1100);
 }
 
-// ---- copy buttons, table labels on phones
-for (const b of all('.code button')) b.onclick = async () => {
-  try { await navigator.clipboard.writeText($('pre', b.parentNode).textContent.trim()); b.textContent = 'Copied'; }
-  catch { getSelection().selectAllChildren($('pre', b.parentNode)); b.textContent = 'Selected'; }
-  setTimeout(() => b.textContent = 'Copy', 1600);
+// ---- copy buttons, table labels on phones, where you are on the page
+const copy = async (b, node) => {
+  const was = b.textContent;
+  try { await navigator.clipboard.writeText(node.textContent.trim()); b.textContent = 'Copied'; }
+  catch { getSelection().selectAllChildren(node); b.textContent = 'Selected'; }
+  setTimeout(() => b.textContent = was, 1600);
 };
+for (const b of all('.code button')) b.onclick = () => copy(b, $('pre', b.parentNode));
+for (const b of all('[data-copy]')) b.onclick = () => copy(b, document.getElementById(b.dataset.copy));
 for (const c of all('.stack td:not(:first-child)')) { const t = c.closest('table').rows[0].cells[c.cellIndex].textContent; if (t) c.dataset.l = t; }
+for (const toc of all('.toc')) {
+  const links = all('a', toc), secs = links.map(a => document.getElementById(a.hash.slice(1)));
+  const mark = () => { if (!toc.offsetParent) return; let n = 0; secs.forEach((s, k) => { if (s.getBoundingClientRect().top < 160) n = k; }); if (innerHeight + scrollY > document.body.scrollHeight - 40) n = secs.length - 1; links.forEach((a, k) => a.classList.toggle('on', k === n)); };
+  addEventListener('scroll', mark, { passive: true }); addEventListener('hashchange', () => setTimeout(mark, 50)); mark();
+}
 }

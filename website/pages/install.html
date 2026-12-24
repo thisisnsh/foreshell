@@ -15,7 +15,7 @@
 <p>It works in any terminal app, including Terminal, iTerm2, Ghostty, Alacritty, kitty and the one in VS Code. To use it over SSH, install it on the machine you connect to.</p></section>
 <section id="install-agent"><h2>Let your coding agent do it</h2>
 <p>Paste this into Claude Code, Codex, Cursor or another agent that can run commands:</p>
-<div class="code"><pre style="white-space:pre-wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell check and fix anything it reports.</pre><button type="button">Copy</button></div></section>
+<div class="code"><pre class="wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell check and fix anything it reports.</pre><button type="button">Copy</button></div></section>
 <section id="install-changes"><h2>What the installer does</h2>
 <ol><li>Installs the <code>foreshell</code> command with uv or pipx if you have one, or in its own folder if you don't.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Learns from your existing shell history, skipping anything that looks like a secret.</li><li>Starts a small background process that answers your shell.</li></ol>
 <p>If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps working as before.</p></section>

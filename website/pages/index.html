@@ -1,39 +1,47 @@
 <!-- title: foreshell: your next terminal command, already typed -->
 <!-- description: foreshell predicts your next terminal command and shows it as ghost text in zsh and bash. It learns from your history, on your computer. -->
 <section class="hero black"><div class="in">
-<div class="say">
-<h1>Your next command, already typed</h1>
+<div><h1>Your next command, <span style="white-space:nowrap"><i class="cur">a</i><span class="g">lready typed</span></span></h1>
 <p>foreshell learns how you work in the terminal and shows the command you're about to type. Press <kbd>→</kbd> to take it. It works in the terminal you already use, with zsh or bash.</p>
-<div class="term" tabindex="0" role="group" aria-label="Demo terminal. Right arrow accepts, down arrow shows more options, Enter runs.">
+<div class="row"><a class="btn on" href="install.html">Install foreshell</a><button class="btn" type="button" data-copy="agent-prompt">Copy the prompt for your agent</button></div></div>
+<canvas class="shell" role="img" aria-label="A pixel nautilus shell that breathes. Its open end flickers like a flame."></canvas>
+</div></section>
+<div class="fade"></div>
+<section class="white sec" id="index-features"><div class="in">
+<div class="top"><h2>It knows what comes&nbsp;next</h2><p>Most tools search your history for something that matches what you typed. foreshell also looks at what you just did. Try it here, with the keys or the buttons.</p></div>
+<div class="demo" tabindex="0" role="group" aria-label="Demo terminal. Right arrow accepts, down arrow shows another option, Enter runs.">
 <div class="screen"></div>
-<div class="keys"><button type="button">→ Accept</button><button type="button">↓ More</button><button type="button">↵ Run</button></div>
+<div class="mind"><h3>What foreshell is thinking</h3><ol></ol><p class="why"></p></div>
+<div class="keys"><button type="button"><b>→</b>Accept</button><button type="button"><b>↓</b>Another</button><button type="button"><b>↵</b><span>Run</span></button></div>
 </div>
-<div class="row"><a class="btn on" href="install.html">Install foreshell</a><a class="btn" href="usage.html">See how to use it</a></div>
-</div>
-<canvas class="shell" role="img" aria-label="A turning pixel nautilus shell. Its next chamber is already sketched in."></canvas>
-</div></section>
-<div class="fade"></div>
-<section class="white" id="index-features">
-<div class="in band" style="padding-bottom:0"><div class="head"><h2>It learns the way you work</h2><p>Most tools search your history for something that matches what you typed. foreshell also looks at what you just did.</p></div></div>
-<div class="check">
-<article>{{icon:next}}<h3>Suggests the next step</h3><p>Make a folder and it offers to enter it. Stage files and it writes the commit message.</p><p class="ln">$ mkdir shop<br>$ <span class="g">cd shop</span></p></article>
-<article>{{icon:tabs}}<h3>Learns from every tab</h3><p>It starts from the history you already have, then learns from each command in every tab.</p><p class="ln">~/.zsh_history<br><span class="g">+ every new tab</span></p></article>
-<article>{{icon:list}}<h3>Has more than one idea</h3><p>Not the one you wanted? Press ↓ to see the other options. In bash, press → again.</p><p class="ln">$ git commit<br><span class="g">&nbsp; git status</span></p></article>
-<article>{{icon:link}}<h3>Takes your corrections</h3><p>Add your own suggestions, change how strongly one is offered, or turn one off for good.</p><p class="ln">after mkdir {a}<br><span class="g">offer cd {a}</span></p></article>
-<article>{{icon:chip}}<h3>Asks AI only when unsure</h3><p>A small model on your computer goes first. When unsure, it can ask Apple's AI or yours.</p><p class="ln">$ foreshell llm use ollama<br><span class="g">$ foreshell llm disable</span></p></article>
-<article>{{icon:enter}}<h3>Never runs anything</h3><p>Nothing runs until you accept it and press Enter. AI never offers commands like <code>rm</code>.</p><p class="ln">→ <span class="g">accept</span><br>↵ <span class="g">run</span></p></article>
-</div></section>
-<section class="black band"><div class="in">
-<div class="head"><h2>How it decides</h2></div>
-<ol class="steps">
-<li><h3>You run a command</h3><p>A small plugin in your shell tells foreshell what ran, in which folder, and if it worked.</p></li>
-<li><h3>It ranks what's next</h3><p>It looks at what you usually do after that, and fills in the names you just used.</p></li>
-<li><h3>It checks how sure it is</h3><p>If it isn't sure enough, it stays quiet. If you pause while typing, it can ask an AI.</p></li>
-<li><h3>It learns from you</h3><p>Whatever you run next, suggested or not, changes the ranking straight away.</p></li>
-</ol></div></section>
-<div class="fade"></div>
-<section class="white band"><div class="in two">
-<div class="stackv"><h2>What it learns stays with you</h2><p>Your history, the ranking and your settings are stored in one folder on your computer. There is no account and no tracking. Commands that look like they contain a password or key are never saved.</p><p><a href="privacy.html">Read exactly what is stored</a></p></div>
-<div class="stackv"><h2>Install it</h2><div class="code"><pre>{{install}}</pre><button type="button">Copy</button></div><p>For macOS and Linux. <a href="install.html">What this does, and how to undo it</a></p></div>
-</div></section>
+<div class="feats">
+<article><div class="scene" aria-hidden="true"><div>$ mkdir shop
+$ cd shop
+$ git add .
+$ <i class="cur">g</i><span class="g">it commit -m "add readme"</span></div></div><h3>Suggests the next step</h3><p>Make a folder and it offers to enter it. Stage files and it writes the commit message.</p></article>
+<article><div class="scene" aria-hidden="true"><div><span class="tabs"><span>shop</span><span>api</span><span>new tab</span></span>$ npm install
+$ <i class="cur">n</i><span class="g">pm run dev</span></div></div><h3>Learns from every tab</h3><p>It starts from the history you already have, then learns from each command in every tab.</p></article>
+<article><div class="scene" aria-hidden="true"><div>$ <i class="cur">g</i><span class="g">it status</span>
+<span class="g">    git push</span>
+  › git status
+<span class="g">    git log --oneline</span></div></div><h3>Has more than one idea</h3><p>Not the one you wanted? Press ↓ to see the other options. In bash, press → again.</p></article>
+<article><div class="scene" aria-hidden="true"><div><span class="g">after  </span>mkdir {a}
+<span class="g">offer  </span>cd {a}
+<span class="bar" style="--c:#fff;width:228px;margin-top:14px"></span></div></div><h3>Takes your corrections</h3><p>Add your own suggestions, change how strongly one is offered, or turn one off for good.</p></article>
+<article><div class="scene" aria-hidden="true"><div>› Apple's, on this Mac
+<span class="g">  Ollama
+  Your own server
+  No AI</span></div></div><h3>Asks AI only when unsure</h3><p>A small model on your computer goes first. When unsure, it can ask the AI you picked.</p></article>
+<article><div class="scene" aria-hidden="true"><div><span class="caps"><span><b>→</b>you accept</span><span><b>↵</b>you run</span></span></div></div><h3>Never runs anything itself</h3><p>Nothing runs until you accept it and press Enter. AI never offers commands like <code>rm</code>.</p></article>
+</div></div></section>
 <div class="fade up"></div>
+<section class="black sec"><div class="in">
+<div class="top"><h2>What it learns stays with you</h2><p>Everything is kept in one folder on your computer, and one command deletes it.</p></div>
+<dl class="led"><div><dt>Commands you run</dt><dd>Stored on your computer</dd></div><div><dt>Passwords and keys</dt><dd>Filtered out before anything is saved</dd></div><div><dt>What commands print</dt><dd>Never stored</dd></div><div><dt>Account and tracking</dt><dd>None</dd></div><div><dt>AI in the cloud</dt><dd>Only if you choose it, and foreshell asks you first</dd></div></dl>
+<p class="after"><a href="privacy.html">Read exactly what is stored</a></p>
+</div></section>
+<section class="black sec"><div class="in">
+<div class="top"><h2>Install it</h2><p>For zsh and bash, on macOS and Linux. <a href="install.html">See what the installer changes</a>, and how to undo it.</p></div>
+<div class="pair"><div><h3>Run it yourself</h3><div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div></div>
+<div><h3>Or ask your coding agent</h3><div class="code"><pre class="wrap" id="agent-prompt">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell check and fix anything it reports.</pre><button type="button">Copy</button></div></div></div>
+</div></section>
