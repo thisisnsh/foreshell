@@ -136,7 +136,7 @@ foreshell settings list always      # change one
 |---|---|---|
 | `options` | 5 | How many options to choose from, 1 to 9 |
 | `list` | key | `key` shows the options when you press `↓`, `always` keeps them open |
-| `flicker` | brief | `brief` blinks the grey text when it appears, `always` keeps blinking, `off` doesn't. zsh only |
+| `flicker` | brief | `brief` makes the grey text flicker like a flame when it appears, `always` keeps it going, `off` doesn't. zsh only |
 | `next` | on | Suggests the next command before you type |
 | `cutoff` | 30% | How sure it has to be to do that |
 | `starters` | on | Built-in suggestions, until it knows yours |

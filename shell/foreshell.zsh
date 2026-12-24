@@ -13,6 +13,7 @@
 (( ${+_FORESHELL_LOADED} )) && return 0
 zmodload zsh/net/socket 2>/dev/null || return 0
 zmodload zsh/datetime 2>/dev/null || return 0
+zmodload zsh/terminfo 2>/dev/null
 autoload -Uz add-zsh-hook add-zle-hook-widget || return 0
 typeset -g _FORESHELL_LOADED=1
 
@@ -24,9 +25,9 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
-typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_blank=0 _fs_flick=0 _fs_shown=0
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_shown=0
 typeset -g _fs_mode= _fs_first= _fs_flicked=
-typeset -ga _fs_opts
+typeset -ga _fs_opts _fs_heat _fs_flame
 typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
 
 # zsh-autosuggestions draws into the same spot (POSTDISPLAY). foreshell already
@@ -88,6 +89,14 @@ _fs_highlight() {
   (( $#POSTDISPLAY )) || return 0                  # zle beeps when a widget returns non-zero
   local -i n=$(( $#BUFFER + $#POSTDISPLAY ))
   region_highlight+=( "$#BUFFER $n $FORESHELL_HIGHLIGHT,memo=foreshell" )
+  if (( $#_fs_flame && ! _fs_sel )) && _fs_valid; then
+    local -i i j end=$(( $#_fs_sugg - $#BUFFER ))
+    (( end > $#_fs_flame )) && end=$#_fs_flame
+    for (( i = 1; i <= end; i = j )); do           # one entry for neighbours of the same shade
+      for (( j = i + 1; j <= end && _fs_flame[j] == _fs_flame[i]; j++ )) :
+      region_highlight+=( "$(( $#BUFFER + i - 1 )) $(( $#BUFFER + j - 1 )) fg=$_fs_flame[i],memo=foreshell" )
+    done
+  fi
   (( _fs_mark_end )) && region_highlight+=(
     "$(( $#BUFFER + _fs_mark )) $(( $#BUFFER + _fs_mark_end )) ${FORESHELL_SELECTED},memo=foreshell" )
   return 0
@@ -99,7 +108,6 @@ _fs_render() {
   POSTDISPLAY= _fs_mark=0 _fs_mark_end=0
   local -i open=0 ghost=0
   if _fs_valid; then POSTDISPLAY=${_fs_sugg:$#BUFFER} ghost=1; fi
-  (( _fs_blank && ! _fs_sel )) && POSTDISPLAY=${POSTDISPLAY//?/ }    # spaces, so nothing moves
   if (( _fs_off )); then :
   elif (( _fs_sel )) || [[ $_fs_mode == list && $_fs_hide == 0 ]]; then
     if (( CURSOR == $#BUFFER )) && [[ $BUFFER != *$'\n'* ]]; then
@@ -148,7 +156,7 @@ _fs_on_reply() {
   local fd=$1 line
   if [[ -n $2 ]] || ! IFS= read -r -u $fd line; then
     _fs_disconnect
-    (( _fs_blank )) && _fs_call _fs_flicker end    # don't leave it hidden
+    (( $#_fs_flame )) && _fs_call _fs_flicker 0    # don't leave it half burnt
     return 0
   fi
   local -a f
@@ -175,40 +183,58 @@ _fs_apply() {
   [[ $_fs_sugg == *$_fs_RS* ]] && _fs_sugg=
   # A new suggestion flickers, but not the same one again when the AI agrees with it.
   if _fs_valid && [[ $_fs_flicked != "$_fs_sugg" ]]; then
-    _fs_flicked=$_fs_sugg _fs_blank=0
+    _fs_flicked=$_fs_sugg _fs_flame=() _fs_heat=()
     (( ++_fs_flick ))
-    _fs_send "F$_fs_US$_fs_flick${_fs_US}0"
+    (( ${terminfo[colors]:-0} >= 256 )) && _fs_send "F$_fs_US$_fs_flick${_fs_US}0"
   fi
   _fs_render
   zle -R
   return 0
 }
 
-# The daemon keeps the time, so this needs no processes: it says what to do now, and we ask
-# for the next step for as long as the suggestion is there.
-_fs_flicker() {  # $1 = hide, show or end, $2 = step
+# The daemon keeps the time, so this needs no processes: it says when to draw, and we ask
+# for the next frame for as long as the suggestion is there.
+_fs_flicker() {  # $1 = strength, 0 to 100, $2 = step
   emulate -L zsh
-  _fs_blank=0
-  if _fs_valid && (( ! _fs_sel )); then
-    [[ $1 == hide ]] && _fs_blank=1
-    [[ $1 == end ]] || _fs_send "F$_fs_US$_fs_flick$_fs_US$2" || _fs_blank=0
+  _fs_flame=()
+  # Half a key, like the Esc of vi mode: each frame would restart zsh's wait for the rest.
+  if (( $1 && ! _fs_sel )) && [[ $KEYS != $'\e' ]] && _fs_valid; then
+    _fs_burn $1 $(( $#_fs_sugg - $#BUFFER ))
+    _fs_send "F$_fs_US$_fs_flick$_fs_US$2" || _fs_flame=()
   fi
   _fs_render
   zle -R
   return 0
+}
+
+# Each character has its own heat, which wanders and spreads to the ones beside it. The
+# shades stay around the middle of the 24 greys, to be readable on dark and light.
+_fs_burn() {  # $1 = strength, $2 = characters
+  local -i i n=$(( $2 < 300 ? $2 : 300 )) h
+  local -a old
+  old=( $_fs_heat )
+  _fs_heat=()
+  for (( i = 1; i <= n; i++ )); do
+    h=$(( (${old[i-1]:-50} + 2 * ${old[i]:-50} + ${old[i+1]:-50}) / 4 + RANDOM % 71 - 35 ))
+    (( h = h < 0 ? 0 : h > 100 ? 100 : h ))
+    _fs_heat+=( $h )
+    _fs_flame+=( $(( 244 + (h - 50) * 7 * $1 / 5000 )) )
+  done
 }
 
 # ---------------------------------------------------------------- zle hooks
 _fs_line_init() {
-  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_blank=0 _fs_flicked= _fs_last_buf=$BUFFER
+  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_flame=() _fs_flicked= _fs_last_buf=$BUFFER
   _fs_request
 }
 
 _fs_pre_redraw() {
   emulate -L zsh
   if [[ "$BUFFER" != "$_fs_last_buf" ]]; then
+    local -i typed=$(( $#BUFFER - $#_fs_last_buf ))
+    (( typed > 0 )) && _fs_flame[1,typed]=() _fs_heat[1,typed]=()    # it stays with its characters
     _fs_last_buf=$BUFFER
-    _fs_sel=0 _fs_hide=0 _fs_blank=0
+    _fs_sel=0 _fs_hide=0
     [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
     _fs_valid || { _fs_sugg= _fs_flicked= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
   fi

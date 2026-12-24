@@ -76,7 +76,7 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
         "suggestions": {
             "count": 5,         // options to choose from
             "list": "key",      // show them: "key" (when asked) or "always"
-            "flicker": "brief", // the grey text blinks (zsh): "brief" (when it appears), "always" or "off"
+            "flicker": "brief", // the grey text flickers like a flame (zsh): "brief" (when it appears), "always" or "off"
             "next": true,       // suggest before anything is typed
             "starters": true,   // built-in connections and commands, fading as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell

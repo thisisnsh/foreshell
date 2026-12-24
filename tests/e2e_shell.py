@@ -261,39 +261,45 @@ def main():
         ok &= check("survives a daemon restart", t.ghost().startswith("atus"), f"ghost={t.ghost()!r}")
         t.send("\x15", wait=0.2)
 
-        def until(cond, secs=3.0):
-            end = time.time() + secs
-            while time.time() < end and not cond():
+        def shades():
+            y, x = t.screen.cursor.y, t.screen.cursor.x
+            return tuple(t.screen.buffer[y][i].fg for i in range(x, COLS) if t.screen.buffer[y][i].data != " ")
+
+        def frames(secs):  # the different looks of the grey text during that time
+            seen, end = [], time.time() + secs
+            while time.time() < end:
                 t.pump(0.03)
-            return cond()
-        shown = lambda: t.cursor_line().endswith("$ git status")
-        hidden = lambda: t.cursor_line().endswith("$ git st")
+                if t.cursor_line().endswith("$ git status") and shades()[-1:] and (not seen or seen[-1] != shades()):
+                    seen.append(shades())
+            return seen
+
         subprocess.run(fs + ["settings", "flicker", "brief"], env=env, stdout=subprocess.DEVNULL)
         t.pump(0.5)
         t.bells = 0
         t.send("git st", wait=0)
-        blinks = 0
-        while until(shown) and until(hidden, 1.2):
-            blinks += 1
-        ok &= check("a new suggestion flickers, then stays", blinks == 3 and shown(), f"blinks={blinks} {t.cursor_line()}")
-        t.send("\x15", wait=0.3)
-        t.send("git st", wait=0)
-        was = until(shown) and until(hidden)
-        t.send("\x1b[C", wait=1.0)
-        ok &= check("→ accepts it while it's hidden", was and shown() and not t.ghost(), t.cursor_line())
+        seen = frames(3)
+        calm = ("brightblack",) * 4
+        ok &= check("a new suggestion flickers, each character by itself",
+                    len(seen) > 8 and any(len(set(f)) > 2 for f in seen), f"{len(seen)} frames, like {seen[len(seen) // 2]}")
+        ok &= check("then it's still", seen[-1] == calm and len(frames(0.5)) == 1, str(seen[-1]))
         subprocess.run(fs + ["settings", "flicker", "always"], env=env, stdout=subprocess.DEVNULL)
         t.send("\x15", wait=0.5)
         t.send("git st", wait=0)
-        was = until(shown) and until(hidden)
-        t.send(LEFT, wait=0.2)
-        ok &= check("← dismisses it while it flickers", was and not until(shown, 1.5), t.cursor_line())
+        ok &= check("always keeps going", len(frames(3)) > 12)
+        t.send("a", wait=0.3)
+        ok &= check("typing along it keeps the rest", len(shades()) == 3 and t.cursor_line().endswith("$ git status"), str(shades()))
+        t.send(LEFT, wait=0.5)
+        ok &= check("← dismisses it while it flickers", t.cursor_line().endswith("$ git sta"), t.cursor_line())
+        t.send("\x15", wait=0.5)
+        t.send("git st", wait=0.5)
+        t.send("\x1b[C", wait=0.5)
+        ok &= check("→ accepts it while it flickers", t.cursor_line().endswith("$ git status") and not shades(), t.cursor_line())
         ok &= check("flickering doesn't beep", t.bells == 0, f"bells={t.bells}")
         t.send("\x15", wait=0.5)
-        t.send("git st", wait=0)
-        was = until(shown) and until(hidden)
+        t.send("git st", wait=0.5)
         subprocess.run(fs + ["settings", "flicker", "off"], env=env, stdout=subprocess.DEVNULL)
         t.pump(0.5)
-        ok &= check("it isn't left hidden when the daemon goes", was and shown(), t.cursor_line())
+        ok &= check("it isn't left half burnt when the daemon goes", shades() == calm, str(shades()))
         t.send("\x15", wait=0.2)
         subprocess.run(fs + ["stop", "-q"], env=env)
         t.pump(0.3)

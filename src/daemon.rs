@@ -10,8 +10,8 @@
 //!                                        nothing else to offer (bash: the right arrow)
 //!     T <sid> <tmux socket> <pane>       where this shell's screen can be read
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
-//!     F <token> <step>                   time the next step of the flicker: "F <token> <step + 1>
-//!                                        hide|show|end" when it's due, nothing when it's off (zsh)
+//!     F <token> <step>                   time the next frame of the flicker: "F <token> <step + 1>
+//!                                        <strength>" when it's due, nothing when it's off (zsh)
 //!     Q <json>                           a question from the command line, JSON reply
 //!     PING                               reply PONG and the process id
 use crate::config::{Cfg, Home};
@@ -30,19 +30,14 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-/// When the grey text should next change, and to what. Slower than three flashes a second,
-/// which can be harmful to people with photosensitive epilepsy. Each step also restarts zsh's
-/// wait after Esc (0.4 seconds, see KEYTIMEOUT), which vi mode uses, so the text has to stay for longer than that.
-fn flicker(how: &str, step: u32) -> Option<(Duration, &'static str)> {
-    const BLINKS: u32 = 3;
-    let hide = step % 2 == 0;
-    let ms = match how {
-        "brief" => if hide { 500 } else { 200 },
-        "always" => if hide { 800 } else { 300 },
-        _ => return None,
-    };
-    let last = how == "brief" && step + 1 >= 2 * BLINKS;
-    Some((Duration::from_millis(ms), if last { "end" } else if hide { "hide" } else { "show" }))
+/// When to draw the next frame of the flicker, and how strong it is then, 0 to 100. At 0 it's over.
+fn flicker(how: &str, step: u32) -> Option<(Duration, u32)> {
+    const FRAMES: u32 = 22; // about two seconds: burns for half of it, then dies down
+    match how {
+        "brief" => Some((Duration::from_millis(90), (FRAMES.saturating_sub(step + 1) * 200 / FRAMES).min(100))),
+        "always" => Some((Duration::from_millis(120), 100)),
+        _ => None,
+    }
 }
 
 fn handle(eng: &Engine, stream: UnixStream) {
@@ -65,12 +60,12 @@ fn handle(eng: &Engine, stream: UnixStream) {
                 }
             }
             ("F", 3..) => {
-                let step = f[2].parse().unwrap_or(0) % 1000; // even, so it stays in rhythm
-                if let Some((wait, look)) = flicker(&eng.cfg.flicker, step) {
+                let step = f[2].parse().unwrap_or(0) % 1000;
+                if let Some((wait, strength)) = flicker(&eng.cfg.flicker, step) {
                     let (shell, token) = (shell.clone(), f[1].clone());
                     std::thread::spawn(move || {
                         std::thread::sleep(wait);
-                        shell.send(&["F".into(), token, (step + 1).to_string(), look.into()]);
+                        shell.send(&["F".into(), token, (step + 1).to_string(), strength.to_string()]);
                     });
                 }
             }
@@ -291,13 +286,11 @@ mod tests {
 
     #[test]
     fn flickers_then_stops() {
-        let looks = |how: &str| (0..6).map_while(|n| flicker(how, n)).map(|f| f.1).collect::<Vec<_>>();
-        assert_eq!(looks("brief"), ["hide", "show", "hide", "show", "hide", "end"]);
-        assert_eq!(looks("always"), ["hide", "show", "hide", "show", "hide", "show"]);
-        assert!(looks("off").is_empty());
-        for how in ["brief", "always"] {
-            assert!(flicker(how, 0).unwrap().0 + flicker(how, 1).unwrap().0 > Duration::from_millis(334));
-        }
+        let frames = |how: &str| (0..22).map_while(|n| flicker(how, n)).map(|f| f.1).collect::<Vec<_>>();
+        let brief = frames("brief");
+        assert!(brief[0] == 100 && brief[21] == 0 && brief[20] > 0 && brief.windows(2).all(|w| w[0] >= w[1]));
+        assert_eq!(frames("always"), [100; 22]);
+        assert!(frames("off").is_empty());
     }
 
     #[test]
