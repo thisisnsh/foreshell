@@ -245,7 +245,7 @@ def main():
                                    text=True).stdout.strip() or 0)
         if major < 4:
             t.send("\x1d", wait=0.4)
-            ok &= check("Ctrl-] inserts it, quotes intact", t.cursor_line().endswith('$ git commit -m "Update README.md"'), t.cursor_line())
+            ok &= check("Ctrl-] inserts it, quotes intact", bool(hint) and t.cursor_line() == "$ " + hint[-1].split("↳ ")[-1].split("   ")[0] and t.cursor_line().endswith('"'), t.cursor_line())
             t.send("\x15", wait=0.2)
         else:
             t.send("\x1b[C", wait=0.6)
