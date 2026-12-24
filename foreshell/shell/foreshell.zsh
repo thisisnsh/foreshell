@@ -1,0 +1,293 @@
+# foreshell.zsh: AI next-command suggestions for zsh, shown as ghost text.
+#
+#   →  / Ctrl-F / End     accept the suggestion
+#   ⌥→ / Alt-F            accept the next word
+#   ↓ / ↑                 go through the other options
+#
+# Talks to the foreshell daemon over a Unix socket with zsh's built-in zsocket,
+# fully async (zle -F), so typing never waits on the model.
+
+[[ -o interactive ]] || return 0
+(( ${+_FORESHELL_LOADED} )) && return 0
+zmodload zsh/net/socket 2>/dev/null || return 0
+zmodload zsh/datetime 2>/dev/null || return 0
+autoload -Uz add-zsh-hook add-zle-hook-widget || return 0
+typeset -g _FORESHELL_LOADED=1
+
+: ${FORESHELL_HOME:=$HOME/.foreshell}
+: ${FORESHELL_SOCK:=$FORESHELL_HOME/foreshell.sock}
+: ${FORESHELL_BIN:=foreshell}
+: ${FORESHELL_HIGHLIGHT:=fg=8}
+: ${FORESHELL_SELECTED:=fg=default}
+
+typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
+typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0
+typeset -g _fs_mode=
+typeset -ga _fs_opts
+typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
+
+# zsh-autosuggestions draws into the same spot (POSTDISPLAY). foreshell already
+# includes history-prefix matching, so switch it off unless asked not to.
+if [[ -z $FORESHELL_KEEP_AUTOSUGGEST ]]; then
+  typeset -g _ZSH_AUTOSUGGEST_DISABLED=1
+  typeset -ga ZSH_AUTOSUGGEST_IGNORE_WIDGETS
+  ZSH_AUTOSUGGEST_IGNORE_WIDGETS+=('foreshell-*' '_fs_*')
+fi
+
+# ---------------------------------------------------------------- transport
+_fs_enc() { REPLY=${1//$'\n'/$_fs_RS}; REPLY=${REPLY//$_fs_US/ } }
+
+_fs_spawn() {
+  (( EPOCHSECONDS - _fs_spawned < 30 )) && return
+  _fs_spawned=$EPOCHSECONDS
+  ( "$FORESHELL_BIN" start --quiet </dev/null >/dev/null 2>&1 & ) 2>/dev/null
+}
+
+_fs_connect() {
+  [[ -n $_fs_fd ]] && return 0
+  if [[ -S $FORESHELL_SOCK ]] && zsocket $FORESHELL_SOCK 2>/dev/null; then
+    _fs_fd=$REPLY
+    [[ -n $TMUX && -n $TMUX_PANE ]] && _fs_send "T$_fs_US$_fs_sid$_fs_US${TMUX%%,*}$_fs_US$TMUX_PANE"
+    return 0
+  fi
+  _fs_spawn
+  return 1
+}
+
+_fs_disconnect() {
+  [[ -n $_fs_fd ]] || return 0
+  [[ -n $_fs_watching ]] && zle -F $_fs_fd 2>/dev/null
+  exec {_fs_fd}>&- 2>/dev/null
+  _fs_fd= _fs_watching=
+}
+
+_fs_send() {
+  setopt localoptions localtraps
+  trap '' PIPE
+  print -rn -u $_fs_fd -- "$1"$'\n' 2>/dev/null && return 0
+  _fs_disconnect
+  return 1
+}
+
+# Only callable from widgets: route socket replies into the line editor.
+_fs_watch() {
+  [[ -n $_fs_fd && $_fs_watching != $_fs_fd ]] || return 0
+  zle -F $_fs_fd _fs_on_reply 2>/dev/null && _fs_watching=$_fs_fd
+}
+
+# ------------------------------------------------------------ ghost text
+_fs_valid() {
+  [[ -n $_fs_sugg && $_fs_sugg == "$BUFFER"* && $_fs_sugg != "$BUFFER" ]] && (( CURSOR == $#BUFFER ))
+}
+
+_fs_highlight() {
+  region_highlight=( "${(@)region_highlight:#*memo=foreshell*}" )
+  (( $#POSTDISPLAY )) || return 0                  # zle beeps when a widget returns non-zero
+  local -i n=$(( $#BUFFER + $#POSTDISPLAY ))
+  region_highlight+=( "$#BUFFER $n $FORESHELL_HIGHLIGHT,memo=foreshell" )
+  (( _fs_mark_end )) && region_highlight+=(
+    "$(( $#BUFFER + _fs_mark )) $(( $#BUFFER + _fs_mark_end )) ${FORESHELL_SELECTED},memo=foreshell" )
+  return 0
+}
+
+# The ghost text, and under it the other options when the list is open.
+_fs_render() {
+  emulate -L zsh
+  POSTDISPLAY= _fs_mark=0 _fs_mark_end=0
+  if _fs_valid; then POSTDISPLAY=${_fs_sugg:$#BUFFER}; fi
+  if (( _fs_sel )) || [[ $_fs_mode == list ]]; then
+    if (( CURSOR == $#BUFFER )) && [[ $BUFFER != *$'\n'* ]]; then
+      local o line
+      local -i k=0 w=$(( COLUMNS - 5 ))
+      local -a rows
+      for o in "${_fs_opts[@]}"; do
+        [[ $o == "$BUFFER"* && $o != "$BUFFER" ]] && rows+=("$o")
+      done
+      if (( $#rows > 1 || (_fs_sel && $#rows) )); then
+        for o in "${rows[@]}"; do
+          line=${o[1,w]}
+          if [[ $o == "$_fs_sugg" ]]; then
+            _fs_mark=$(( $#POSTDISPLAY + 1 ))
+            POSTDISPLAY+=$'\n'"  › $line"
+            _fs_mark_end=$#POSTDISPLAY
+          else
+            POSTDISPLAY+=$'\n'"    $line"
+          fi
+        done
+      fi
+    fi
+  fi
+  _fs_highlight
+}
+
+_fs_request() {
+  (( PENDING || KEYS_QUEUED_COUNT )) && return 0     # mid-paste / typing fast
+  (( ${+ISEARCHMATCH_ACTIVE} && ISEARCHMATCH_ACTIVE )) && return 0
+  [[ $BUFFER == ' '* || $BUFFER == *$'\n'* ]] && return 0
+  (( CURSOR == $#BUFFER )) || return 0
+  _fs_connect || return 0
+  _fs_watch
+  (( ++_fs_req ))
+  local b d
+  _fs_enc "$BUFFER"; b=$REPLY
+  _fs_enc "$PWD"; d=$REPLY
+  _fs_send "P$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US$b"
+}
+
+_fs_on_reply() {
+  emulate -L zsh
+  local fd=$1 line
+  if [[ -n $2 ]] || ! IFS= read -r -u $fd line; then
+    _fs_disconnect
+    return 0
+  fi
+  local -a f
+  f=( "${(@ps:$_fs_US:)line}" )
+  [[ $f[1] == S && $f[2] == $_fs_req ]] || return 0
+  # A reply isn't a key press. Without nolast, $LASTWIDGET would say it was, and
+  # oh-my-zsh's ↑ would start its search over each time instead of going further back.
+  zle _fs_apply -f nolast -- "${(@)f}" 2>/dev/null || zle _fs_apply -- "${(@)f}"
+}
+
+_fs_apply() {
+  emulate -L zsh
+  local -a f
+  f=( "$@" )
+  _fs_sugg=$f[3] _fs_mode=$f[4]
+  _fs_opts=( "${(@)f[5,-1]}" )
+  _fs_opts=( ${_fs_opts:#*$_fs_RS*} )              # never more than one line
+  [[ $_fs_sugg == *$_fs_RS* ]] && _fs_sugg=
+  _fs_render
+  zle -R
+  return 0
+}
+
+# ---------------------------------------------------------------- zle hooks
+_fs_line_init() {
+  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_last_buf=$BUFFER
+  _fs_request
+}
+
+_fs_pre_redraw() {
+  emulate -L zsh
+  if [[ "$BUFFER" != "$_fs_last_buf" ]]; then
+    _fs_last_buf=$BUFFER
+    _fs_sel=0
+    _fs_valid || { _fs_sugg= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
+  fi
+  _fs_render
+}
+
+_fs_line_finish() {
+  (( ++_fs_req ))                                  # drop replies still in flight
+  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_mark_end=0 POSTDISPLAY=
+  _fs_highlight
+  zle -R
+}
+
+# Tell the daemon a suggestion was used, so `foreshell stats` can count it.
+_fs_accepted() {  # $1 = characters typed so far, $2 = text now on the line
+  [[ -n $_fs_fd ]] || return 0
+  _fs_enc "$2"
+  _fs_send "A$_fs_US$_fs_sid$_fs_US$1$_fs_US$REPLY"
+}
+
+# ------------------------------------------------------------------ widgets
+_fs_accept_with() {
+  if _fs_valid; then
+    _fs_accepted $#BUFFER "$_fs_sugg"
+    BUFFER=$_fs_sugg CURSOR=${#_fs_sugg} _fs_last_buf=$_fs_sugg _fs_sugg= _fs_opts=() _fs_sel=0
+    _fs_render
+  else
+    zle $1
+  fi
+}
+foreshell-accept()     { _fs_accept_with .forward-char }
+foreshell-accept-eol() { _fs_accept_with .end-of-line }
+foreshell-accept-word() {
+  emulate -L zsh
+  if _fs_valid; then
+    local rest=${_fs_sugg:$#BUFFER}
+    [[ $rest =~ '^[[:space:]]*[^[:space:]/]*/?' ]] && rest=$MATCH
+    _fs_accepted $#BUFFER "$BUFFER$rest"
+    BUFFER+=$rest CURSOR=$#BUFFER _fs_last_buf=$BUFFER
+    _fs_render
+  else
+    zle .forward-word
+  fi
+}
+
+# ↓ on the line being typed does nothing in zsh, so it can open the list. When moving
+# through history or a multi-line command, both keys do what they always did.
+_fs_pick() {
+  local -a rows
+  local o
+  for o in "${_fs_opts[@]}"; do [[ $o == "$BUFFER"* && $o != "$BUFFER" ]] && rows+=("$o"); done
+  (( $#rows )) || return 1
+  if (( ! _fs_sel )); then
+    if _fs_valid; then (( $#rows > 1 )) || return 1; _fs_sel=2; else _fs_sel=1; fi
+  else
+    (( _fs_sel = (_fs_sel - 1 + $1 + $#rows) % $#rows + 1 ))
+  fi
+  (( ++_fs_req ))                                  # a late AI answer must not move the list
+  _fs_sugg=$rows[_fs_sel]
+  _fs_render
+}
+foreshell-down() {
+  emulate -L zsh
+  if (( HISTNO == HISTCMD && CURSOR == $#BUFFER )) && [[ $BUFFER != *$'\n'* ]] && _fs_pick 1; then return 0; fi
+  zle _fs_orig_$WIDGET
+}
+foreshell-up() {
+  emulate -L zsh
+  if (( _fs_sel )) && _fs_pick -1; then return 0; fi
+  zle _fs_orig_$WIDGET
+}
+
+# ------------------------------------------------------------- shell hooks
+_fs_preexec() { _fs_cmd=${1:-$3} _fs_cwd=$PWD _fs_t0=$EPOCHREALTIME }
+
+_fs_precmd() {
+  local ec=$?
+  [[ -n $_fs_cmd ]] || return 0
+  local cmd=$_fs_cmd
+  _fs_cmd=
+  [[ $cmd == ' '* ]] && return 0                  # leading space: never learned
+  _fs_connect || return 0
+  local dur=$(( (EPOCHREALTIME - _fs_t0) * 1000 )) c d
+  _fs_enc "$cmd"; c=$REPLY
+  _fs_enc "$_fs_cwd"; d=$REPLY
+  _fs_send "R$_fs_US$_fs_sid$_fs_US$ec$_fs_US${dur%.*}$_fs_US$d$_fs_US$c"
+}
+
+zle -N _fs_apply
+zle -N foreshell-accept
+zle -N foreshell-accept-eol
+zle -N foreshell-accept-word
+add-zle-hook-widget line-init _fs_line_init
+add-zle-hook-widget line-pre-redraw _fs_pre_redraw
+add-zle-hook-widget line-finish _fs_line_finish
+add-zsh-hook preexec _fs_preexec
+precmd_functions=(_fs_precmd ${precmd_functions:#_fs_precmd})  # first, to see $?
+
+() {
+  local km w
+  # Step in front of whatever the arrows run, under its own name: oh-my-zsh's history
+  # search compares $LASTWIDGET with that name to know it is still searching.
+  local key to
+  for km in emacs viins; do
+    for key to in '^[[B' down '^[OB' down '^[[A' up '^[OA' up; do
+      w=${"$(bindkey -M $km $key)"##* }
+      [[ $w == undefined-key ]] && { w=$to-line-or-history; bindkey -M $km $key $w }
+      (( ${+widgets[_fs_orig_$w]} )) && continue
+      zle -A $w _fs_orig_$w && zle -N $w foreshell-$to
+    done
+  done
+  for km in emacs viins; do
+    bindkey -M $km '^[[C' foreshell-accept '^[OC' foreshell-accept
+    bindkey -M $km '^[[1;3C' foreshell-accept-word '^[[1;9C' foreshell-accept-word
+  done
+  bindkey -M emacs '^F' foreshell-accept '^E' foreshell-accept-eol \
+    '^[[F' foreshell-accept-eol '^[OF' foreshell-accept-eol '^[f' foreshell-accept-word
+}

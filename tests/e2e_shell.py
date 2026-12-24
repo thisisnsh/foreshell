@@ -1,0 +1,255 @@
+"""End-to-end check: drive a real interactive shell in a pty, render it with pyte.
+
+    FORESHELL_HOME=/tmp/fs python tests/e2e_shell.py zsh [--omz]
+    FORESHELL_HOME=/tmp/fs python tests/e2e_shell.py bash [--shell /path/to/bash]
+    add --llm to check the AI model you have configured by default (Apple's) as well
+
+FORESHELL_HOME is only read: each run works on its own copy with its own daemon, so
+several can run at the same time.
+"""
+from __future__ import annotations
+
+import json
+import os
+import pty
+import select
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import shutil
+
+import pyte
+
+ROOT = Path(__file__).resolve().parent.parent
+COLS, ROWS = 110, 30
+
+
+class Term:
+    def __init__(self, argv, env, cwd):
+        self.screen = pyte.Screen(COLS, ROWS)
+        self.bells = 0
+        self.screen.bell = self._bell  # before ByteStream, which looks its handlers up once
+        self.stream = pyte.ByteStream(self.screen)
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(cwd)
+            os.execve(argv[0], argv, env)
+        self.pid, self.fd = pid, fd
+        import fcntl, struct, termios
+        fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", ROWS, COLS, 0, 0))
+
+    def _bell(self, *args):
+        self.bells += 1
+
+    def pump(self, secs=0.3):
+        end = time.time() + secs
+        while time.time() < end:
+            r, _, _ = select.select([self.fd], [], [], 0.05)
+            if r:
+                try:
+                    data = os.read(self.fd, 65536)
+                except OSError:
+                    return
+                self.stream.feed(data)
+
+    def send(self, s: str, wait=0.4):
+        for ch in s:
+            os.write(self.fd, ch.encode())
+            self.pump(0.02)
+        self.pump(wait)
+
+    def cursor_line(self) -> str:
+        return self.screen.display[self.screen.cursor.y].rstrip()
+
+    def ghost(self) -> str:
+        """Text to the right of the cursor rendered in grey (fg=8 / brightblack)."""
+        y = self.screen.cursor.y
+        row = self.screen.buffer[y]
+        out = []
+        for x in range(self.screen.cursor.x, COLS):
+            ch = row[x]
+            if ch.fg in ("brightblack", "808080", "8") or ch.fg.startswith("bright_black"):
+                out.append(ch.data)
+            elif ch.data != " ":
+                break
+        return "".join(out).rstrip()
+
+    def lines(self):
+        return [l.rstrip() for l in self.screen.display if l.strip()]
+
+    def close(self):
+        try:
+            os.write(self.fd, b"exit\r")
+            time.sleep(0.2)
+            os.kill(self.pid, 9)
+        except OSError:
+            pass
+
+
+def usage(home):
+    db = sqlite3.connect(f"file:{home}/history.db?mode=ro", uri=True)
+    cmds = [c for c, in db.execute("SELECT cmd FROM events WHERE source='live' ORDER BY id DESC LIMIT 1")]
+    rows = db.execute("SELECT accepted, source FROM usage ORDER BY id DESC LIMIT 1").fetchall()
+    db.close()
+    return [(c, *r) for c, r in zip(cmds, rows)]
+
+
+def check(label, cond, detail=""):
+    print(("  ✓ " if cond else "  ✗ ") + label + (f"   [{detail}]" if detail else ""))
+    return cond
+
+
+def main():
+    shell = sys.argv[1] if len(sys.argv) > 1 else "zsh"
+    omz = "--omz" in sys.argv
+    src = Path(os.environ["FORESHELL_HOME"])
+    tmp = Path(tempfile.mkdtemp(prefix="fs-e2e-"))
+    # Work on a throwaway copy: the test's own commands would otherwise be learned.
+    home = str(tmp / "home")
+    os.makedirs(home, mode=0o700)
+    if (src / "history.db").exists():  # a plain copy would miss what's still in the WAL
+        a, b = sqlite3.connect(f"file:{src / 'history.db'}?mode=ro", uri=True), sqlite3.connect(f"{home}/history.db")
+        a.backup(b)
+        a.close(), b.close()
+    if (src / "weights.json").exists():
+        shutil.copy(src / "weights.json", home)
+    llm = "--llm" in sys.argv
+    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}}))
+    Path(home, "connections.json").write_text(json.dumps(
+        [{"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 100},
+         {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 99}]))
+    repo = tmp / "repo"
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q"], cwd=repo)
+    (repo / "README.md").write_text("hi\n")
+    env = {k: v for k, v in os.environ.items() if k not in ("ZDOTDIR",)}
+    env.update(TERM="xterm-256color", FORESHELL_HOME=home, FORESHELL_BIN=str(ROOT / ".venv/bin/foreshell"),
+               HISTFILE=str(tmp / "hist"), PS1="$ ", PROMPT="$ ", LANG="en_US.UTF-8")
+    plugin = ROOT / "foreshell" / "shell" / f"foreshell.{shell}"
+    if shell == "zsh":
+        rc = tmp / ".zshrc"
+        lines = ['HISTFILE="%s/hist"' % tmp]
+        if omz:
+            lines += ['export ZSH="$HOME/.oh-my-zsh"', 'ZSH_THEME=""', "DISABLE_AUTO_UPDATE=true",
+                      "plugins=(git zsh-autosuggestions zsh-syntax-highlighting)", "source $ZSH/oh-my-zsh.sh",
+                      'HISTFILE="%s/hist"' % tmp]
+        lines += ["PROMPT='$ '", f"source {plugin}"]
+        rc.write_text("\n".join(lines) + "\n")
+        env["ZDOTDIR"] = str(tmp)
+        argv = ["/bin/zsh", "-i"]
+    else:
+        rc = tmp / ".bashrc"
+        rc.write_text(f"PS1='$ '\nHISTFILE={tmp}/hist\nsource {plugin}\n")
+        bash = "/opt/homebrew/bin/bash" if Path("/opt/homebrew/bin/bash").exists() else "/bin/bash"
+        if "--shell" in sys.argv:
+            bash = sys.argv[sys.argv.index("--shell") + 1]
+        argv = [bash, "--rcfile", str(rc), "-i"]
+
+    subprocess.run([str(ROOT / ".venv/bin/foreshell"), "start", "-q"], env=env, check=True)
+    t = Term(argv, env, repo)
+    t.pump(2.5 if omz else 1.0)
+    ok = True
+    print(f"{shell}{' + oh-my-zsh/zsh-autosuggestions/zsh-syntax-highlighting' if omz else ''}:")
+    if shell == "zsh":
+        t.send("git st", wait=0.5)
+        g = t.ghost()
+        ok &= check("ghost text while typing 'git st'", g.startswith("atus"), f"line={t.cursor_line()!r} ghost={g!r}")
+        t.bells = 0
+        t.send("\x1b[C", wait=0.3)
+        ok &= check("→ accepts it", t.cursor_line().endswith("git status"), t.cursor_line())
+        ok &= check("→ doesn't beep", t.bells == 0, f"bells={t.bells}")
+        t.send("\x15", wait=0.3)  # Ctrl-U
+        t.send("git add README.md\r", wait=2.0)
+        g = t.ghost()
+        ok &= check("predicts next command on empty prompt", g.startswith("git commit"), f"ghost={g!r}")
+        t.send("\x1b[C", wait=0.3)
+        ok &= check("→ fills it in", "git commit -m" in t.cursor_line(), t.cursor_line())
+        t.send("\x15", wait=0.3)
+        t.send("echo one two\r", wait=0.8)
+        t.send("\x1b[B", wait=0.3)
+        rows = [l.strip() for l in t.lines()[-6:]]
+        ok &= check("↓ lists the options and moves to the second", t.ghost() == "printf %s one" and "› printf %s one" in rows
+                    and "printf %s-%s two one" in rows, str(rows))
+        t.send("\x1b[A", wait=0.3)
+        ok &= check("↑ goes back to the first", t.ghost() == "printf %s-%s two one", t.ghost())
+        t.send("l", wait=0.4)
+        ok &= check("typing closes the list", not [l for l in t.lines() if "›" in l], str(t.lines()[-3:]))
+        t.send("\x15", wait=0.5)
+        t.send("\x1b[A", wait=0.3)
+        ok &= check("↑ still goes through history", t.cursor_line().endswith("$ echo one two"), t.cursor_line())
+        first = t.cursor_line()
+        t.send("\x1b[A", wait=0.3)
+        ok &= check("↑ again goes further back", t.cursor_line() != first, t.cursor_line())
+        t.send("\x1b[B\x1b[B", wait=0.6)
+        ok &= check("your connection, two variables", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send("\x1b[C\r", wait=0.8)
+        ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
+        if llm:
+            t.send("ffmpeg -i in.mov ", wait=6)
+            ok &= check("AI completes a command you've never run", len(t.ghost()) > 2, f"ghost={t.ghost()!r}")
+            t.send("\x15", wait=0.3)
+        t.send("git st", wait=0.5)
+        t.send("\r", wait=0.8)
+        enter_line = [l for l in t.lines() if l.startswith("$ git st")]
+        ok &= check("Enter leaves no ghost text behind", enter_line and enter_line[-1] == "$ git st",
+                    repr(enter_line[-1] if enter_line else None))
+        t.send("ls\x1b[D\x1b[D", wait=0.3)
+        ok &= check("← / editing mid-line still works", t.screen.cursor.x == 2, f"x={t.screen.cursor.x}")
+        t.send("\x15", wait=0.2)
+        fs = [str(ROOT / ".venv/bin/foreshell")]
+        subprocess.run(fs + ["restart", "-q"], env=env)
+        t.pump(0.5)
+        t.send("git st", wait=0.6)
+        ok &= check("survives a daemon restart", t.ghost().startswith("atus"), f"ghost={t.ghost()!r}")
+        t.send("\x15", wait=0.2)
+        subprocess.run(fs + ["stop", "-q"], env=env)
+        t.pump(0.3)
+        t.send("git st", wait=3.0)                  # finds no daemon -> spawns one in the background
+        t.send("a", wait=0.6)                       # a fresh request now reaches the new daemon
+        ok &= check("auto-starts the daemon when it's not running", t.ghost().startswith("tus"),
+                    f"ghost={t.ghost()!r}")
+    else:
+        t.send("git add README.md\r", wait=1.5)
+        hint = [l for l in t.lines() if "↳" in l]
+        ok &= check("hint line predicts next command", bool(hint) and "git commit" in hint[-1], hint[-1] if hint else "none")
+        major = int(subprocess.run([argv[0], "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True,
+                                   text=True).stdout.strip() or 0)
+        if major < 4:
+            t.send("\x1d", wait=0.4)
+            ok &= check("Ctrl-] inserts it, quotes intact", t.cursor_line().endswith('$ git commit -m "Update README.md"'), t.cursor_line())
+            t.send("\x15", wait=0.2)
+        else:
+            t.send("\x1b[C", wait=0.6)
+            ok &= check("→ on empty line inserts it", "git commit" in t.cursor_line(), t.cursor_line())
+            t.send("\x15", wait=0.2)
+            t.send("git st\x1b[C", wait=0.6)
+            ok &= check("→ completes what you typed", t.cursor_line().endswith("git status"), t.cursor_line())
+            t.send("\x15", wait=0.2)
+            t.send("ls\x1b[D\x1b[D\x1b[C", wait=0.4)
+            ok &= check("→ mid-line just moves", t.cursor_line().endswith("$ ls") and t.screen.cursor.x == 3, f"x={t.screen.cursor.x}")
+            t.send("\x05\x15", wait=0.2)
+        t.send("echo one two\r", wait=1.0)
+        hint = [l for l in t.lines() if "↳" in l][-1:]
+        ok &= check("your connection, two variables", bool(hint) and "printf %s-%s two one" in hint[0], str(hint))
+        if major >= 4:
+            t.send("\x1b[C\x1b[C", wait=1.0)
+            ok &= check("→ again gives the next option", t.cursor_line().endswith("$ printf %s one"), t.cursor_line())
+            t.send("\x15\x1b[C\r", wait=1.0)
+            ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
+            if llm:
+                t.send("ffmpeg -i in.mov \x1b[C", wait=6)
+                ok &= check("AI completes a command you've never run", len(t.cursor_line()) > 22, t.cursor_line())
+                t.send("\x15", wait=0.3)
+    t.close()
+    subprocess.run([str(ROOT / ".venv/bin/foreshell"), "stop", "-q"], env=env)
+    print("\n".join("    | " + l for l in t.lines()[-8:]))
+    shutil.rmtree(tmp, ignore_errors=True)  # it holds a copy of the history
+    sys.exit(0 if ok else 1)
+
+
+if __name__ == "__main__":
+    main()
