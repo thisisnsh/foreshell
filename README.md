@@ -17,8 +17,8 @@ Website: [foreshell.dev](https://foreshell.dev)
   commit message.
 * **Learns from every tab.** It starts from the history you already have, then learns from each
   command in every tab. New to the terminal? Common commands are built in until it knows yours.
-* **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, and
-  `Esc` to close them. In bash, press `→` again.
+* **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
+  `Esc` to dismiss them all. In bash, press `→` again.
 * **Takes your corrections.** Add your own suggestions, change how strongly one is offered, or turn
   one off for good.
 * **Asks AI only when unsure.** A small model on your computer goes first. When unsure, it can ask
@@ -90,8 +90,8 @@ Type as you always do. When the grey text is what you want, press `→`.
 | bash 4 or newer | The next command in a dim line above the prompt | `→` | `→` again |
 | bash 3.2, the one in macOS | The same dim line | `Ctrl-]` | |
 
-In zsh, `Esc` closes the options, as does `↑` on the first one or just typing. In bash, `→` after the last
-option brings back what you typed.
+In zsh, `Esc` dismisses the suggestions until you clear the line or run something, and `↓` brings them back
+sooner. `↑` on the first option closes just the list. In bash, `→` after the last option brings back what you typed.
 
 In zsh, `⌥→` or `Alt-F` accepts one word at a time. In bash 4 or newer, `→` also completes what you've
 started typing.

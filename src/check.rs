@@ -90,7 +90,7 @@ pub fn lesson(shell: &str, c: &dyn Fn(&str, &str) -> String) -> Vec<String> {
             line(""),
             format!("{}   accept", c("1", "→")),
             format!("{}   more options", c("1", "↓")),
-            format!("{} close options", c("1", "esc")),
+            format!("{} dismiss", c("1", "esc")),
         ];
     }
     if shell_version("bash").is_some_and(|v| v < (4, 0)) {

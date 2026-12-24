@@ -47,7 +47,7 @@ echo "  try   mkdir photos"
 echo "        git add README.md"
 echo "        ffmpeg -i in.mov   and pause"
 echo
-if [ "$KIND" = zsh ]; then printf '  →   accept\n  ↓   more options\n  esc close options\n'
+if [ "$KIND" = zsh ]; then printf '  →   accept\n  ↓   more options\n  esc dismiss\n'
 elif [ "$BIN" = /bin/bash ]; then printf '  Ctrl-]   accept\n'
 else printf '  →         accept\n  → again   more options\n'; fi
 echo "  exit   leaves and deletes this sandbox"; echo
