@@ -16,20 +16,20 @@
 <section class="white" id="index-features">
 <div class="in band" style="padding-bottom:0"><div class="head"><h2>It learns the way you work</h2><p>Most tools search your history for something that matches what you typed. foreshell also looks at what you just did.</p></div></div>
 <div class="check">
-<article>{{icon:next}}<h3>Suggests the next step</h3><p>Make a folder and it offers to enter it. Stage files and it writes the commit message from what you staged. Once it has seen a pattern, it works for any name.</p><p class="ln">$ mkdir shop<br>$ <span class="g">cd shop</span></p></article>
-<article>{{icon:tabs}}<h3>Learns from every tab</h3><p>It starts with the shell history you already have, then learns from each command you run. New to the terminal? Common commands are built in until it knows yours.</p><p class="ln">~/.zsh_history<br><span class="g">and every tab you open next</span></p></article>
-<article>{{icon:list}}<h3>Has more than one idea</h3><p>If the first suggestion isn't right, press ↓ to see the others. In bash, press → again.</p><p class="ln">$ git commit -m "add readme"<br><span class="g">&nbsp; git status</span></p></article>
-<article>{{icon:link}}<h3>Takes your corrections</h3><p>Add your own “after this, suggest that”, change how strongly anything is suggested, or tell it never to suggest something again.</p><p class="ln">mkdir {a} <span class="g">then</span> cd {a}</p></article>
-<article>{{icon:chip}}<h3>Asks AI only when unsure</h3><p>A small, fast model on your computer answers first. When it isn't sure, it can ask Apple's on-device model, Ollama, or any model you choose. AI is optional.</p><p class="ln">foreshell llm use ollama</p></article>
-<article>{{icon:enter}}<h3>Never runs anything</h3><p>A suggestion only becomes a command when you accept it and press Enter. AI guesses are never shown for commands that destroy things, like <code>rm</code>.</p><p class="ln">→ <span class="g">accept, then</span> ↵ <span class="g">run</span></p></article>
+<article>{{icon:next}}<h3>Suggests the next step</h3><p>Make a folder and it offers to enter it. Stage files and it writes the commit message.</p><p class="ln">$ mkdir shop<br>$ <span class="g">cd shop</span></p></article>
+<article>{{icon:tabs}}<h3>Learns from every tab</h3><p>It starts from the history you already have, then learns from each command in every tab.</p><p class="ln">~/.zsh_history<br><span class="g">+ every new tab</span></p></article>
+<article>{{icon:list}}<h3>Has more than one idea</h3><p>Not the one you wanted? Press ↓ to see the other options. In bash, press → again.</p><p class="ln">$ git commit<br><span class="g">&nbsp; git status</span></p></article>
+<article>{{icon:link}}<h3>Takes your corrections</h3><p>Add your own suggestions, change how strongly one is offered, or turn one off for good.</p><p class="ln">after mkdir {a}<br><span class="g">offer cd {a}</span></p></article>
+<article>{{icon:chip}}<h3>Asks AI only when unsure</h3><p>A small model on your computer goes first. When unsure, it can ask Apple's AI or yours.</p><p class="ln">$ foreshell llm use ollama<br><span class="g">$ foreshell llm disable</span></p></article>
+<article>{{icon:enter}}<h3>Never runs anything</h3><p>Nothing runs until you accept it and press Enter. AI never offers commands like <code>rm</code>.</p><p class="ln">→ <span class="g">accept</span><br>↵ <span class="g">run</span></p></article>
 </div></section>
 <section class="black band"><div class="in">
 <div class="head"><h2>How it decides</h2></div>
 <ol class="steps">
-<li><h3>You run a command</h3><p>A small plugin in your shell tells foreshell what ran, in which folder, and whether it worked.</p></li>
-<li><h3>It ranks what could follow</h3><p>It compares what you usually do next, here and elsewhere, and fills in the names you just used.</p></li>
-<li><h3>It checks how sure it is</h3><p>If it isn't sure enough, it stays quiet. If you pause while typing, it can ask an AI model.</p></li>
-<li><h3>It learns from your answer</h3><p>Whatever you run next, suggested or not, adjusts the ranking straight away.</p></li>
+<li><h3>You run a command</h3><p>A small plugin in your shell tells foreshell what ran, in which folder, and if it worked.</p></li>
+<li><h3>It ranks what's next</h3><p>It looks at what you usually do after that, and fills in the names you just used.</p></li>
+<li><h3>It checks how sure it is</h3><p>If it isn't sure enough, it stays quiet. If you pause while typing, it can ask an AI.</p></li>
+<li><h3>It learns from you</h3><p>Whatever you run next, suggested or not, changes the ranking straight away.</p></li>
 </ol></div></section>
 <div class="fade"></div>
 <section class="white band"><div class="in two">
