@@ -1,6 +1,6 @@
 <!-- title: Install foreshell -->
 <!-- description: How to install, try, update and remove foreshell on macOS and Linux. -->
-<!-- head: Install | Two commands on macOS or Linux. You can try it in a sandbox first, and undo everything later. -->
+<!-- head: Install | One command on macOS or Linux. You can try it in a sandbox first, and undo everything later. -->
 <section id="install-run"><h2>Install</h2>
 <div class="code"><pre>{{install}}</pre><button type="button">Copy</button></div>
 <p>When it finishes, open a new tab and start typing. The end of the output should look something like this:</p>
@@ -10,25 +10,28 @@
 ✓  history   learned from your commands
 ✓  AI        Apple's model, on this Mac</pre></div>
 <p>AI can be off and everything else still works. If a line shows ✗, the step that fixes it is printed next to it.</p></section>
+<section id="install-brew"><h2>With Homebrew</h2>
+<div class="code"><pre>{{brew}}</pre><button type="button">Copy</button></div>
+<p>The last command sets up your shell.</p></section>
 <section id="install-needs"><h2>What you need</h2>
-<ul><li>macOS or Linux</li><li>zsh 5.3 or newer, or bash 3.2 or newer</li><li>Python 3.9 or newer</li><li>For bash: the <code>nc</code> command. macOS has it. On Debian and Ubuntu, install <code>netcat-openbsd</code>.</li></ul>
+<ul><li>macOS or Linux</li><li>zsh 5.3 or newer, or bash 3.2 or newer</li></ul>
+<p>Nothing else. foreshell is a single program.</p>
 <p>It works in any terminal app, including Terminal, iTerm2, Ghostty, Alacritty, kitty and the one in VS Code. To use it over SSH, install it on the machine you connect to.</p></section>
 <section id="install-agent"><h2>Let your coding agent do it</h2>
 <p>Paste this into Claude Code, Codex, Cursor or another agent that can run commands:</p>
 <div class="code"><pre class="wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell check and fix anything it reports.</pre><button type="button">Copy</button></div></section>
 <section id="install-changes"><h2>What the installer does</h2>
-<ol><li>Installs the <code>foreshell</code> command with uv or pipx if you have one, or in its own folder if you don't.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Learns from your existing shell history, skipping anything that looks like a secret.</li><li>Starts a small background process that answers your shell.</li></ol>
+<ol><li>Puts the program in <code>~/.foreshell/bin</code>, with a link to it in <code>~/.local/bin</code>. Homebrew keeps it in its own folder instead.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Learns from your existing shell history, skipping anything that looks like a secret.</li><li>Starts a small background process that answers your shell.</li></ol>
 <p>If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps working as before.</p></section>
 <section id="install-try"><h2>Try it first</h2>
-<p>This opens a sandbox with a copy of what foreshell knows. Your shell, history and settings aren't touched, and the sandbox is deleted when you type <code>exit</code>.</p>
+<p>You need <a href="https://rustup.rs">Rust</a> for this. It opens a sandbox with a copy of what foreshell knows. Your shell, history and settings aren't touched, and the sandbox is deleted when you type <code>exit</code>.</p>
 <div class="code"><pre>git clone https://github.com/thisisnsh/foreshell.git
 cd foreshell
-python3 -m venv .venv && .venv/bin/pip install -e .
 ./try.sh zsh</pre><button type="button">Copy</button></div><p>Use <code>./try.sh bash</code> to try it in bash.</p></section>
-<section id="install-update"><h2>Update</h2><p>From the folder you cloned:</p>
-<div class="code"><pre>git pull && ./install.sh</pre><button type="button">Copy</button></div><p>What it has learned and your settings are kept.</p></section>
+<section id="install-update"><h2>Update</h2><p>Run the install command again, or with Homebrew:</p>
+<div class="code"><pre>brew upgrade thisisnsh/foreshell/foreshell</pre><button type="button">Copy</button></div><p>What it has learned and your settings are kept.</p></section>
 <section id="install-remove"><h2>Uninstall</h2>
 <p>This removes the block from your startup files and stops the background process. Your data stays, in case you come back.</p>
 <div class="code"><pre>foreshell uninstall</pre><button type="button">Copy</button></div>
 <p>To delete everything it has stored as well:</p><div class="code"><pre>foreshell uninstall --purge</pre><button type="button">Copy</button></div>
-<p>Then remove the command itself with <code>uv tool uninstall foreshell</code> or <code>pipx uninstall foreshell</code>, whichever you have.</p></section>
+<p>If you used Homebrew, then remove the program with <code>brew uninstall foreshell</code>.</p></section>

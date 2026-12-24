@@ -1,0 +1,780 @@
+//! foreshell: AI next-command suggestions for zsh and bash. This file is the command line.
+mod board;
+mod check;
+mod config;
+mod daemon;
+mod engine;
+mod links;
+mod model;
+mod msggen;
+mod providers;
+mod settings;
+mod setup;
+mod shellparse;
+mod starters;
+mod stats;
+mod store;
+#[cfg(test)]
+mod testing;
+mod train;
+mod ui;
+mod util;
+
+use check::Level;
+use clap::{Parser, Subcommand, ValueEnum};
+use config::{Cfg, Home, Llm};
+use links::{Links, Problem};
+use serde_json::{json, Value};
+use std::error::Error;
+use std::io::{IsTerminal, Write};
+use std::path::{Path, PathBuf};
+use store::Store;
+
+type Done = Result<i32, Box<dyn Error>>;
+
+impl Error for Problem {}
+
+#[derive(Parser)]
+#[command(name = "foreshell", version, about = "AI next-command suggestions for zsh and bash", arg_required_else_help = true)]
+struct Cli {
+    #[command(subcommand)]
+    cmd: Cmd,
+}
+
+#[derive(ValueEnum, Clone, Copy, PartialEq)]
+enum Shells {
+    Zsh,
+    Bash,
+    All,
+}
+
+#[derive(ValueEnum, Clone, Copy)]
+enum LlmDo {
+    Status,
+    Use,
+    Test,
+    Enable,
+    Disable,
+}
+
+#[derive(ValueEnum, Clone, Copy)]
+enum LinkDo {
+    List,
+    Add,
+    Set,
+    Hide,
+    Remove,
+}
+
+#[derive(Subcommand)]
+enum Cmd {
+    /// Set up your shell, learn from your history and start
+    Install {
+        #[arg(long)]
+        shell: Option<Shells>,
+        /// Don't ask before changing startup files
+        #[arg(short, long)]
+        yes: bool,
+        #[arg(long)]
+        no_import: bool,
+        #[arg(long)]
+        reimport: bool,
+        #[arg(long)]
+        no_train: bool,
+    },
+    /// Remove foreshell from your shell, and with --purge delete all its data
+    Uninstall {
+        #[arg(long)]
+        purge: bool,
+    },
+    /// Check your shell, the AI model and the rest, with what to do about each
+    Check {
+        #[arg(long)]
+        shell: Option<Shells>,
+    },
+    /// Stats, connections and settings in your browser (this computer only)
+    Ui {
+        #[arg(long, default_value_t = 0)]
+        port: u16,
+        #[arg(long)]
+        no_open: bool,
+    },
+    /// See and change settings
+    Settings { name: Option<String>, value: Option<String> },
+    /// See, add and change "after X, suggest Y"
+    #[command(visible_alias = "conn")]
+    Connections {
+        #[arg(default_value = "list")]
+        action: LinkDo,
+        args: Vec<String>,
+        /// 0 (never suggest) to 100 (always first)
+        #[arg(long)]
+        score: Option<i64>,
+        #[arg(long)]
+        when: Option<String>,
+        #[arg(long)]
+        then: Option<String>,
+        #[arg(short, default_value_t = 25)]
+        n: usize,
+    },
+    /// Choose the AI model: Apple's, Ollama, any server or program
+    Llm {
+        action: LlmDo,
+        args: Vec<String>,
+        #[arg(long)]
+        model: Option<String>,
+        /// Environment variable that holds the server's API key
+        #[arg(long, value_name = "VAR")]
+        key_env: Option<String>,
+        /// Allow a server that isn't on this computer
+        #[arg(long)]
+        allow_remote: bool,
+    },
+    /// What foreshell has learned about you
+    Stats {
+        #[arg(short, default_value_t = 10)]
+        n: usize,
+        #[arg(long, default_value_t = 30)]
+        days: u16,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what foreshell would suggest, and why
+    Predict {
+        #[arg(default_value = "")]
+        buffer: String,
+        /// Pretend these commands just ran
+        #[arg(long, num_args = 0..)]
+        after: Vec<String>,
+        #[arg(long)]
+        cwd: Option<String>,
+        #[arg(short, default_value_t = 5)]
+        k: usize,
+    },
+    /// Delete every recorded command that contains TEXT
+    Forget { text: String },
+    /// Read your shell history again
+    Import {
+        #[arg(long)]
+        file: Option<PathBuf>,
+    },
+    /// Learn the ranking again from your history
+    Train {
+        #[arg(long, default_value_t = 2)]
+        epochs: u32,
+    },
+    /// Measure how often it's right, on your own recent history
+    Eval {
+        #[arg(long, default_value_t = 0.2)]
+        holdout: f64,
+    },
+    /// Show what's running and where things are
+    Status,
+    /// Start the background process
+    Start {
+        #[arg(short, long)]
+        quiet: bool,
+    },
+    /// Stop the background process
+    Stop {
+        #[arg(short, long)]
+        quiet: bool,
+    },
+    /// Stop and start it
+    Restart {
+        #[arg(short, long)]
+        quiet: bool,
+    },
+    /// Get or set any setting, like: foreshell config llm.timeout 10
+    Config { key: Option<String>, value: Option<String> },
+    /// Print the shell plugin, for setups that use eval
+    Init { shell: Shells },
+    #[command(hide = true)]
+    Daemon,
+    /// Pass requests on stdin to the background process (used by the bash plugin)
+    #[command(hide = true)]
+    Talk { socket: String },
+    /// Copy the history database
+    #[command(hide = true)]
+    Snapshot { to: PathBuf },
+}
+
+// ------------------------------------------------------------------ printing
+fn out(text: &str) {
+    let mut o = std::io::stdout().lock();
+    if o.write_all(text.as_bytes()).and_then(|_| o.flush()).is_err() {
+        std::process::exit(0); // `foreshell stats | head`
+    }
+}
+macro_rules! say {
+    () => { out("\n") };
+    ($($t:tt)*) => { out(&(format!($($t)*) + "\n")) };
+}
+
+fn tty() -> bool {
+    std::io::stdout().is_terminal()
+}
+fn c(code: &str, s: &str) -> String {
+    if tty() { format!("\x1b[{code}m{s}\x1b[0m") } else { s.into() }
+}
+fn step(msg: &str) {
+    say!("{}{msg}", c("1;36", "▸ "));
+}
+fn oops(msg: &str) -> Done {
+    say!("{}{msg}", c("31", "✗ "));
+    Ok(1)
+}
+fn ask(question: &str) -> String {
+    out(question);
+    let mut line = String::new();
+    let _ = std::io::stdin().read_line(&mut line);
+    line.trim().to_lowercase()
+}
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap()
+}
+
+// ------------------------------------------------------------------- install
+fn shell_name(s: Shells) -> &'static str {
+    if s == Shells::Bash { "bash" } else { "zsh" }
+}
+
+fn login_shell() -> String {
+    util::env("SHELL").unwrap_or_else(|| "zsh".into()).rsplit('/').next().unwrap_or("").to_owned()
+}
+
+fn detect(arg: Option<Shells>) -> Vec<&'static str> {
+    match arg {
+        Some(Shells::All) => vec!["zsh", "bash"],
+        Some(s) => vec![shell_name(s)],
+        None => ["zsh", "bash"].into_iter().filter(|s| *s == login_shell()).collect(),
+    }
+}
+
+fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, reimport: bool, learn: bool) -> Done {
+    let shells = detect(shell);
+    if shells.is_empty() {
+        say!("\n  {}  foreshell works in zsh and bash, and your shell is {}", c("31", "✗"), login_shell());
+        say!("     to set it up in zsh anyway:  {}\n", c("1", "foreshell install --shell zsh"));
+        return Ok(1);
+    }
+    if !yes && std::io::stdin().is_terminal() {
+        let files: Vec<_> = shells.iter().flat_map(|s| setup::rc_files(s)).map(|f| setup::tilde(&f)).collect();
+        if !["", "y", "yes"].contains(&ask(&format!("\n  Set up foreshell in {}? [Y/n] ", files.join(", "))).as_str()) {
+            return Ok(1);
+        }
+    }
+    if tty() {
+        out(&c("2", "\n  Learning from your history..."));
+    }
+    let work = || -> Result<(), Box<dyn Error>> {
+        home.ensure();
+        setup::write_entry(home)?;
+        daemon::install_shell_scripts(home);
+        for sh in &shells {
+            setup::hook(home, sh)?;
+        }
+        daemon::stop(home); // it may be an older version, with the database open
+        let store = Store::open(&home.db())?;
+        if import && (store.count(Some("import"))? == 0 || reimport) {
+            read_histories(&store, None)?;
+        }
+        if learn {
+            learn_ranking(home, &store, 2)?;
+        }
+        daemon::start(home);
+        Ok(())
+    };
+    let done = work();
+    if tty() {
+        out("\r\x1b[K\x1b[A");
+    }
+    done?;
+    checkup(home, Some(shells[0]))
+}
+
+fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
+    let shell = shell.or(detect(None).first().copied());
+    let rows = check::run(home, shell, &login_shell());
+    let bad = rows.iter().any(|r| r.level == Level::Bad);
+    say!("\n  {}\n", c("1", if bad { "foreshell needs one more thing" } else { "foreshell is ready" }));
+    for r in &rows {
+        let mark = match r.level {
+            Level::Ok => c("32", "✓"),
+            Level::Off => c("33", "○"),
+            Level::Bad => c("31", "✗"),
+        };
+        say!("  {mark}  {:<10}{}", r.name, r.text);
+        for (text, cmd) in &r.steps {
+            let gap = if text.is_empty() || cmd.is_empty() { "" } else { "  " };
+            say!("{:15}{}{gap}{}", "", c("2", text), if cmd.is_empty() { String::new() } else { c("1", cmd) });
+        }
+    }
+    say!();
+    if bad {
+        return Ok(1);
+    }
+    for line in check::lesson(shell.unwrap_or("zsh"), &c) {
+        say!("  {line}");
+    }
+    say!();
+    if util::env("FORESHELL_BIN").is_none() {
+        say!("  {}", c("1", "Open a new tab to start"));
+    }
+    say!("  {}{} ui\n", c("2", "Settings, stats and connections  "), check::me(home));
+    Ok(0)
+}
+
+fn uninstall(home: &Home, purge: bool) -> Done {
+    daemon::stop(home);
+    for rc in setup::unhook() {
+        step(&format!("removed foreshell from {}", setup::tilde(&rc)));
+    }
+    let remove = setup::how_to_remove(home);
+    if purge {
+        if let Err(e) = setup::purge(home) {
+            return oops(&e);
+        }
+        step(&format!("deleted {}: history, settings and connections", setup::tilde(home.dir())));
+    } else {
+        say!("Your data is still in {} (delete it with --purge)", setup::tilde(home.dir()));
+    }
+    // Deleting the data may have taken the program along.
+    let left = std::env::current_exe().ok().and_then(|e| e.canonicalize().ok()).is_some();
+    if let Some(cmd) = remove.filter(|_| left) {
+        say!("To remove the program too:  {cmd}");
+    } else {
+        let link = util::home_dir().join(".local/bin/foreshell");
+        if std::fs::read_link(&link).is_ok_and(|to| to.starts_with(home.dir())) {
+            let _ = std::fs::remove_file(link);
+        }
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ learning
+/// Returns a line about each file that was read.
+fn read_histories(store: &Store, file: Option<&Path>) -> Result<Vec<String>, Box<dyn Error>> {
+    let files = match file {
+        Some(f) if !f.is_file() => return Err(format!("there is no file {}", f.display()).into()),
+        Some(f) => vec![(if f.to_string_lossy().contains("bash") { "bash" } else { "zsh" }, f.to_owned())],
+        None => store::default_history_files(),
+    };
+    if files.is_empty() {
+        return Ok(vec![]);
+    }
+    store.delete_source("import")?;
+    let before = store.first_live_ts()?;
+    if before.is_none() && file.is_none() {
+        store.delete_source("file")?; // the whole history is read again below
+        store.set_mark(util::now())?;
+    }
+    let mut said = vec![];
+    for (kind, path) in files {
+        let entries = store::read_history(kind, &path);
+        let end = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+        let evs = store::history_to_events(&entries, before, end.map_or_else(util::now, |d| d.as_secs_f64()), "import", "import");
+        store.add_many(&evs)?;
+        let skipped = c("2", &format!("({} skipped: secrets, multi-line, private)", entries.len() - evs.len()));
+        said.push(format!("imported {} commands from {} {skipped}", evs.len(), setup::tilde(&path)));
+    }
+    Ok(said)
+}
+
+fn learn_ranking(home: &Home, store: &Store, passes: u32) -> Result<Option<(usize, u64)>, Box<dyn Error>> {
+    let events = store.all()?;
+    if events.is_empty() {
+        return Ok(None);
+    }
+    let model = train::train(&events, passes);
+    model.save_weights(&home.weights())?;
+    Ok(Some((events.len(), model.updates)))
+}
+
+fn eval(home: &Home, holdout: f64) -> Done {
+    let events = Store::open(&home.db())?.all()?;
+    if events.len() < 50 {
+        return oops("this needs at least 50 commands of history");
+    }
+    if !(0.01..=0.9).contains(&holdout) {
+        return oops("--holdout is a share from 0.01 to 0.9");
+    }
+    step(&format!("replaying {} commands, scoring the newest {:.0}% as unseen", util::commas(events.len() as i64), holdout * 100.0));
+    let cfg = Cfg::of(&home.load());
+    for (k, v) in train::evaluate(&events, holdout, cfg.min_next, cfg.min_bound) {
+        let v = if k.ends_with('%') { format!("{v:.1}") } else { v.to_string() };
+        say!("  {k:<50} {v:>6}");
+    }
+    Ok(0)
+}
+
+// ------------------------------------------------------------------- looking
+fn predict(home: &Home, q: Value) -> Done {
+    let res = match daemon::query(home, &q, 3.0) {
+        Some(r) => r,
+        None => engine::Engine::open(home.clone(), Cfg::of(&home.load()), false)?.query(&q),
+    };
+    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+    let hist: Vec<String> = res["history"].as_array().into_iter().flatten().map(text).collect();
+    if !hist.is_empty() {
+        say!("{}", c("2", &format!("after: {}", hist[hist.len().saturating_sub(3)..].join("  ⏎  "))));
+    }
+    let unsure = if res["shown"] == true { "" } else { " (not offered)" };
+    say!("{}", c("2", &format!("confidence {:.2}{unsure}", res["confidence"].as_f64().unwrap_or(0.0))));
+    for (i, x) in res["candidates"].as_array().into_iter().flatten().enumerate() {
+        let why: Vec<_> = x["why"].as_array().into_iter().flatten().map(|w| format!("{} {:+.2}", text(&w[0]), w[1].as_f64().unwrap_or(0.0))).collect();
+        say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &format!("[{}] {}", text(&x["source"]), why.join(", "))));
+    }
+    Ok(0)
+}
+
+fn show_stats(home: &Home, top: usize, days: u16, raw: bool) -> Done {
+    let store = Store::open(&home.db())?;
+    let d = stats::compute(&store.all()?, &store.usage()?, util::now(), days as i64, top);
+    if raw {
+        say!("{}", pretty(&d));
+        return Ok(0);
+    }
+    let int = |v: &Value| v.as_i64().unwrap_or(0);
+    let num = |v: &Value| util::commas(int(v));
+    let pct = |v: &Value| format!("{:.1}%", v.as_f64().unwrap_or(0.0));
+    let text = |v: &Value, n: usize| util::head(v.as_str().unwrap_or(""), n).to_owned();
+    let rows = |v: &Value, n: usize| v.as_array().into_iter().flatten().take(n).cloned().collect::<Vec<_>>();
+    let h = &d["help"];
+    say!("{}", c("1", "Is foreshell helping?"));
+    if int(&h["commands"]) > 0 {
+        say!("  typing saved      {}  ({} of {} characters)", c("1;32", &pct(&h["saved_pct"])), num(&h["chars_saved"]), num(&h["chars_total"]));
+        say!("  suggestions used  {} of commands  ({} of {})", pct(&h["accepted_pct"]), num(&h["accepted"]), num(&h["commands"]));
+        say!("  next command      offered {} times, right {}", num(&h["offered"]), pct(&h["offered_right_pct"]));
+        let from: Vec<_> = rows(&h["by_source"], 99).iter().map(|r| format!("{} {}", text(&r[0], 40), int(&r[1]))).collect();
+        if !from.is_empty() {
+            say!("  came from         {}", from.join(", "));
+        }
+        say!("{}", c("2", &format!("  measured since {}", text(&h["since"], 10))));
+    } else {
+        say!("{}", c("2", "  Nothing measured yet. Use a new terminal tab for a while, then look again."));
+    }
+    say!("\n{}", c("1", "Your shell"));
+    let since = d["since"].as_str().map_or(String::new(), |s| format!(" since {s}"));
+    say!("  {} commands{since}, {} different", num(&d["commands"]), num(&d["unique"]));
+    say!("  {} today, {} in the last 7 days ({} the week before), {}-day streak", num(&d["today"]), num(&d["week"]), num(&d["week_before"]), int(&d["streak"]));
+    let hours: Vec<i64> = rows(&d["by_hour"], 24).iter().map(int).collect();
+    let peak = hours.iter().copied().max().unwrap_or(0);
+    if let Some(hr) = hours.iter().position(|x| *x == peak && peak > 0) {
+        say!("  busiest hour {hr:02}:00-{:02}:00", (hr + 1) % 24);
+    }
+    let table = |title: &str, rows: Vec<Value>, line: &dyn Fn(&Value) -> String| {
+        if !rows.is_empty() {
+            say!("\n{}", c("1", title));
+            rows.iter().for_each(|r| say!("  {}", line(r)));
+        }
+    };
+    let most = rows(&d["top_commands"], 1).first().map_or(1, |r| int(&r[1])) as f64;
+    table("Most used", rows(&d["top_commands"], top), &|r| {
+        let bar = "█".repeat(((24.0 * int(&r[1]) as f64 / most).round() as usize).max(1));
+        format!("{:>5}  {}  {}", int(&r[1]), c("34", &format!("{bar:<24}")), text(&r[0], 70))
+    });
+    table("Worth an alias (characters typed so far)", rows(&d["alias_ideas"], 5), &|r| format!("{:>6}  {}×  {}", num(&r[2]), int(&r[1]), text(&r[0], 80)));
+    table("Fails most", rows(&d["failing"], 5), &|r| format!("{:>5} of {:<5} {}", int(&r[1]), int(&r[2]), text(&r[0], 80)));
+    table("Most time spent waiting", rows(&d["slow"], 5), &|r| format!("{:>4}m {:02}s  {}", int(&r[1]) / 60, int(&r[1]) % 60, text(&r[0], 80)));
+    say!("\n{}", c("2", "Charts and connections: foreshell ui"));
+    Ok(0)
+}
+
+fn status(home: &Home) -> Done {
+    let (store, mine) = (Store::open(&home.db())?, Links::open(&home.links()));
+    say!("daemon       {}", daemon::pid(home).map_or_else(|| c("31", "stopped"), |p| c("32", &format!("running (pid {p})"))));
+    say!("data         {}", home.dir().display());
+    say!("history      {} imported + {} recorded live", store.count(Some("import"))?, store.count(Some("live"))?);
+    say!("ranking      {}", if home.weights().exists() { "learned from you" } else { "not trained yet" });
+    say!("ai model     {}", providers::status(home, &Cfg::of(&home.load()).llm));
+    say!("connections  {} of yours{}", mine.items.len(), mine.error.map_or(String::new(), |e| format!("  ({e})")));
+    let hooks: Vec<_> = ["zsh", "bash"].iter().flat_map(|s| setup::rc_files(s)).filter(|f| setup::is_hooked(f)).map(|f| setup::tilde(&f)).collect();
+    say!("set up in    {}", if hooks.is_empty() { "no shell yet (run foreshell install)".into() } else { hooks.join(", ") });
+    Ok(0)
+}
+
+// ------------------------------------------------------------------ changing
+fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>, when: Option<String>, then: Option<String>, n: usize) -> Done {
+    let mut mine = Links::open(&home.links());
+    let pair = |usage: &str| match args {
+        [a, b] => Ok((json!(a), json!(b))),
+        _ => Err(Problem(format!("Usage: foreshell connections {usage}"))),
+    };
+    let id = |what: &str| match args {
+        [a] if a.parse::<i64>().is_ok() => Ok(a.parse::<i64>().unwrap()),
+        _ => Err(Problem(format!("Usage: foreshell connections {what} ID"))),
+    };
+    match action {
+        LinkDo::Add => {
+            let (a, b) = pair("add 'mkdir {a}' 'cd {a}' --score 90")?;
+            let x = mine.put(&a, &b, &json!(score.unwrap_or(links::DEFAULT_SCORE)), None)?;
+            step(&format!("saved {}:  {}  →  {}  (score {})", x.id, x.when, x.then, x.score));
+        }
+        LinkDo::Hide => {
+            let (a, b) = pair("hide 'git add ...' 'git push'")?;
+            let x = mine.put(&a, &b, &json!(0), None)?;
+            step(&format!("never suggesting after  {}  :  {}", x.when, x.then));
+        }
+        LinkDo::Remove => {
+            let x = mine.remove(id("remove")?)?;
+            step(&format!("removed {}:  {}  →  {}", x.id, x.when, x.then));
+        }
+        LinkDo::Set => {
+            let id = id("set")?;
+            let x = mine.items[mine.index(id)?].clone();
+            let x = mine.put(&json!(when.unwrap_or(x.when)), &json!(then.unwrap_or(x.then)), &json!(score.unwrap_or(x.score)), Some(id))?;
+            step(&format!("saved {}:  {}  →  {}  (score {})", x.id, x.when, x.then, x.score));
+        }
+        LinkDo::List => {
+            if let Some(e) = &mine.error {
+                say!("{}", c("31", e));
+            }
+            daemon::start(home);
+            let rows = links::learned(&stats::transitions(&Store::open(&home.db())?.all()?), 2);
+            let finals = |cmds: &[String]| daemon::query(home, &json!({"after": cmds}), 10.0)?["after"].as_array().cloned();
+            for g in board::build(&rows, &mine.items, Cfg::of(&home.load()).starters, &finals).iter().take(n) {
+                say!("\n{}  {}", c("2", "after"), c("1", g["when"].as_str().unwrap_or("")));
+                for o in g["options"].as_array().into_iter().flatten().take(6) {
+                    let (top, score) = (o["offered"] == true, o["score"].as_i64().unwrap_or(0));
+                    let bar = format!("{:<10}", "█".repeat((score as f64 / 10.0).round() as usize));
+                    let tag = if o["kind"] == "yours" { format!("yours, id {}", o["id"]) } else { o["kind"].as_str().unwrap_or("").into() };
+                    let mark = if top { c("32", "›") } else { " ".into() };
+                    say!("  {mark} {score:>3} {}  {}  {}", c(if top { "32" } else { "34" }, &bar), o["then"].as_str().unwrap_or(""), c("2", &tag));
+                }
+            }
+            say!("\n{}foreshell ui", c("2", "› is what gets offered. Change scores in the browser:  "));
+        }
+    }
+    Ok(0)
+}
+
+/// Save the settings and have the background process use them, if it's running.
+fn apply(home: &Home, cfg: &Value) -> std::io::Result<()> {
+    home.save(cfg)?;
+    refresh(home);
+    Ok(())
+}
+
+fn refresh(home: &Home) {
+    if daemon::pid(home).is_some() {
+        daemon::restart(home);
+    }
+}
+
+fn change_settings(home: &Home, name: Option<String>, value: Option<String>) -> Done {
+    let mut cfg = home.load();
+    let Some(name) = name else {
+        let mut group = "";
+        for s in &settings::SETTINGS {
+            if s.group != group {
+                group = s.group;
+                say!("\n{}", c("1", group));
+            }
+            say!("  {:<12}{}  {}", s.name, c("36", &format!("{:<8}", settings::show(&cfg, s))), s.label);
+        }
+        say!("\n{}foreshell settings list always{}foreshell ui\n", c("2", "Change one:  "), c("2", "     In the browser:  "));
+        return Ok(0);
+    };
+    match value {
+        None => say!("{}", settings::show(&cfg, settings::by_name(&name)?)),
+        Some(v) => {
+            let s = settings::put(&mut cfg, &json!(name), &json!(v))?;
+            apply(home, &cfg)?;
+            step(&format!("{} is {}", s.name, settings::show(&cfg, s)));
+        }
+    }
+    Ok(0)
+}
+
+fn change_config(home: &Home, key: Option<String>, value: Option<String>) -> Done {
+    let mut cfg = home.load();
+    match (key, value) {
+        (None, _) => say!("{}", pretty(&cfg)),
+        (Some(k), None) => say!("{}", config::get(&cfg, &k)),
+        (Some(k), Some(v)) => {
+            config::set(&mut cfg, &k, serde_json::from_str(&v).unwrap_or(json!(v)));
+            apply(home, &cfg)?;
+        }
+    }
+    Ok(0)
+}
+
+/// Ask the model one question and show the answer.
+fn try_llm(home: &Home, lc: &Llm) -> bool {
+    step(&format!("trying {}", providers::describe(lc)));
+    match providers::try_out(home, lc) {
+        Ok((answer, took)) => {
+            say!("{}", c("2", &format!("  'tar ' → {} in {} ms", answer.as_ref().map_or("nothing".into(), |a| format!("'{a}'")), took.as_millis())));
+            if answer.is_none() {
+                say!("{}", c("33", "  It answered, but not with a command that continues 'tar '. It may not suit this."));
+            }
+            true
+        }
+        Err(e) => oops(&e.0).is_err(),
+    }
+}
+
+fn llm(home: &Home, action: LlmDo, args: &[String], model: Option<&str>, key_env: Option<&str>, allow_remote: bool) -> Done {
+    let mut cfg = home.load();
+    match action {
+        LlmDo::Status => {
+            say!("{}\n{}", providers::status(home, &Llm::of(&cfg["llm"])), pretty(&cfg["llm"]));
+            return Ok(0);
+        }
+        LlmDo::Test => return Ok(!try_llm(home, &Llm::of(&cfg["llm"])) as i32),
+        LlmDo::Disable => cfg["llm"]["enabled"] = json!(false),
+        LlmDo::Enable => {
+            cfg["llm"]["enabled"] = json!(true);
+            if let Some(m) = model {
+                cfg["llm"]["model"] = json!(m);
+            }
+            if !try_llm(home, &Llm::of(&cfg["llm"])) {
+                return Ok(1);
+            }
+        }
+        LlmDo::Use => {
+            if args.len() > 2 {
+                return oops("too many words. Put the program in quotes.");
+            }
+            let what = args.first().map_or("", String::as_str);
+            cfg["llm"] = providers::choose(&cfg["llm"], what, args.get(1).map(String::as_str), model, key_env)?;
+            let lc = Llm::of(&cfg["llm"]);
+            if providers::is_remote(&lc) {
+                say!("{}{}", c("33", "! "), providers::remote_warning(&lc));
+                let yes = || std::io::stdin().is_terminal() && ["y", "yes"].contains(&ask("Send them there? [y/N] ").as_str());
+                if !allow_remote && !yes() {
+                    say!("Nothing changed. (Without a prompt: --allow-remote)");
+                    return Ok(1);
+                }
+            }
+            if !try_llm(home, &lc) {
+                say!("Nothing changed.");
+                return Ok(1);
+            }
+        }
+    }
+    apply(home, &cfg)?;
+    let on = format!("on: {}", providers::describe(&Llm::of(&cfg["llm"])));
+    step(&format!("AI model {}", if matches!(action, LlmDo::Disable) { "off" } else { &on }));
+    Ok(0)
+}
+
+fn forget(home: &Home, text: &str) -> Done {
+    if text.is_empty() {
+        return oops("say which text the commands should contain");
+    }
+    let store = Store::open(&home.db())?;
+    let n = store.forget(text)?;
+    store.set_mark(util::now())?; // don't pick them up again from the shell's history file
+    step(&format!("deleted {n} commands containing '{text}'"));
+    for x in Links::open(&home.links()).items.iter().filter(|x| x.when.contains(text) || x.then.contains(text)) {
+        say!("  still in your connection {0}:  {1}  →  {2}   (foreshell connections remove {0})", x.id, x.when, x.then);
+    }
+    say!("{}", c("2", "  Your shell's own history file is separate and wasn't changed."));
+    refresh(home);
+    Ok(0)
+}
+
+fn browser(home: &Home, port: u16, open: bool) -> Done {
+    daemon::start(home);
+    let (a, b) = (home.clone(), home.clone());
+    let app = ui::App { home: home.clone(), ask: Box::new(move |q| daemon::query(&a, q, 10.0)), reload: Box::new(move || daemon::restart(&b)) };
+    let url = match ui::serve(app, port) {
+        Ok(u) => u,
+        Err(e) => return oops(&format!("can't use port {port}: {e}")),
+    };
+    say!("foreshell ui: {url}\nOnly this computer can open it. Press Ctrl-C to stop.");
+    if open {
+        ui::open_browser(&url);
+    }
+    loop {
+        std::thread::park();
+    }
+}
+
+fn run(home: &Home, cmd: Cmd) -> Done {
+    let started = |quiet: bool| -> Done {
+        let ok = daemon::start(home);
+        if ok && !quiet {
+            say!("{}running", c("32", "✓ "));
+        } else if !quiet {
+            return oops(&format!("it didn't start, see {}", home.log().display()));
+        }
+        Ok(!ok as i32)
+    };
+    match cmd {
+        Cmd::Install { shell, yes, no_import, reimport, no_train } => install(home, shell, yes, !no_import, reimport, !no_train),
+        Cmd::Uninstall { purge } => uninstall(home, purge),
+        Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
+        Cmd::Ui { port, no_open } => browser(home, port, !no_open),
+        Cmd::Settings { name, value } => change_settings(home, name, value),
+        Cmd::Connections { action, args, score, when, then, n } => connections(home, action, &args, score, when, then, n),
+        Cmd::Llm { action, args, model, key_env, allow_remote } => llm(home, action, &args, model.as_deref(), key_env.as_deref(), allow_remote),
+        Cmd::Stats { n, days, json } => show_stats(home, n, days, json),
+        Cmd::Predict { buffer, after, cwd, k } => {
+            let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
+            predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after}))
+        }
+        Cmd::Forget { text } => forget(home, &text),
+        Cmd::Import { file } => {
+            let said = read_histories(&Store::open(&home.db())?, file.as_deref())?;
+            said.iter().for_each(|s| step(s));
+            if said.is_empty() {
+                say!("no shell history found");
+            }
+            refresh(home);
+            Ok(0)
+        }
+        Cmd::Train { epochs } => {
+            let t = std::time::Instant::now();
+            let store = Store::open(&home.db())?;
+            let running = daemon::pid(home).is_some();
+            if running {
+                daemon::stop(home); // first: it saves its own ranking when it stops
+            }
+            let learned = learn_ranking(home, &store, epochs);
+            if running {
+                daemon::start(home);
+            }
+            match learned? {
+                None => say!("nothing to learn from yet"),
+                Some((n, updates)) => {
+                    let (n, updates) = (util::commas(n as i64), util::commas(updates as i64));
+                    step(&format!("learned from {n} commands: {updates} updates in {:.1}s", t.elapsed().as_secs_f64()));
+                }
+            }
+            Ok(0)
+        }
+        Cmd::Eval { holdout } => eval(home, holdout),
+        Cmd::Status => status(home),
+        Cmd::Start { quiet } => started(quiet),
+        Cmd::Stop { quiet } => {
+            daemon::stop(home);
+            if !quiet {
+                say!("stopped");
+            }
+            Ok(0)
+        }
+        Cmd::Restart { quiet } => {
+            daemon::stop(home);
+            started(quiet)
+        }
+        Cmd::Config { key, value } => change_config(home, key, value),
+        Cmd::Init { shell } => {
+            let entry = setup::write_entry(home)?;
+            let plugin = daemon::PLUGINS.iter().find(|p| p.0 == shell_name(shell)).unwrap().1;
+            out(&format!("export FORESHELL_BIN={}\n{plugin}", util::quote(&entry.to_string_lossy())));
+            Ok(0)
+        }
+        Cmd::Daemon => Ok(daemon::serve(home.clone())),
+        Cmd::Talk { socket } => Ok(daemon::talk(&socket)),
+        Cmd::Snapshot { to } => store::snapshot(&home.db(), &to).map(|_| 0).map_err(Into::into),
+    }
+}
+
+fn main() {
+    let cmd = Cli::parse().cmd;
+    let code = run(&Home::from_env(), cmd).or_else(|e| oops(&e.to_string())).unwrap_or(1);
+    std::process::exit(code);
+}

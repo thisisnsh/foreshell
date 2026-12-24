@@ -7,7 +7,8 @@ HERE = Path(__file__).parent
 PAGES = ["index", "install", "usage", "privacy", "help"]
 NEXT = {"usage": "Next: learn the keys", "privacy": "Next: what it stores", "help": "Next: fix a problem", "index": "Back to the start"}
 GITHUB = "https://github.com/thisisnsh/foreshell"
-INSTALL = f"git clone {GITHUB}.git\n./foreshell/install.sh"
+INSTALL = "curl -fsSL https://foreshell.dev/install.sh | sh"
+BREW = f"brew tap thisisnsh/foreshell {GITHUB}\nbrew install thisisnsh/foreshell/foreshell\nforeshell install"
 
 # 16x16 pixel picture: '#' solid, '+' ghost
 ART = {
@@ -63,7 +64,7 @@ IMG = {"img/fade.png": png(16, 16, lambda x, y: bayer(x % 8, y % 8) < (y + .5) /
 def load(name):
     src = (HERE / "pages" / f"{name}.html").read_text()
     meta = dict(re.findall(r"<!-- (\w+): (.*?) -->\n", src))
-    body = re.sub(r"<!-- \w+: .*? -->\n", "", src).replace("{{install}}", INSTALL)
+    body = re.sub(r"<!-- \w+: .*? -->\n", "", src).replace("{{install}}", INSTALL).replace("{{brew}}", BREW)
     if "head" in meta:
         h, p = (s.strip() for s in meta["head"].split(" | "))
         toc = "".join(f'<a href="#{i}">{t}</a>' for i, t in re.findall(r'<section id="([\w-]+)"><h2>(.*?)</h2>', body))
@@ -94,6 +95,7 @@ def build(out):
     (out / "style.css").write_text(CSS)
     (out / "site.js").write_text(JS)
     shutil.copy(HERE / "llms.txt", out)
+    shutil.copy(HERE.parent / "install.sh", out)
     for n in PAGES:
         meta, body = load(n)
         e = lambda k: html.escape(meta[k])

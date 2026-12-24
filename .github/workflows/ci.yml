@@ -1,0 +1,23 @@
+name: Tests
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-26, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy zsh tmux
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - run: python3 -m venv .venv && .venv/bin/pip install -q pyte
+      - run: .venv/bin/python tests/e2e_shell.py zsh
+      - run: .venv/bin/python tests/e2e_shell.py bash --shell /bin/bash

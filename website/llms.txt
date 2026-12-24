@@ -4,17 +4,22 @@
 
 ## Install
 
-Requirements: macOS or Linux, Python 3.9 or newer, zsh 5.3 or newer or bash 3.2 or newer. bash also needs `nc` (on Debian and Ubuntu: `netcat-openbsd`).
+Requirements: macOS or Linux, zsh 5.3 or newer or bash 3.2 or newer. Nothing else: foreshell is a single program.
 
-Do not run `pip install foreshell`. That name on PyPI does not belong to this project.
+Do not run `pip install foreshell` or `brew install foreshell` without the full name below. Those names do not belong to this project.
 
 Tell the user what will change and get their agreement before you run this:
 
-    git clone https://github.com/thisisnsh/foreshell.git
-    ./foreshell/install.sh
+    curl -fsSL https://foreshell.dev/install.sh | sh
+
+Or, if the user prefers Homebrew:
+
+    brew tap thisisnsh/foreshell https://github.com/thisisnsh/foreshell
+    brew install thisisnsh/foreshell/foreshell
+    foreshell install
 
 What it changes:
-- Installs the `foreshell` command with uv or pipx if present, otherwise in `~/.foreshell/venv`.
+- Puts the program in `~/.foreshell/bin` and links it into `~/.local/bin`. Homebrew keeps it in its own folder.
 - Adds a marked block to `~/.zshrc`, or to the bash startup files.
 - Reads the existing shell history, skipping commands that look like they contain secrets.
 - Stores its data in `~/.foreshell` and starts a background process for this user.

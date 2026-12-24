@@ -29,8 +29,15 @@ Website: [foreshell.dev](https://foreshell.dev)
 ## Install
 
 ```sh
-git clone https://github.com/thisisnsh/foreshell.git
-./foreshell/install.sh
+curl -fsSL https://foreshell.dev/install.sh | sh
+```
+
+Or with Homebrew:
+
+```sh
+brew tap thisisnsh/foreshell https://github.com/thisisnsh/foreshell
+brew install thisisnsh/foreshell/foreshell
+foreshell install
 ```
 
 When it finishes, open a new tab and start typing. To see what works and how to fix the rest, run
@@ -46,13 +53,13 @@ foreshell is ready
              then run  foreshell check
 ```
 
-**You need** macOS or Linux, Python 3.9 or newer, and zsh 5.3 or newer or bash 3.2 or newer. bash
-also needs the `nc` command: macOS has it, and on Debian and Ubuntu you install `netcat-openbsd`.
-foreshell isn't on PyPI, so don't `pip install foreshell`: that name isn't ours.
+**You need** macOS or Linux, and zsh 5.3 or newer or bash 3.2 or newer. Nothing else: foreshell is a single
+program.
 
 **What the installer does**
 
-1. Installs the `foreshell` command with uv or pipx if you have one, or in its own folder if you don't.
+1. Puts the program in `~/.foreshell/bin`, with a link to it in `~/.local/bin`. Homebrew keeps it in its
+   own folder instead.
 2. Adds a short, marked block to `~/.zshrc`, or to your bash startup files.
 3. Learns from your existing shell history, skipping anything that looks like a secret.
 4. Starts a small background process that answers your shell.
@@ -60,17 +67,18 @@ foreshell isn't on PyPI, so don't `pip install foreshell`: that name isn't ours.
 If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps
 working as before.
 
-**Try it first.** This opens a sandbox that is deleted when you type `exit`. Your shell, history and
-settings aren't touched.
+**Try it first.** You need [Rust](https://rustup.rs) for this. It opens a sandbox that is deleted when you
+type `exit`. Your shell, history and settings aren't touched.
 
 ```sh
+git clone https://github.com/thisisnsh/foreshell.git
 cd foreshell
-python3 -m venv .venv && .venv/bin/pip install -e .
 ./try.sh zsh        # or: ./try.sh bash
 ```
 
-**Update** with `git pull && ./install.sh`. **Uninstall** with `foreshell uninstall`, and add `--purge`
-to delete everything it has stored too.
+**Update** by running the install command again, or with `brew upgrade thisisnsh/foreshell/foreshell`.
+**Uninstall** with `foreshell uninstall`, and add `--purge` to delete everything it has stored too. If you
+used Homebrew, run `brew uninstall foreshell` after that.
 
 ## Usage
 
@@ -139,7 +147,7 @@ foreshell settings list always      # change one
 ### AI model
 
 On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs
-Apple Intelligence turned on and Apple's Command Line Tools. You can use another model instead:
+Apple Intelligence turned on. You can use another model instead:
 
 ```sh
 foreshell llm use ollama qwen2.5-coder:1.5b                       # a model in Ollama
@@ -152,9 +160,6 @@ foreshell llm disable                                             # no AI at all
 A model is saved only if it answers a test question. If you choose a server that isn't on your
 computer, foreshell tells you what it will receive and asks first. API keys stay in an environment
 variable that you name with `--key-env`.
-
-On Apple silicon you can also train a small model on your own history: run `./install.sh --mlx`, then
-`foreshell train --llm`.
 
 ### Commands
 
@@ -209,10 +214,10 @@ More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
 ```
  zsh (zle widgets, zsocket, async)  ─┐                      ┌─ stage 1: ranker, always
                                      ├─ unix socket ─ daemon ┤
- bash (PROMPT_COMMAND, bind -x, nc) ─┘   (0600, local)       └─ stage 2: AI model, only when unsure
+ bash (PROMPT_COMMAND, bind -x)     ─┘   (0600, local)       └─ stage 2: AI model, only when unsure
 ```
 
-**Stage 1: the learned ranker** (`foreshell/model.py`, pure stdlib)
+**Stage 1: the learned ranker** (`src/model.rs`)
 
 * *Statistics* updated on every command: P(next | previous), P(next | previous two),
   per-directory frequency, recency and failure rate.
@@ -230,7 +235,7 @@ More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
   that reuse an argument (`mkdir x` → `cd x`) get a lower bar, because they're right more often
   than their confidence says.
 
-**Stage 2: the AI model** (`foreshell/providers.py`)
+**Stage 2: the AI model** (`src/providers.rs`)
 
 When the ranker is unsure, the daemon asks the model to continue the session,
 written as a shell transcript (recent commands, exit codes, cwd, git branch and staged
@@ -238,31 +243,30 @@ files). Its proposal is re-scored by the same ranker (feature `llm`), so the
 system learns how much to trust it. The reply arrives asynchronously; zsh updates the ghost
 text in place.
 
-`foreshell train --llm` **post-trains** the MLX model (`foreshell/llm.py`) on your history: it builds
-prompt → next-command pairs in the same transcript format and runs LoRA (MLX) on them.
-The newest 10% of commands are held out, so `foreshell eval --llm N` measures the
-adapter on commands it never saw.
-
-*Token healing* (MLX only). BPE tokenizers glue a word to its leading space (`" status"`), so a
-prompt ending in `git st` or `$ ` sits on a token boundary the model never sees in
-training. foreshell ends the prompt before the partial word and uses a logits processor
-to force the first generated tokens to spell it out.
-
 ## Development
 
+foreshell is one Rust program with no runtime dependencies. Building it needs [Rust](https://rustup.rs).
+
 ```sh
-python3.12 -m venv .venv && .venv/bin/pip install -e '.[dev,llm]'
-.venv/bin/pytest tests                                   # unit tests
-FORESHELL_HOME=/tmp/fs .venv/bin/foreshell import && FORESHELL_HOME=/tmp/fs .venv/bin/foreshell start
-FORESHELL_HOME=/tmp/fs .venv/bin/python tests/e2e_shell.py zsh --omz   # real zsh in a pty
-FORESHELL_HOME=/tmp/fs .venv/bin/python tests/e2e_shell.py bash --shell /path/to/bash --llm
+cargo test                                               # unit tests
+cargo build --release
+./install.sh                                             # install what's in this folder
+
+python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a real shell in a pty
+.venv/bin/python tests/e2e_shell.py zsh --omz
+.venv/bin/python tests/e2e_shell.py bash --shell /path/to/bash --llm
 ```
 
-Layout: `foreshell/shellparse.py` (lexer, templates), `model.py` (ranker), `train.py`
-(replay, eval, LoRA data), `links.py` (connections), `starters.py` (built-in ones), `board.py`
-(all options with their scores), `settings.py`,
-`providers.py` (AI models), `llm.py` (MLX), `stats.py`, `ui.py` + `web/` (browser page), `daemon.py` (socket server), `cli.py`,
-`shell/foreshell.{zsh,bash}` (plugins).
+Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
+
+In `src/`: `shellparse.rs` (lexer, templates), `model.rs` (ranker), `train.rs` (replay, eval),
+`links.rs` (connections), `starters.rs` (built-in ones), `board.rs` (all options with their scores),
+`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history),
+`stats.rs`, `ui.rs` (browser page, with `web/`), `setup.rs` and `check.rs` (installing), `main.rs` (command
+line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
+
+**Releasing.** Set the version in `Cargo.toml`, then push a tag like `v0.2.0`. The release workflow builds the
+programs, publishes them and updates the Homebrew formula.
 
 The website is in `website/`. `website/build.py OUT_DIR` builds it, and every push to `main` that
 changes it goes live at foreshell.dev.

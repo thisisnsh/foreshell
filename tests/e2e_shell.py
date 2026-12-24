@@ -1,11 +1,12 @@
 """End-to-end check: drive a real interactive shell in a pty, render it with pyte.
 
-    FORESHELL_HOME=/tmp/fs python tests/e2e_shell.py zsh [--omz]
-    FORESHELL_HOME=/tmp/fs python tests/e2e_shell.py bash [--shell /path/to/bash]
+    python tests/e2e_shell.py zsh [--omz]
+    python tests/e2e_shell.py bash [--shell /path/to/bash]
     add --llm to check the AI model you have configured by default (Apple's) as well
 
-FORESHELL_HOME is only read: each run works on its own copy with its own daemon, so
-several can run at the same time.
+It starts without history, or with that of FORESHELL_HOME, which is only read. Each run works
+on its own copy with its own daemon, so several can run at the same time. Needs pyte, and
+`cargo build --release` first.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ import shutil
 import pyte
 
 ROOT = Path(__file__).resolve().parent.parent
+BIN = os.environ.get("FORESHELL_TEST_BIN") or str(ROOT / "target" / "release" / "foreshell")
 COLS, ROWS = 110, 30
 
 
@@ -110,7 +112,7 @@ def check(label, cond, detail=""):
 def main():
     shell = sys.argv[1] if len(sys.argv) > 1 else "zsh"
     omz = "--omz" in sys.argv
-    src = Path(os.environ["FORESHELL_HOME"])
+    src = Path(os.environ.get("FORESHELL_HOME", "/nonexistent"))
     tmp = Path(tempfile.mkdtemp(prefix="fs-e2e-"))
     # Work on a throwaway copy: the test's own commands would otherwise be learned.
     home = str(tmp / "home")
@@ -131,9 +133,9 @@ def main():
     subprocess.run(["git", "init", "-q"], cwd=repo)
     (repo / "README.md").write_text("hi\n")
     env = {k: v for k, v in os.environ.items() if k not in ("ZDOTDIR",)}
-    env.update(TERM="xterm-256color", FORESHELL_HOME=home, FORESHELL_BIN=str(ROOT / ".venv/bin/foreshell"),
+    env.update(TERM="xterm-256color", FORESHELL_HOME=home, FORESHELL_BIN=BIN,
                HISTFILE=str(tmp / "hist"), PS1="$ ", PROMPT="$ ", LANG="en_US.UTF-8")
-    plugin = ROOT / "foreshell" / "shell" / f"foreshell.{shell}"
+    plugin = ROOT / "shell" / f"foreshell.{shell}"
     if shell == "zsh":
         rc = tmp / ".zshrc"
         lines = ['HISTFILE="%s/hist"' % tmp]
@@ -144,7 +146,7 @@ def main():
         lines += ["PROMPT='$ '", f"source {plugin}"]
         rc.write_text("\n".join(lines) + "\n")
         env["ZDOTDIR"] = str(tmp)
-        argv = ["/bin/zsh", "-i"]
+        argv = [shutil.which("zsh"), "-i"]
     else:
         rc = tmp / ".bashrc"
         rc.write_text(f"PS1='$ '\nHISTFILE={tmp}/hist\nsource {plugin}\n")
@@ -153,7 +155,7 @@ def main():
             bash = sys.argv[sys.argv.index("--shell") + 1]
         argv = [bash, "--rcfile", str(rc), "-i"]
 
-    subprocess.run([str(ROOT / ".venv/bin/foreshell"), "start", "-q"], env=env, check=True)
+    subprocess.run([BIN, "start", "-q"], env=env, check=True)
     t = Term(argv, env, repo)
     t.pump(2.5 if omz else 1.0)
     ok = True
@@ -216,7 +218,7 @@ def main():
         t.send("ls\x1b[D\x1b[D", wait=0.3)
         ok &= check("← / editing mid-line still works", t.screen.cursor.x == 2, f"x={t.screen.cursor.x}")
         t.send("\x15", wait=0.2)
-        fs = [str(ROOT / ".venv/bin/foreshell")]
+        fs = [BIN]
         subprocess.run(fs + ["restart", "-q"], env=env)
         t.pump(0.5)
         t.send("git st", wait=0.6)
@@ -266,7 +268,7 @@ def main():
                 ok &= check("AI completes a command you've never run", len(t.cursor_line()) > 22, t.cursor_line())
                 t.send("\x15", wait=0.3)
     t.close()
-    subprocess.run([str(ROOT / ".venv/bin/foreshell"), "stop", "-q"], env=env)
+    subprocess.run([BIN, "stop", "-q"], env=env)
     print("\n".join("    | " + l for l in t.lines()[-8:]))
     shutil.rmtree(tmp, ignore_errors=True)  # it holds a copy of the history
     sys.exit(0 if ok else 1)

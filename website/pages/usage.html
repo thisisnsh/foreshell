@@ -34,7 +34,7 @@ foreshell settings list always</pre><button type="button">Copy</button></div>
 <tr><td class="m">ai-screen</td><td>off</td><td>Also shows the AI what's on the screen, only inside tmux</td></tr>
 <tr><td class="m">ai-next</td><td>off</td><td>Lets the AI guess before you type. Often wrong.</td></tr></tbody></table></section>
 <section id="usage-ai"><h2>Choose an AI model</h2>
-<p>On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs Apple Intelligence turned on and Apple's Command Line Tools. You can use another model instead:</p>
+<p>On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs Apple Intelligence turned on. You can use another model instead:</p>
 <div class="code"><pre># a model in Ollama
 foreshell llm use ollama qwen2.5-coder:1.5b
 
@@ -44,8 +44,7 @@ foreshell llm use server http://localhost:1234/v1 --model NAME
 # back to Apple's, or no AI at all
 foreshell llm use apple
 foreshell llm disable</pre><button type="button">Copy</button></div>
-<p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p>
-<p>On Apple silicon you can also train a small model on your own history. Run <code>./install.sh --mlx</code>, then <code>foreshell train --llm</code>.</p></section>
+<p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
 <tr><td class="m">foreshell check</td><td>Shows what works here and how to fix the rest</td></tr><tr><td class="m">foreshell ui</td><td>Settings, stats and connections in the browser</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes settings</td></tr><tr><td class="m">foreshell stats</td><td>Typing saved, most used commands, what fails</td></tr><tr><td class="m">foreshell connections</td><td>Shows or changes connections</td></tr><tr><td class="m">foreshell llm</td><td>Chooses, tests or turns off the AI model</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell eval</td><td>Measures it on your own history</td></tr><tr><td class="m">foreshell train</td><td>Learns the ranking again from your history</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

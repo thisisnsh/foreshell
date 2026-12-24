@@ -1,0 +1,11 @@
+git status|git add .|git commit -m ""|git push|git pull|git diff|git log --oneline|git checkout -b |git clone |git branch
+git stash|git stash pop|git fetch|git merge |git switch |git init|git show|git remote -v|git diff --cached|git commit --amend
+ls -la|ls|cd ..|cd ~|pwd|clear|mkdir -p |cat |less |tail -f |head |touch |cp -r |mv |open .|code .|history|which |man |du -sh *|df -h
+grep -rn |find . -name |ps aux|top|htop|lsof -i :|chmod +x |curl -O |curl -fsSL |ssh |scp |rsync -av |tar -czf |tar -xzf |unzip |export |source ~/.zshrc
+npm install|npm run dev|npm test|npm start|npm run build|npm init -y|npm outdated|npx |pnpm install|pnpm dev|yarn install|yarn dev|bun install|bun run dev|node |node -v
+python3 -m venv .venv|source .venv/bin/activate|python3 |python -m |python3 -m http.server|pip install |pip install -r requirements.txt|pip list|pytest|uv sync|uv run |uv pip install 
+docker ps|docker compose up -d|docker compose down|docker compose logs -f|docker compose ps|docker build -t |docker images|docker run --rm -it |docker exec -it |docker logs -f 
+kubectl get pods|kubectl logs -f |kubectl describe pod |kubectl apply -f |kubectl config get-contexts|terraform init|terraform plan|terraform apply
+brew install |brew update|brew upgrade|brew search |brew list|brew services list|sudo apt update|sudo apt install |systemctl status 
+cargo build|cargo run|cargo test|cargo check|go build|go run .|go test ./...|go mod tidy|make|make test|make build
+gh pr create|gh pr list|gh pr view --web|gh pr checkout |gh repo clone |gh auth login|vim |nano |tmux |tmux attach|ollama list|ollama run |jq .

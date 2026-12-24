@@ -1,0 +1,53 @@
+# git tag v0.2.0 && git push origin v0.2.0
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+env:
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+jobs:
+  draft:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: The tag matches the version in Cargo.toml
+        run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
+      - run: gh release create "$TAG" --draft --verify-tag --generate-notes
+  build:
+    needs: draft
+    strategy:
+      matrix:
+        include:
+          - { target: aarch64-apple-darwin, os: macos-26 }
+          - { target: x86_64-apple-darwin, os: macos-26 }
+          - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
+          - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy musl-tools
+      - run: rustup update stable && rustup default stable && rustup target add ${{ matrix.target }}
+      - run: packaging/build.sh ${{ matrix.target }} dist
+      - run: gh release upload "$TAG" dist/* --clobber
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - run: gh release download "$TAG" --pattern '*.sha256' --dir sums
+      - run: gh release edit "$TAG" --draft=false --latest
+      - name: Update the Homebrew formula
+        run: |
+          mkdir -p Formula
+          packaging/formula.sh "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" sums > Formula/foreshell.rb
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula/foreshell.rb
+          git diff --cached --quiet || git commit -m "Homebrew formula for $TAG"
+          git push origin HEAD:main

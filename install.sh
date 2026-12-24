@@ -1,89 +1,109 @@
 #!/bin/sh
-# foreshell installer
+# foreshell installer, for macOS and Linux
 #
-#   ./install.sh          # from a checkout (any Mac / Linux, Python >= 3.9)
-#   ./install.sh --mlx    # + a small model that can be trained on you (Apple silicon)
+#   curl -fsSL https://foreshell.dev/install.sh | sh     the latest release
+#   ./install.sh                                         from a checkout: builds it with Rust
 #
-# To install from somewhere else, say where:  FORESHELL_SRC=<path or git+https://...>
+# Puts the program in ~/.foreshell/bin, links it into ~/.local/bin, then runs
+# `foreshell install`, which adds a block to your shell's startup file, learns from your
+# shell history and starts the background process. Undo with `foreshell uninstall`.
 #
-# Installs the `foreshell` package (uv > pipx > private venv), then runs
-# `foreshell install`, which hooks your shell rc file, learns from your shell
-# history and starts the background daemon. Undo with `foreshell uninstall`.
+#   FORESHELL_VERSION=0.2.0   install that release instead of the latest
+#   FORESHELL_URL=...         get the archive from another address (a folder of them)
 set -eu
 
-LLM=0
-for arg in "$@"; do
-  case "$arg" in
-    --mlx|--llm) LLM=1 ;;
-    -h|--help) sed -n '2,13p' "$0"; exit 0 ;;
-  esac
-done
-
-say() { printf '  \033[2m%s\033[0m\n' "$*"; }
+if [ -t 1 ]; then DIM=$(printf '\033[2m') OFF=$(printf '\033[0m'); else DIM='' OFF=''; fi
+say() { printf '  %s%s%s\n' "$DIM" "$*" "$OFF"; }
 die() { printf '\n  \033[31m✗\033[0m  %s\n\n' "$*" >&2; exit 1; }
-LOG=$(mktemp "${TMPDIR:-/tmp}/foreshell-install.XXXXXX")
-trap 'rm -f "$LOG"' EXIT
-# quiet CMD...: run it, and show what it said only if it fails
-quiet() { "$@" >"$LOG" 2>&1 || { cat "$LOG" >&2; die "installing failed, the reason is above"; }; }
 
-# Where to install from: $FORESHELL_SRC or the checkout this script is in. Never a bare
-# package name: foreshell isn't on PyPI, so whoever registered it would get to run code.
-HERE=$(CDPATH= cd -- "$(dirname -- "$0")" 2>/dev/null && pwd || echo "")
-if [ -n "${FORESHELL_SRC:-}" ]; then
-  SRC=$FORESHELL_SRC
-elif [ -n "$HERE" ] && [ -f "$HERE/pyproject.toml" ] && grep -q 'name = "foreshell"' "$HERE/pyproject.toml"; then
-  SRC=$HERE
-else
-  die "run this from a foreshell checkout, or set FORESHELL_SRC to where it lives"
-fi
-
-if [ "$LLM" = 1 ]; then
-  if [ "$(uname -s)" = Darwin ] && [ "$(uname -m)" = arm64 ]; then
-    case "$SRC" in *://*) PKG="foreshell[llm] @ $SRC" ;; *) PKG="$SRC[llm]" ;; esac
-  else
-    say "--mlx needs Apple silicon, installing without it"
-    PKG=$SRC
-  fi
-else
-  PKG=$SRC
-fi
-
-# find_python MIN_MINOR: a python3 >= 3.MIN_MINOR (and <= 3.13 with --llm: MLX wheels)
-find_python() {
-  for py in python3.13 python3.12 python3.11 python3.10 python3 python3.14 python3.15 /usr/bin/python3; do
-    if command -v "$py" >/dev/null 2>&1 &&
-       "$py" -c "import sys; v = sys.version_info[:2]; sys.exit(0 if v >= (3, $1) and ($LLM == 0 or v < (3, 14)) else 1)" 2>/dev/null; then
-      command -v "$py"; return 0
-    fi
-  done
-  return 1
+fetch() { # URL FILE
+  if command -v curl >/dev/null 2>&1; then curl -fsSL "$1" -o "$2"
+  elif command -v wget >/dev/null 2>&1; then wget -qO "$2" "$1"
+  else die "this needs curl or wget"; fi
 }
 
-BIN=""
-if command -v uv >/dev/null 2>&1; then
-  say "Installing..."
-  if [ "$LLM" = 1 ]; then UVPY='>=3.10,<3.14'; else UVPY='>=3.10'; fi
-  quiet uv tool install --force --python "$UVPY" "$PKG"
-  BIN=$(uv tool dir --bin 2>/dev/null)/foreshell
-elif command -v pipx >/dev/null 2>&1 && PY=$(find_python 10); then
-  say "Installing..."
-  quiet pipx install --force --python "$PY" "$PKG"
-  BIN=$(pipx environment --value PIPX_BIN_DIR 2>/dev/null || echo "$HOME/.local/bin")/foreshell
-else
-  PY=$(find_python 9) || die "need Python >= 3.9 (macOS: xcode-select --install, or brew install python@3.12)"
-  VENV=${FORESHELL_HOME:-$HOME/.foreshell}/venv
-  say "Installing..."
-  quiet "$PY" -m venv "$VENV"
-  "$VENV/bin/pip" install -q --upgrade pip >/dev/null 2>&1 || true
-  quiet "$VENV/bin/pip" install -q "$PKG"
-  BIN=$VENV/bin/foreshell
-fi
+sha256() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1"; else shasum -a 256 "$1"; fi | cut -d' ' -f1
+}
 
-[ -x "$BIN" ] || BIN=$(command -v foreshell || true)
-[ -n "$BIN" ] && [ -x "$BIN" ] || die "installed, but could not find the foreshell executable"
+target() {
+  case "$(uname -s)" in
+    Darwin)
+      # A terminal running under Rosetta says x86_64 on Apple silicon too.
+      if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || true)" = 1 ]; then echo aarch64-apple-darwin
+      else echo x86_64-apple-darwin; fi ;;
+    Linux)
+      case "$(uname -m)" in
+        x86_64|amd64) echo x86_64-unknown-linux-musl ;;
+        aarch64|arm64) echo aarch64-unknown-linux-musl ;;
+      esac ;;
+  esac
+}
 
-"$BIN" install --yes
-if [ "$LLM" = 1 ] && [ "$PKG" != "$SRC" ]; then
-  "$BIN" llm use mlx
-  say "Train it on your history:  foreshell train --llm"
-fi
+download() { # sets NEW, the folder with the program
+  T=$(target)
+  [ -n "$T" ] || die "there is no ready-made foreshell for $(uname -s) on $(uname -m). Build it from a checkout with Rust"
+  REL=https://github.com/thisisnsh/foreshell/releases
+  if [ -n "${FORESHELL_URL:-}" ]; then URL=$FORESHELL_URL
+  elif [ -n "${FORESHELL_VERSION:-}" ]; then URL=$REL/download/v${FORESHELL_VERSION#v}
+  else URL=$REL/latest/download; fi
+  F=foreshell-$T.tar.gz
+  say "Downloading..."
+  fetch "$URL/$F" "$TMP/$F" || die "couldn't download $URL/$F"
+  fetch "$URL/$F.sha256" "$TMP/$F.sha256" || die "couldn't download $URL/$F.sha256"
+  [ "$(sha256 "$TMP/$F")" = "$(cut -d' ' -f1 "$TMP/$F.sha256")" ] || die "the download is damaged, please try again"
+  mkdir "$TMP/new"
+  tar -xzf "$TMP/$F" -C "$TMP/new" --strip-components 1
+  NEW=$TMP/new
+}
+
+build() { # CHECKOUT
+  command -v cargo >/dev/null 2>&1 || die "building needs Rust, from https://rustup.rs. Without it: curl -fsSL https://foreshell.dev/install.sh | sh"
+  say "Building..."
+  cargo build --release --locked --quiet --manifest-path "$1/Cargo.toml" --target-dir "$1/target" || die "building failed, the reason is above"
+  NEW=$1/target/release
+}
+
+main() {
+  case "${1:-}" in
+    "") ;;
+    --mlx|--llm) die "the trainable model needed Python and was removed. Other models: foreshell llm use" ;;
+    *) sed -n '2,12p' "$0" 2>/dev/null || true; exit 0 ;;
+  esac
+  TMP=$(mktemp -d "${TMPDIR:-/tmp}/foreshell-install.XXXXXX")
+  trap 'rm -rf "$TMP"' EXIT
+  trap 'exit 1' INT HUP TERM
+  # Piped into sh there is no file, whatever folder this happens to run in.
+  HERE=""
+  case "$0" in *install.sh) [ ! -f "$0" ] || HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd) ;; esac
+  if [ -n "$HERE" ] && [ -z "${FORESHELL_URL:-}${FORESHELL_VERSION:-}" ] && grep -q '^name = "foreshell"' "$HERE/Cargo.toml" 2>/dev/null
+  then build "$HERE"; else download; fi
+
+  HOMEDIR=${FORESHELL_HOME:-$HOME/.foreshell}
+  BIN=$HOMEDIR/bin
+  (umask 077 && mkdir -p "$BIN")
+  for f in foreshell foreshell-apple; do
+    [ -f "$NEW/$f" ] || continue
+    # Move it into place in one step: a running program can't be written over.
+    cp "$NEW/$f" "$BIN/.$f.new" && chmod 755 "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
+  done
+  "$BIN/foreshell" --version >/dev/null || die "the program doesn't run on this machine"
+
+  # Up to 0.1, foreshell was a Python program.
+  LINK=$HOME/.local/bin/foreshell
+  OLD=$(readlink "$LINK" 2>/dev/null || true)
+  mkdir -p "$HOME/.local/bin"
+  if [ -L "$LINK" ] || [ ! -e "$LINK" ]; then ln -sf "$BIN/foreshell" "$LINK"
+  else say "left your own $LINK alone"; fi
+  # The running one still uses these files, so stop it first.
+  "$BIN/foreshell" stop --quiet || true
+  if [ -f "$HOMEDIR/venv/pyvenv.cfg" ]; then rm -rf "$HOMEDIR/venv"; fi
+
+  "$BIN/foreshell" install --yes
+  case "$OLD" in
+    *pipx*) say "The old Python version isn't needed anymore:  pipx uninstall foreshell" ;;
+    */uv/*) say "The old Python version isn't needed anymore:  uv tool uninstall foreshell" ;;
+  esac
+}
+
+main "$@"

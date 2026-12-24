@@ -1,0 +1,69 @@
+90 | mkdir {dir} | cd {dir}
+90 | git clone https://{host}/{user}/{repo}.git | cd {repo}
+90 | git clone https://{host}/{user}/{repo} | cd {repo}
+90 | git clone {login}:{user}/{repo}.git | cd {repo}
+90 | git clone {url} {dir} | cd {dir}
+85 | git init | git add .
+90 | git add ... | git commit -m "{message}"
+20 | git add ... | git status
+40 | git commit ... | git push
+20 | git commit ... | git status
+85 | git checkout -b {branch} | git push -u origin {branch}
+85 | git switch -c {branch} | git push -u origin {branch}
+20 | git checkout {branch} | git pull
+20 | git switch {branch} | git pull
+35 | git fetch ... | git pull
+20 | git status | git add .
+20 | git status | git diff
+20 | git diff ... | git add .
+25 | git stash | git pull
+40 | git merge ... | git push
+15 | git push ... | gh pr create
+80 | gh repo clone {user}/{repo} | cd {repo}
+70 | gh pr create ... | gh pr view --web
+80 | npm init ... | npm install
+80 | npm install | npm run dev
+20 | npm install {pkg...} | npm run dev
+25 | npm run build | npm start
+15 | npm test | git add .
+80 | pnpm install | pnpm dev
+80 | yarn install | yarn dev
+80 | yarn | yarn dev
+80 | bun install | bun run dev
+80 | npx create-next-app@latest {app} | cd {app}
+80 | npx create-next-app {app} | cd {app}
+90 | python -m venv {env} | source {env}/bin/activate
+90 | python3 -m venv {env} | source {env}/bin/activate
+90 | uv venv | source .venv/bin/activate
+80 | uv init {app} | cd {app}
+80 | source {env}/bin/activate | pip install -r requirements.txt
+80 | cargo new {app} | cd {app}
+80 | cargo build | cargo run
+25 | cargo check | cargo test
+70 | go mod init ... | go mod tidy
+25 | go build ... | go test ./...
+25 | make | make test
+80 | cmake -B {dir} ... | cmake --build {dir}
+80 | ./configure ... | make
+90 | docker build -t {tag} ... | docker run --rm -it {tag}
+80 | docker compose up -d ... | docker compose logs -f
+75 | docker compose up -d ... | docker compose ps
+70 | docker pull {image} | docker run --rm -it {image}
+25 | docker ps ... | docker logs -f
+70 | kubectl apply ... | kubectl get pods
+25 | kubectl get pods | kubectl logs -f
+80 | terraform init | terraform plan
+80 | terraform plan | terraform apply
+80 | brew update | brew upgrade
+60 | brew search {name} | brew install {name}
+80 | sudo apt update | sudo apt upgrade
+80 | sudo apt-get update | sudo apt-get upgrade
+80 | tar -xzf {name}.tar.gz | cd {name}
+80 | tar -xf {name}.tar.gz | cd {name}
+70 | unzip {name}.zip | cd {name}
+40 | touch {file} | code {file}
+70 | chmod +x {file} | ./{file}
+80 | ssh-keygen ... | cat ~/.ssh/id_ed25519.pub
+60 | ollama pull {model} | ollama run {model}
+15 | cd ... | ls
+10 | ls | cd ..
