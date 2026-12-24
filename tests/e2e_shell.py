@@ -135,6 +135,7 @@ def main():
     env = {k: v for k, v in os.environ.items() if k not in ("ZDOTDIR",)}
     env.update(TERM="xterm-256color", FORESHELL_HOME=home, FORESHELL_BIN=BIN,
                HISTFILE=str(tmp / "hist"), PS1="$ ", PROMPT="$ ", LANG="en_US.UTF-8")
+    env["skip_global_compinit"] = "1"  # Ubuntu's zsh may ask about folder permissions when it starts
     plugin = ROOT / "shell" / f"foreshell.{shell}"
     if shell == "zsh":
         rc = tmp / ".zshrc"
@@ -157,7 +158,13 @@ def main():
 
     subprocess.run([BIN, "start", "-q"], env=env, check=True)
     t = Term(argv, env, repo)
-    t.pump(2.5 if omz else 1.0)
+    for _ in range(50):  # keys typed before the prompt could go to something else
+        t.pump(0.2)
+        if t.cursor_line().endswith("$"):
+            break
+    else:
+        print("no prompt after 10 seconds:", *t.lines(), sep="\n    | ")
+    t.pump(2.0 if omz else 0.8)
     ok = True
     print(f"{shell}{' + oh-my-zsh/zsh-autosuggestions/zsh-syntax-highlighting' if omz else ''}:")
     if shell == "zsh":

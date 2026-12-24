@@ -20,4 +20,5 @@ jobs:
       - run: cargo build --release --locked
       - run: python3 -m venv .venv && .venv/bin/pip install -q pyte
       - run: .venv/bin/python tests/e2e_shell.py zsh
-      - run: .venv/bin/python tests/e2e_shell.py bash --shell /bin/bash
+      - if: ${{ !cancelled() }}
+        run: .venv/bin/python tests/e2e_shell.py bash --shell /bin/bash
