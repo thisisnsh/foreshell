@@ -157,12 +157,10 @@ are only completed from your own history.
 A choice is only saved if the model answers a test question. How good the suggestions are is up
 to the model you pick. foreshell asks only when its ranking is unsure and you pause typing; in
 bash, when you press `→` and there's nothing else to offer. Models don't guess on an empty prompt
-unless you turn on `foreshell settings ai-next on`: on one real history Apple's model got
-1 of 30 exactly right there.
+unless you turn on `foreshell settings ai-next on`, because they're often wrong there.
 
 The model sees the commands you ran in this tab, up to 50, topped up from other tabs when the tab is
-new. On one real history that made Apple's model right 16 times out of 50, against 2 with only the last
-3 commands, at the same speed. Only commands are recorded, not what they print. Inside tmux,
+new. More commands give better suggestions. Only commands are recorded, not what they print. Inside tmux,
 `foreshell settings ai-screen on` lets it read the visible screen too, with secrets removed.
 
 A server that isn't on your computer receives the same: your commands (and the screen, if you turned that on), folder names and git file
@@ -205,43 +203,22 @@ text in place.
 `foreshell train --llm` **post-trains** the MLX model (`foreshell/llm.py`) on your history: it builds
 prompt → next-command pairs in the same transcript format and runs LoRA (MLX) on them.
 The newest 10% of commands are held out, so `foreshell eval --llm N` measures the
-adapter honestly against the base model.
+adapter on commands it never saw.
 
 *Token healing* (MLX only). BPE tokenizers glue a word to its leading space (`" status"`), so a
 prompt ending in `git st` or `$ ` sits on a token boundary the model never sees in
 training. foreshell ends the prompt before the partial word and uses a logits processor
-to force the first generated tokens to spell it out. That alone took the base model's
-completion accuracy from 6.7% to 15%.
+to force the first generated tokens to spell it out.
 
 ## Measuring it on your own history
 
 ```sh
 foreshell eval            # replays your history in time order, scores the newest 20%
-foreshell eval --llm 150  # + base vs LoRA-tuned LLM on the newest 150 commands
+foreshell eval --llm 150  # also scores the MLX model on the newest 150 commands
 ```
 
-Evaluation is *prequential*: each command is predicted only from what came before it,
-which is exactly the live setting. Example from a real 5.9k-command history (imported
-history has no cwd/exit info; live recording adds both):
-
-| ranker, held-out newest 20% (1,175 commands) | foreshell | zsh-autosuggestions-style |
-|---|---|---|
-| keystrokes saved | **57.8%** | 52.0% |
-| next command on an empty prompt, top-1 / top-3 | 26% / 45% | n/a (no prediction) |
-| empty-prompt ghost text: how often shown / right when shown (default threshold 0.3) | 27% / 48% | |
-| completion correct after 3 typed chars | 50% | |
-
-About 21% of held-out commands had never been run before, so no history-based method can
-predict them exactly. That gap is what the LLM is for:
-
-| MLX model, newest 200 commands (never trained on) | base Qwen2.5-Coder-0.5B | LoRA-post-trained on your history |
-|---|---|---|
-| next command exact, empty prompt | 7.0% | **12.5%** |
-| completion exact after 3 typed chars | 15.0% | **33.5%** |
-| latency per prediction (M5) | 74 ms | 72 ms |
-
-Post-training took about 4 minutes for 589 iterations on an M5 and adapts 1.5M of the
-model's 494M parameters.
+Each command is predicted only from what came before it, which is how foreshell works live.
+Imported history has no folder or exit status, and live recording adds both.
 
 ## Commands
 
@@ -287,3 +264,7 @@ Layout: `foreshell/shellparse.py` (lexer, templates), `model.py` (ranker), `trai
 (all options with their scores), `settings.py`,
 `providers.py` (AI models), `llm.py` (MLX), `stats.py`, `ui.py` + `web/` (browser page), `daemon.py` (socket server), `cli.py`,
 `shell/foreshell.{zsh,bash}` (plugins).
+
+## License
+
+[MIT](LICENSE)
