@@ -26,9 +26,11 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 
 const MAIN: &str = "Suggestions";
 const AI: &str = "AI";
-pub static SETTINGS: [Setting; 9] = [
+pub static SETTINGS: [Setting; 10] = [
     s(MAIN, "options", "suggestions.count", "Options to choose from", "How many ↓ (or → again in bash) goes through", Number(1, 9)),
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
+    s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh",
+        Choice(&[("brief", "When it appears"), ("always", "Always"), ("off", "Off")])),
     s(MAIN, "next", "suggestions.next", "Suggest the next command", "Before you type anything", Switch),
     s(MAIN, "cutoff", "min_confidence_next", "Only when at least this sure", "Applies before you type anything", Percent),
     s(MAIN, "starters", "suggestions.starters", "Starter suggestions", "Common commands, until foreshell knows yours", Switch),

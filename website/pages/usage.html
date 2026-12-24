@@ -6,7 +6,7 @@
 <tr><td>zsh</td><td>Grey text after the cursor, also on an empty line</td><td><kbd>→</kbd> <kbd>End</kbd> <kbd>Ctrl-F</kbd></td><td><kbd>↓</kbd> <kbd>↑</kbd></td></tr>
 <tr><td>bash 4 or newer</td><td>The next command in a dim line above the prompt</td><td><kbd>→</kbd></td><td><kbd>→</kbd> again</td></tr>
 <tr><td>bash 3.2, the one in macOS</td><td>The same dim line</td><td><kbd>Ctrl-]</kbd></td><td></td></tr></tbody></table>
-<p>In zsh, <kbd>Esc</kbd> dismisses the suggestions until you clear the line or run something, and <kbd>↓</kbd> brings them back sooner.</p>
+<p>In zsh, <kbd>←</kbd> dismisses the suggestions until you clear the line or run something, and <kbd>↓</kbd> brings them back sooner.</p>
 <p>In zsh, <kbd>⌥→</kbd> or <kbd>Alt-F</kbd> accepts one word at a time. In bash 4 or newer, <kbd>→</kbd> also completes what you've started typing.</p>
 <p>The arrows only do this on the line you're typing. When you browse your history, they work as before.</p></section>
 <section id="usage-browser"><h2>Settings and stats in your browser</h2>
@@ -27,6 +27,7 @@ foreshell settings list always</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Name</th><th>Default</th><th>What it does</th></tr></thead><tbody>
 <tr><td class="m">options</td><td>5</td><td>How many options to choose from, 1 to 9</td></tr>
 <tr><td class="m">list</td><td>key</td><td><code>key</code> shows the options when you press ↓, <code>always</code> keeps them open</td></tr>
+<tr><td class="m">flicker</td><td>brief</td><td><code>brief</code> blinks the grey text when it appears, <code>always</code> keeps blinking, <code>off</code> doesn't. zsh only.</td></tr>
 <tr><td class="m">next</td><td>on</td><td>Suggests the next command before you type</td></tr>
 <tr><td class="m">cutoff</td><td>30%</td><td>How sure it has to be to do that</td></tr>
 <tr><td class="m">starters</td><td>on</td><td>Built-in suggestions, until it knows yours</td></tr>

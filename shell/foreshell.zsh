@@ -3,7 +3,7 @@
 #   →  / Ctrl-F / End     accept the suggestion
 #   ⌥→ / Alt-F            accept the next word
 #   ↓ / ↑                 go through the other options
-#   Esc                   dismiss: no more suggestions until the line is cleared, or ↓
+#   ←                     dismiss: no more suggestions until the line is cleared, or ↓
 #                         (↑ on the first option, or typing, closes just the list)
 #
 # Talks to the foreshell daemon over a Unix socket with zsh's built-in zsocket,
@@ -24,9 +24,8 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
-typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0
-typeset -g _fs_mode= _fs_first=
-typeset -gA _fs_esc
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_blank=0 _fs_flick=0 _fs_shown=0
+typeset -g _fs_mode= _fs_first= _fs_flicked=
 typeset -ga _fs_opts
 typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
 
@@ -100,6 +99,7 @@ _fs_render() {
   POSTDISPLAY= _fs_mark=0 _fs_mark_end=0
   local -i open=0 ghost=0
   if _fs_valid; then POSTDISPLAY=${_fs_sugg:$#BUFFER} ghost=1; fi
+  (( _fs_blank && ! _fs_sel )) && POSTDISPLAY=${POSTDISPLAY//?/ }    # spaces, so nothing moves
   if (( _fs_off )); then :
   elif (( _fs_sel )) || [[ $_fs_mode == list && $_fs_hide == 0 ]]; then
     if (( CURSOR == $#BUFFER )) && [[ $BUFFER != *$'\n'* ]]; then
@@ -124,38 +124,8 @@ _fs_render() {
       fi
     fi
   fi
-  _fs_esc_key $open $ghost
+  _fs_shown=$(( open || ghost ))
   _fs_highlight
-}
-
-# Esc is only ours while there is something to dismiss: bound all the time, it would cut
-# short sequences typed slowly, like Esc then F. In vi mode it has a job already, so there
-# it is only taken while the list is open.
-# Once dismissed, it stays bound for the rest of the line if it did nothing before. Unbound,
-# zsh waits for the key after it, and a second Esc would eat that key or beep.
-_fs_esc_key() {  # $1 = the list is open, $2 = there is grey text
-  local km w
-  local -i want
-  for km in emacs viins; do
-    want=$1
-    if [[ $km == emacs ]] && { (( $2 )) || [[ $_fs_off == 1 && ${_fs_esc[emacs]-} == undefined-key ]] }; then
-      want=1
-    fi
-    (( want == ${+_fs_esc[$km]} )) && continue
-    if (( want )); then
-      w=${"$(bindkey -M $km '^[')"##* }
-      _fs_esc[$km]=$w
-      bindkey -M $km '^[' foreshell-dismiss
-    else
-      if [[ $_fs_esc[$km] == undefined-key ]]; then
-        bindkey -M $km -r '^['
-      else
-        bindkey -M $km '^[' $_fs_esc[$km]
-      fi
-      unset "_fs_esc[$km]"
-    fi
-  done
-  return 0
 }
 
 _fs_request() {
@@ -178,15 +148,22 @@ _fs_on_reply() {
   local fd=$1 line
   if [[ -n $2 ]] || ! IFS= read -r -u $fd line; then
     _fs_disconnect
+    (( _fs_blank )) && _fs_call _fs_flicker end    # don't leave it hidden
     return 0
   fi
   local -a f
   f=( "${(@ps:$_fs_US:)line}" )
-  [[ $f[1] == S && $f[2] == $_fs_req ]] || return 0
-  # A reply isn't a key press. Without nolast, $LASTWIDGET would say it was, and
-  # oh-my-zsh's ↑ would start its search over each time instead of going further back.
-  zle _fs_apply -f nolast -- "${(@)f}" 2>/dev/null || zle _fs_apply -- "${(@)f}"
+  if [[ $f[1] == F && $f[2] == $_fs_flick ]]; then
+    _fs_call _fs_flicker $f[4] $f[3]
+  elif [[ $f[1] == S && $f[2] == $_fs_req ]]; then
+    _fs_call _fs_apply "${(@)f}"
+  fi
+  return 0
 }
+
+# A reply isn't a key press. Without nolast, $LASTWIDGET would say it was, and
+# oh-my-zsh's ↑ would start its search over each time instead of going further back.
+_fs_call() { zle $1 -f nolast -- "${(@)@[2,-1]}" 2>/dev/null || zle $1 -- "${(@)@[2,-1]}" }
 
 _fs_apply() {
   emulate -L zsh
@@ -196,6 +173,26 @@ _fs_apply() {
   _fs_opts=( "${(@)f[5,-1]}" )
   _fs_opts=( ${_fs_opts:#*$_fs_RS*} )              # never more than one line
   [[ $_fs_sugg == *$_fs_RS* ]] && _fs_sugg=
+  # A new suggestion flickers, but not the same one again when the AI agrees with it.
+  if _fs_valid && [[ $_fs_flicked != "$_fs_sugg" ]]; then
+    _fs_flicked=$_fs_sugg _fs_blank=0
+    (( ++_fs_flick ))
+    _fs_send "F$_fs_US$_fs_flick${_fs_US}0"
+  fi
+  _fs_render
+  zle -R
+  return 0
+}
+
+# The daemon keeps the time, so this needs no processes: it says what to do now, and we ask
+# for the next step for as long as the suggestion is there.
+_fs_flicker() {  # $1 = hide, show or end, $2 = step
+  emulate -L zsh
+  _fs_blank=0
+  if _fs_valid && (( ! _fs_sel )); then
+    [[ $1 == hide ]] && _fs_blank=1
+    [[ $1 == end ]] || _fs_send "F$_fs_US$_fs_flick$_fs_US$2" || _fs_blank=0
+  fi
   _fs_render
   zle -R
   return 0
@@ -203,7 +200,7 @@ _fs_apply() {
 
 # ---------------------------------------------------------------- zle hooks
 _fs_line_init() {
-  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_last_buf=$BUFFER
+  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_blank=0 _fs_flicked= _fs_last_buf=$BUFFER
   _fs_request
 }
 
@@ -211,9 +208,9 @@ _fs_pre_redraw() {
   emulate -L zsh
   if [[ "$BUFFER" != "$_fs_last_buf" ]]; then
     _fs_last_buf=$BUFFER
-    _fs_sel=0 _fs_hide=0
-    [[ $_fs_off == 1 && -z $BUFFER ]] && _fs_off=0 _fs_sugg=   # cleared after Esc: start afresh
-    _fs_valid || { _fs_sugg= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
+    _fs_sel=0 _fs_hide=0 _fs_blank=0
+    [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
+    _fs_valid || { _fs_sugg= _fs_flicked= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
   fi
   _fs_render
 }
@@ -221,7 +218,6 @@ _fs_pre_redraw() {
 _fs_line_finish() {
   (( ++_fs_req ))                                  # drop replies still in flight
   _fs_sugg= _fs_opts=() _fs_sel=0 _fs_off=0 _fs_mark_end=0 POSTDISPLAY=
-  _fs_esc_key 0 0
   _fs_highlight
   zle -R
 }
@@ -281,10 +277,15 @@ _fs_close() {
   (( ++_fs_req ))
   _fs_render
 }
+# Not Esc: zsh waits after that one to see if it is the start of another key.
 foreshell-dismiss() {
   emulate -L zsh
-  _fs_off=1
-  _fs_close
+  if (( _fs_shown && CURSOR == $#BUFFER )); then
+    _fs_off=1
+    _fs_close
+  else
+    zle .backward-char
+  fi
 }
 foreshell-down() {
   emulate -L zsh
@@ -328,6 +329,7 @@ _fs_precmd() {
 }
 
 zle -N _fs_apply
+zle -N _fs_flicker
 zle -N foreshell-accept
 zle -N foreshell-accept-eol
 zle -N foreshell-accept-word
@@ -353,6 +355,7 @@ precmd_functions=(_fs_precmd ${precmd_functions:#_fs_precmd})  # first, to see $
   done
   for km in emacs viins; do
     bindkey -M $km '^[[C' foreshell-accept '^[OC' foreshell-accept
+    bindkey -M $km '^[[D' foreshell-dismiss '^[OD' foreshell-dismiss
     bindkey -M $km '^[[1;3C' foreshell-accept-word '^[[1;9C' foreshell-accept-word
   done
   bindkey -M emacs '^F' foreshell-accept '^E' foreshell-accept-eol \

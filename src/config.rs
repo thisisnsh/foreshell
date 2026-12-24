@@ -76,6 +76,7 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
         "suggestions": {
             "count": 5,         // options to choose from
             "list": "key",      // show them: "key" (when asked) or "always"
+            "flicker": "brief", // the grey text blinks (zsh): "brief" (when it appears), "always" or "off"
             "next": true,       // suggest before anything is typed
             "starters": true,   // built-in connections and commands, fading as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell
@@ -164,6 +165,7 @@ pub fn set(cfg: &mut Value, dotted: &str, value: Value) {
 pub struct Cfg {
     pub count: usize,
     pub always: bool,
+    pub flicker: String,
     pub next: bool,
     pub starters: bool,
     pub all_tabs: bool,
@@ -198,6 +200,7 @@ impl Cfg {
         Cfg {
             count: num("suggestions.count").clamp(1.0, 50.0) as usize,
             always: get(v, "suggestions.list") == "always",
+            flicker: get(v, "suggestions.flicker").as_str().unwrap_or("brief").to_owned(),
             next: on("suggestions.next"),
             starters: on("suggestions.starters"),
             all_tabs: on("suggestions.all_tabs"),

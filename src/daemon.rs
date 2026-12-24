@@ -10,6 +10,8 @@
 //!                                        nothing else to offer (bash: the right arrow)
 //!     T <sid> <tmux socket> <pane>       where this shell's screen can be read
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
+//!     F <token> <step>                   time the next step of the flicker: "F <token> <step + 1>
+//!                                        hide|show|end" when it's due, nothing when it's off (zsh)
 //!     Q <json>                           a question from the command line, JSON reply
 //!     PING                               reply PONG and the process id
 use crate::config::{Cfg, Home};
@@ -28,6 +30,21 @@ use std::sync::atomic::{AtomicI32, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// When the grey text should next change, and to what. Slower than three flashes a second,
+/// which can be harmful to people with photosensitive epilepsy. Each step also restarts zsh's
+/// wait after Esc (0.4 seconds, see KEYTIMEOUT), which vi mode uses, so the text has to stay for longer than that.
+fn flicker(how: &str, step: u32) -> Option<(Duration, &'static str)> {
+    const BLINKS: u32 = 3;
+    let hide = step % 2 == 0;
+    let ms = match how {
+        "brief" => if hide { 500 } else { 200 },
+        "always" => if hide { 800 } else { 300 },
+        _ => return None,
+    };
+    let last = how == "brief" && step + 1 >= 2 * BLINKS;
+    Some((Duration::from_millis(ms), if last { "end" } else if hide { "hide" } else { "show" }))
+}
+
 fn handle(eng: &Engine, stream: UnixStream) {
     let Ok(out) = stream.try_clone() else { return };
     let shell = Shell::new(Box::new(out));
@@ -45,6 +62,16 @@ fn handle(eng: &Engine, stream: UnixStream) {
                 eng.answer(&shell, &f[1], &f[2], &f[3], &rest(4), kind);
                 if kind != "P" {
                     return;
+                }
+            }
+            ("F", 3..) => {
+                let step = f[2].parse().unwrap_or(0) % 1000; // even, so it stays in rhythm
+                if let Some((wait, look)) = flicker(&eng.cfg.flicker, step) {
+                    let (shell, token) = (shell.clone(), f[1].clone());
+                    std::thread::spawn(move || {
+                        std::thread::sleep(wait);
+                        shell.send(&["F".into(), token, (step + 1).to_string(), look.into()]);
+                    });
                 }
             }
             ("Q", 2..) => {
@@ -261,6 +288,17 @@ pub fn restart(home: &Home) {
 mod tests {
     use super::*;
     use crate::testing::Dir;
+
+    #[test]
+    fn flickers_then_stops() {
+        let looks = |how: &str| (0..6).map_while(|n| flicker(how, n)).map(|f| f.1).collect::<Vec<_>>();
+        assert_eq!(looks("brief"), ["hide", "show", "hide", "show", "hide", "end"]);
+        assert_eq!(looks("always"), ["hide", "show", "hide", "show", "hide", "show"]);
+        assert!(looks("off").is_empty());
+        for how in ["brief", "always"] {
+            assert!(flicker(how, 0).unwrap().0 + flicker(how, 1).unwrap().0 > Duration::from_millis(334));
+        }
+    }
 
     #[test]
     fn protocol() {

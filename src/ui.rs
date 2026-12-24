@@ -296,7 +296,7 @@ mod tests {
         let d = Dir::new();
         let s = site(&d);
         let (code, st) = s.post("/api/state", json!({}));
-        assert!(code == 200 && st["stats"]["commands"] == 4 && st["cutoff"] == 30 && st["settings"].as_array().unwrap().len() == 9);
+        assert!(code == 200 && st["stats"]["commands"] == 4 && st["cutoff"] == 30 && st["settings"].as_array().unwrap().len() == 10);
         assert!(st["groups"].as_array().unwrap().iter().any(|g| g["when"] == "mkdir {a}"));
         let (_, x) = s.post("/api/save", json!({"when": "mkdir {a}", "then": "ls {a}", "score": 95}));
         assert_eq!(x["id"], 1);

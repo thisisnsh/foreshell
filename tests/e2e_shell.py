@@ -28,6 +28,7 @@ import pyte
 ROOT = Path(__file__).resolve().parent.parent
 BIN = os.environ.get("FORESHELL_TEST_BIN") or str(ROOT / "target" / "release" / "foreshell")
 COLS, ROWS = 110, 30
+LEFT = "\x1b[D"
 
 
 class Term:
@@ -124,7 +125,7 @@ def main():
     if (src / "weights.json").exists():
         shutil.copy(src / "weights.json", home)
     llm = "--llm" in sys.argv
-    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}}))
+    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": "off"}}))
     Path(home, "connections.json").write_text(json.dumps(
         [{"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 100},
          {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 99}]))
@@ -192,25 +193,28 @@ def main():
         t.send("\x1b[A", wait=0.3)
         ok &= check("↑ on the first closes the list", closed(t) and t.ghost() == "printf %s-%s two one", str(t.lines()[-3:]))
         t.send("\x1b[B", wait=0.3)
-        t.send("\x1b", wait=0.9)
-        ok &= check("Esc dismisses the list and the grey text", closed(t) and not t.ghost(), str(t.lines()[-3:]))
+        t.send(LEFT, wait=0.2)
+        ok &= check("← dismisses the list and the grey text", closed(t) and not t.ghost(), str(t.lines()[-3:]))
         t.bells = 0
-        t.send("\x1b", wait=0.6)
+        t.send(LEFT, wait=0.2)
         t.send("git st", wait=0.5)
         ok &= check("they stay away while you type", t.cursor_line().endswith("$ git st") and not t.ghost(), t.cursor_line())
-        ok &= check("a second Esc doesn't beep or eat a key", t.bells == 0, f"bells={t.bells}")
+        ok &= check("a second ← doesn't beep", t.bells == 0, f"bells={t.bells}")
         t.send("\x1b[B", wait=0.5)
         ok &= check("↓ brings them back", t.ghost() == "atus" and closed(t), f"ghost={t.ghost()!r}")
-        t.send("\x1b", wait=0.6)
-        ok &= check("Esc dismisses grey text without a list", not t.ghost(), f"ghost={t.ghost()!r}")
+        t.send(LEFT, wait=0.2)
+        ok &= check("← dismisses grey text without a list, and stays put", not t.ghost() and t.screen.cursor.x == 8,
+                    f"ghost={t.ghost()!r} x={t.screen.cursor.x}")
+        t.send(LEFT, wait=0.2)
+        ok &= check("← again moves", t.screen.cursor.x == 7, f"x={t.screen.cursor.x}")
         t.send("\x15", wait=0.5)
         ok &= check("clearing the line starts afresh", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("git st", wait=0.5)
-        t.send("\x1b", wait=0.6)
+        t.send(LEFT, wait=0.2)
         t.send("\x7f" * 6, wait=0.5)
         ok &= check("so does deleting it letter by letter", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
-        t.send("\x1b", wait=0.6)
-        ok &= check("Esc on an empty line dismisses", not t.ghost(), f"ghost={t.ghost()!r}")
+        t.send(LEFT, wait=0.2)
+        ok &= check("← on an empty line dismisses", not t.ghost(), f"ghost={t.ghost()!r}")
         t.send("\x03", wait=0.6)
         ok &= check("the next prompt has suggestions again", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("zzqq", wait=0.4)
@@ -223,7 +227,7 @@ def main():
         t.send("\x1b", wait=0.9)
         t.send("b", wait=0.3)
         t.send("X", wait=0.3)
-        ok &= check("Esc then a letter still works with nothing to dismiss", "echo Xab" in t.cursor_line(), t.cursor_line())
+        ok &= check("Esc then a letter still works", "echo Xab" in t.cursor_line(), t.cursor_line())
         t.send("\x15", wait=0.5)
         t.send("\x1b[B", wait=0.3)
         t.send("l", wait=0.4)
@@ -247,7 +251,7 @@ def main():
         enter_line = [l for l in t.lines() if l.startswith("$ git st")]
         ok &= check("Enter leaves no ghost text behind", enter_line and enter_line[-1] == "$ git st",
                     repr(enter_line[-1] if enter_line else None))
-        t.send("ls\x1b[D\x1b[D", wait=0.3)
+        t.send("zq\x1b[D\x1b[D", wait=0.3)
         ok &= check("← / editing mid-line still works", t.screen.cursor.x == 2, f"x={t.screen.cursor.x}")
         t.send("\x15", wait=0.2)
         fs = [BIN]
@@ -255,6 +259,41 @@ def main():
         t.pump(0.5)
         t.send("git st", wait=0.6)
         ok &= check("survives a daemon restart", t.ghost().startswith("atus"), f"ghost={t.ghost()!r}")
+        t.send("\x15", wait=0.2)
+
+        def until(cond, secs=3.0):
+            end = time.time() + secs
+            while time.time() < end and not cond():
+                t.pump(0.03)
+            return cond()
+        shown = lambda: t.cursor_line().endswith("$ git status")
+        hidden = lambda: t.cursor_line().endswith("$ git st")
+        subprocess.run(fs + ["settings", "flicker", "brief"], env=env, stdout=subprocess.DEVNULL)
+        t.pump(0.5)
+        t.bells = 0
+        t.send("git st", wait=0)
+        blinks = 0
+        while until(shown) and until(hidden, 1.2):
+            blinks += 1
+        ok &= check("a new suggestion flickers, then stays", blinks == 3 and shown(), f"blinks={blinks} {t.cursor_line()}")
+        t.send("\x15", wait=0.3)
+        t.send("git st", wait=0)
+        was = until(shown) and until(hidden)
+        t.send("\x1b[C", wait=1.0)
+        ok &= check("→ accepts it while it's hidden", was and shown() and not t.ghost(), t.cursor_line())
+        subprocess.run(fs + ["settings", "flicker", "always"], env=env, stdout=subprocess.DEVNULL)
+        t.send("\x15", wait=0.5)
+        t.send("git st", wait=0)
+        was = until(shown) and until(hidden)
+        t.send(LEFT, wait=0.2)
+        ok &= check("← dismisses it while it flickers", was and not until(shown, 1.5), t.cursor_line())
+        ok &= check("flickering doesn't beep", t.bells == 0, f"bells={t.bells}")
+        t.send("\x15", wait=0.5)
+        t.send("git st", wait=0)
+        was = until(shown) and until(hidden)
+        subprocess.run(fs + ["settings", "flicker", "off"], env=env, stdout=subprocess.DEVNULL)
+        t.pump(0.5)
+        ok &= check("it isn't left hidden when the daemon goes", was and shown(), t.cursor_line())
         t.send("\x15", wait=0.2)
         subprocess.run(fs + ["stop", "-q"], env=env)
         t.pump(0.3)
