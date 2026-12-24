@@ -17,7 +17,7 @@ $ git commit -m "update readme"          ← ghost text, press → to accept
   from every command you run. New to the terminal? Common commands are built in until it knows yours.
 * **Yours to steer.** Add connections like `mkdir {a}` → `cd {a}`, change any score, or tell it
   "never suggest this here".
-* **AI, private by default.** A fast ranker answers in about 1 ms. When it's unsure, it asks
+* **AI, private by default.** A fast ranker answers first. When it's unsure, it asks
   Apple's on-device model (macOS 26+), or any model you run yourself.
 
 ## Install
@@ -35,7 +35,7 @@ To install from somewhere else, set `FORESHELL_SRC` to a path or `git+https://�
 `foreshell install`:
 1. adds a small, clearly marked block to `~/.zshrc` (and/or `~/.bash_profile`/`~/.bashrc`),
 2. learns from `~/.zsh_history` / `~/.bash_history` (skipping anything that looks like a secret),
-3. trains the ranker on it (a few seconds),
+3. trains the ranker on it,
 4. starts the background daemon (shells also start it on demand), and
 5. shows what works, and what to do about anything that's off.
 
@@ -45,7 +45,7 @@ Run `foreshell check` to see that list again, for example after turning on Apple
 foreshell is ready
 
 ✓  zsh       ready, replaces zsh-autosuggestions
-✓  history   learned from 6,320 commands
+✓  history   learned from your commands
 ○  AI        off, Apple Intelligence is off
              turn it on in System Settings > Apple Intelligence & Siri
              then run  foreshell check
@@ -133,7 +133,7 @@ foreshell settings list always      # show the options without pressing ↓
 
 **Every tab.** All tabs teach the same memory, and a new tab continues from what you last did in
 the others, the same folder first. After that each tab follows its own thread. Commands from tabs
-without foreshell are picked up within a minute or two if the shell writes timestamps to its history
+without foreshell are picked up a little later if the shell writes timestamps to its history
 file (zsh's `EXTENDED_HISTORY`, on in oh-my-zsh, or bash's `HISTTIMEFORMAT`).
 
 ## AI model
@@ -169,7 +169,7 @@ names, so foreshell asks first. API keys stay in an environment variable you nam
 ## How it works
 
 ```
- zsh (zle widgets, zsocket, async)  ─┐                      ┌─ stage 1: ranker   ~1 ms
+ zsh (zle widgets, zsocket, async)  ─┐                      ┌─ stage 1: ranker, always
                                      ├─ unix socket ─ daemon ┤
  bash (PROMPT_COMMAND, bind -x, nc) ─┘   (0600, local)       └─ stage 2: AI model, only when unsure
 ```

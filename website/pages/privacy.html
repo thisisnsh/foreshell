@@ -1,0 +1,23 @@
+<!-- title: foreshell and your privacy -->
+<!-- description: What foreshell stores, what it never stores, when anything leaves your computer, and how to delete it. -->
+<!-- head: Privacy | foreshell reads your commands to do its job. Here is what it keeps, where, and how to delete it. -->
+<section id="privacy-short"><h2>The short version</h2>
+<ul><li>What it learns is stored on your computer, in <code>~/.foreshell</code>.</li><li>There is no account, no tracking and no foreshell server.</li><li>Your commands leave your computer only if you choose an AI model that runs somewhere else.</li></ul></section>
+<section id="privacy-stored"><h2>What it stores</h2>
+<p>For each command: the text, the folder it ran in, when it ran, how long it took and whether it failed. It doesn't store what commands print.</p>
+<p>It also keeps the ranking it has learned, your settings and connections, and counts of how often its suggestions helped. Other users of your computer can't open the folder.</p></section>
+<section id="privacy-never"><h2>What it never stores</h2>
+<ul><li>Commands that start with a space</li><li>Commands with more than one line</li><li>Commands that look like they contain a password, token or key, such as <code>--password</code>, <code>API_TOKEN=</code>, AWS keys, or a login inside a web address</li></ul>
+<p>No filter catches everything. If a command contains something private, start it with a space.</p></section>
+<section id="privacy-leaves"><h2>What can leave your computer</h2>
+<table class="stack"><thead><tr><th>If you use</th><th>What is sent</th></tr></thead><tbody>
+<tr><td>No AI model</td><td>Nothing</td></tr><tr><td>Apple's on-device model, or a model on your computer</td><td>Nothing</td></tr><tr><td>The model you can train (MLX)</td><td>Nothing you type. The model is downloaded once.</td></tr>
+<tr><td>An AI server somewhere else</td><td>Your recent commands, folder names and git file names, and your tmux screen if you turned that on. foreshell asks you before it starts.</td></tr></tbody></table>
+<p>To limit what an AI model sees, run <code>foreshell settings ai-context recent</code>, or use <code>none</code>.</p></section>
+<section id="privacy-delete"><h2>Delete it</h2>
+<div class="code"><pre># every recorded command that contains this text
+foreshell forget "text"
+
+# everything
+foreshell uninstall --purge</pre><button type="button">Copy</button></div><p>This deletes foreshell's copy. Your shell keeps its own history file.</p></section>
+<section id="privacy-site"><h2>This website</h2><p>This site sets no cookies, has no analytics and loads nothing from other sites. It's hosted on GitHub Pages, and GitHub logs visitors' IP addresses for security.</p></section>

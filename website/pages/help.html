@@ -1,0 +1,23 @@
+<!-- title: foreshell help -->
+<!-- description: Fixes for common foreshell problems: no suggestions, AI is off, wrong suggestions, saved secrets. -->
+<!-- head: Help | Start with one command. It finds most problems and prints the fix. -->
+<section id="help-check"><h2>Run the check</h2><div class="code"><pre>foreshell check</pre><button type="button">Copy</button></div>
+<div class="code"><pre class="out">✓  zsh       ready
+✓  history   learned from your commands
+○  AI        off, Apple Intelligence is off
+             turn it on in System Settings > Apple Intelligence & Siri
+             then run  foreshell check</pre></div>
+<p>✓ works. ○ is optional and off. ✗ needs fixing, and the step is printed below it.</p></section>
+<section id="help-problems"><h2>Common problems</h2><dl>
+<dt>I don't see any suggestions</dt><dd>Open a new tab first, because tabs that were open during the install don't have foreshell. On an empty line it stays quiet unless it's at least 30% sure. To see more, run <code>foreshell settings cutoff 15</code>.</dd>
+<dt>bash shows a line above the prompt, not grey text</dt><dd>That's how it works in bash, which doesn't let plugins draw after the cursor. Use zsh if you want the grey text.</dd>
+<dt>→ does nothing in bash on my Mac</dt><dd>The bash that comes with macOS is version 3.2, and there the key is <kbd>Ctrl-]</kbd>. With a newer bash, <kbd>→</kbd> works.</dd>
+<dt>The command foreshell isn't found</dt><dd>Your shell doesn't look in the folder it was installed to. This always works: <code>~/.foreshell/bin/foreshell check</code></dd>
+<dt>My zsh-autosuggestions stopped working</dt><dd>foreshell takes its place so you don't get two suggestions at once. To keep the other one, put <code>export FORESHELL_KEEP_AUTOSUGGEST=1</code> above the foreshell block in <code>~/.zshrc</code>.</dd></dl></section>
+<section id="help-suggestions"><h2>Suggestions</h2><dl>
+<dt>It keeps suggesting something I don't want</dt><dd>Hide it after that command, or in <code>foreshell ui</code>:<div class="code"><pre>foreshell connections hide 'git push ...' 'git push --force'</pre><button type="button">Copy</button></div></dd>
+<dt>Why did it suggest that?</dt><dd>Ask it. This lists what it would suggest, and where each one came from:<div class="code"><pre>foreshell predict --after "git add ."</pre><button type="button">Copy</button></div></dd>
+<dt>It didn't learn from another tab</dt><dd>Tabs without foreshell are picked up through your shell's history file a little later, if that file has timestamps. Turn them on with <code>setopt EXTENDED_HISTORY</code> in zsh, or by setting <code>HISTTIMEFORMAT</code> in bash.</dd></dl></section>
+<section id="help-private"><h2>Private things</h2><dl>
+<dt>I typed a password and it was saved</dt><dd>Delete every recorded command that contains it. Start the line with a space, so this one isn't recorded either:<div class="code"><pre> foreshell forget "part of the password"</pre><button type="button">Copy</button></div>Your shell has its own history file, so remove it there too, and change the password.</dd></dl></section>
+<section id="help-bug"><h2>Still stuck?</h2><p><a href="https://github.com/thisisnsh/foreshell/issues">Open an issue on GitHub</a>. Include your shell version, your system, and what <code>foreshell check</code> prints. If the background process won't start, the reason is in <code>~/.foreshell/daemon.log</code>.</p></section>
