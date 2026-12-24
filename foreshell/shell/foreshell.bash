@@ -130,8 +130,13 @@ if (( BASH_VERSINFO[0] >= 4 )); then
     fi
     local s=""
     if [[ -n $_fs_last && $READLINE_LINE == "$_fs_last" ]] && (( ${#_fs_opts[@]} > 1 )); then
-      _fs_at=$(( (_fs_at + 1) % ${#_fs_opts[@]} ))   # → again: the next option
-      _fs_put "${_fs_opts[_fs_at]}"
+      if (( ++_fs_at < ${#_fs_opts[@]} )); then      # → again: the next option
+        _fs_put "${_fs_opts[_fs_at]}"
+      else                                           # after the last: what was typed
+        READLINE_LINE=${READLINE_LINE:0:_fs_typed}
+        READLINE_POINT=${#READLINE_LINE}
+        _fs_last=""
+      fi
       return
     fi
     _fs_typed=${#READLINE_LINE}

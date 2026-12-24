@@ -56,7 +56,7 @@ def test_shells(quiet, monkeypatch, tmp_path):
     monkeypatch.setattr(check.shutil, "which", lambda n, **k: "/usr/bin/" + n)
     assert check.check_shell("bash", "bash").text == "ready"
     plain = lambda code, x: x  # noqa: E731
-    assert "→ again   more options" in check.lesson("bash", plain) and "↓   more options" in check.lesson("zsh", plain)
+    assert "→ again   more options" in check.lesson("bash", plain) and {"↓   more options", "esc close options"} <= set(check.lesson("zsh", plain))
     fake(monkeypatch, (3, 2), rc)
     assert "Ctrl-]   accept" in check.lesson("bash", plain)
     fake(monkeypatch, (5, 9))

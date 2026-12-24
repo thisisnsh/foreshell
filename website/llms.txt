@@ -24,8 +24,8 @@ Then run `foreshell check`. If the command isn't found, use `~/.foreshell/bin/fo
 
 ## Use
 
-- zsh: → accepts the suggestion, ↓ shows more options.
-- bash 4 or newer: → accepts, → again shows the next option.
+- zsh: → accepts the suggestion, ↓ shows more options, Esc closes them.
+- bash 4 or newer: → accepts, → again shows the next option, and after the last one what you typed.
 - bash 3.2, the one in macOS: Ctrl-] accepts.
 - `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
 - `foreshell connections add 'mkdir {a}' 'cd {a}' --score 95` adds a suggestion.

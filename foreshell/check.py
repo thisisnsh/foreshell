@@ -67,7 +67,7 @@ def check_shell(shell: Optional[str], actual: str) -> Row:
 def lesson(shell: str, c: Callable[[str, str], str]) -> List[str]:
     """How to use it, shown rather than explained."""
     if shell == "zsh":
-        return [f"$ git st{c('2', 'atus')}", "", f"{c('1', '→')}   accept", f"{c('1', '↓')}   more options"]
+        return [f"$ git st{c('2', 'atus')}", "", f"{c('1', '→')}   accept", f"{c('1', '↓')}   more options", f"{c('1', 'esc')} close options"]
     if shell_version("bash") < (4, 0):
         return [c("2", "↳ git status   Ctrl-]"), "$", "", f"{c('1', 'Ctrl-]')}   accept"]
     return [c("2", "↳ git status   →"), "$", "", f"{c('1', '→')}         accept", f"{c('1', '→ again')}   more options"]

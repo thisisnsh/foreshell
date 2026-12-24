@@ -3,6 +3,7 @@
 #   →  / Ctrl-F / End     accept the suggestion
 #   ⌥→ / Alt-F            accept the next word
 #   ↓ / ↑                 go through the other options
+#   Esc                   close the options (so does ↑ on the first one, or typing)
 #
 # Talks to the foreshell daemon over a Unix socket with zsh's built-in zsocket,
 # fully async (zle -F), so typing never waits on the model.
@@ -22,8 +23,9 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
-typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0
-typeset -g _fs_mode=
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0
+typeset -g _fs_mode= _fs_first=
+typeset -gA _fs_esc
 typeset -ga _fs_opts
 typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
 
@@ -95,8 +97,9 @@ _fs_highlight() {
 _fs_render() {
   emulate -L zsh
   POSTDISPLAY= _fs_mark=0 _fs_mark_end=0
+  local -i open=0
   if _fs_valid; then POSTDISPLAY=${_fs_sugg:$#BUFFER}; fi
-  if (( _fs_sel )) || [[ $_fs_mode == list ]]; then
+  if (( _fs_sel )) || [[ $_fs_mode == list && $_fs_hide == 0 ]]; then
     if (( CURSOR == $#BUFFER )) && [[ $BUFFER != *$'\n'* ]]; then
       local o line
       local -i k=0 w=$(( COLUMNS - 5 ))
@@ -105,6 +108,7 @@ _fs_render() {
         [[ $o == "$BUFFER"* && $o != "$BUFFER" ]] && rows+=("$o")
       done
       if (( $#rows > 1 || (_fs_sel && $#rows) )); then
+        open=1
         for o in "${rows[@]}"; do
           line=${o[1,w]}
           if [[ $o == "$_fs_sugg" ]]; then
@@ -118,7 +122,28 @@ _fs_render() {
       fi
     fi
   fi
+  _fs_esc_key $open
   _fs_highlight
+}
+
+# Esc closes the list, and is only ours while the list is open: bound all the time, it
+# would cut short sequences typed slowly, like Esc then F.
+_fs_esc_key() {
+  (( $1 == ($#_fs_esc > 0) )) && return 0
+  local km w
+  for km in emacs viins; do
+    if (( $1 )); then
+      w=${"$(bindkey -M $km '^[')"##* }
+      _fs_esc[$km]=$w
+      bindkey -M $km '^[' foreshell-dismiss
+    elif [[ $_fs_esc[$km] == undefined-key ]]; then
+      bindkey -M $km -r '^['
+    else
+      bindkey -M $km '^[' $_fs_esc[$km]
+    fi
+  done
+  (( $1 )) || _fs_esc=()
+  return 0
 }
 
 _fs_request() {
@@ -165,7 +190,7 @@ _fs_apply() {
 
 # ---------------------------------------------------------------- zle hooks
 _fs_line_init() {
-  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_last_buf=$BUFFER
+  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_last_buf=$BUFFER
   _fs_request
 }
 
@@ -173,7 +198,7 @@ _fs_pre_redraw() {
   emulate -L zsh
   if [[ "$BUFFER" != "$_fs_last_buf" ]]; then
     _fs_last_buf=$BUFFER
-    _fs_sel=0
+    _fs_sel=0 _fs_hide=0
     _fs_valid || { _fs_sugg= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
   fi
   _fs_render
@@ -182,6 +207,7 @@ _fs_pre_redraw() {
 _fs_line_finish() {
   (( ++_fs_req ))                                  # drop replies still in flight
   _fs_sugg= _fs_opts=() _fs_sel=0 _fs_mark_end=0 POSTDISPLAY=
+  _fs_esc_key 0
   _fs_highlight
   zle -R
 }
@@ -226,12 +252,20 @@ _fs_pick() {
   for o in "${_fs_opts[@]}"; do [[ $o == "$BUFFER"* && $o != "$BUFFER" ]] && rows+=("$o"); done
   (( $#rows )) || return 1
   if (( ! _fs_sel )); then
+    _fs_first=$_fs_sugg _fs_hide=0
     if _fs_valid; then (( $#rows > 1 )) || return 1; _fs_sel=2; else _fs_sel=1; fi
   else
     (( _fs_sel = (_fs_sel - 1 + $1 + $#rows) % $#rows + 1 ))
   fi
   (( ++_fs_req ))                                  # a late AI answer must not move the list
   _fs_sugg=$rows[_fs_sel]
+  _fs_render
+}
+foreshell-dismiss() {
+  emulate -L zsh
+  (( _fs_sel )) && _fs_sugg=$_fs_first             # back to how it was before ↓
+  _fs_sel=0 _fs_hide=1
+  (( ++_fs_req ))
   _fs_render
 }
 foreshell-down() {
@@ -241,6 +275,7 @@ foreshell-down() {
 }
 foreshell-up() {
   emulate -L zsh
+  if (( _fs_sel == 1 )); then zle foreshell-dismiss; return 0; fi
   if (( _fs_sel )) && _fs_pick -1; then return 0; fi
   zle _fs_orig_$WIDGET
 }
@@ -265,6 +300,7 @@ zle -N _fs_apply
 zle -N foreshell-accept
 zle -N foreshell-accept-eol
 zle -N foreshell-accept-word
+zle -N foreshell-dismiss
 add-zle-hook-widget line-init _fs_line_init
 add-zle-hook-widget line-pre-redraw _fs_pre_redraw
 add-zle-hook-widget line-finish _fs_line_finish

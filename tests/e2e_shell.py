@@ -90,6 +90,10 @@ class Term:
             pass
 
 
+def closed(t):
+    return not [l for l in t.lines() if "›" in l]
+
+
 def usage(home):
     db = sqlite3.connect(f"file:{home}/history.db?mode=ro", uri=True)
     cmds = [c for c, in db.execute("SELECT cmd FROM events WHERE source='live' ORDER BY id DESC LIMIT 1")]
@@ -176,6 +180,18 @@ def main():
                     and "printf %s-%s two one" in rows, str(rows))
         t.send("\x1b[A", wait=0.3)
         ok &= check("↑ goes back to the first", t.ghost() == "printf %s-%s two one", t.ghost())
+        t.send("\x1b[A", wait=0.3)
+        ok &= check("↑ on the first closes the list", closed(t) and t.ghost() == "printf %s-%s two one", str(t.lines()[-3:]))
+        t.send("\x1b[B", wait=0.3)
+        t.send("\x1b", wait=0.9)
+        ok &= check("Esc closes the list", closed(t) and t.ghost() == "printf %s-%s two one", str(t.lines()[-3:]))
+        t.send("echo ab", wait=0.4)
+        t.send("\x1b", wait=0.9)
+        t.send("b", wait=0.3)
+        t.send("X", wait=0.3)
+        ok &= check("Esc then a letter still works with the list closed", "echo Xab" in t.cursor_line(), t.cursor_line())
+        t.send("\x15", wait=0.5)
+        t.send("\x1b[B", wait=0.3)
         t.send("l", wait=0.4)
         ok &= check("typing closes the list", not [l for l in t.lines() if "›" in l], str(t.lines()[-3:]))
         t.send("\x15", wait=0.5)
@@ -238,7 +254,12 @@ def main():
         if major >= 4:
             t.send("\x1b[C\x1b[C", wait=1.0)
             ok &= check("→ again gives the next option", t.cursor_line().endswith("$ printf %s one"), t.cursor_line())
-            t.send("\x15\x1b[C\r", wait=1.0)
+            for _ in range(9):
+                if t.cursor_line().endswith("$"):
+                    break
+                t.send("\x1b[C", wait=0.3)
+            ok &= check("→ after the last option brings back the empty line", t.cursor_line().endswith("$"), t.cursor_line())
+            t.send("\x1b[C\r", wait=1.0)
             ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
             if llm:
                 t.send("ffmpeg -i in.mov \x1b[C", wait=6)
