@@ -36,10 +36,10 @@ def main():
     t.send(f"{BIN} settings\r", 1.5)
     ok &= check("settings open", "Options to choose from" in screen("settings"))
     t.send(RIGHT + DOWN + DOWN + DOWN + RIGHT, 0.3)
-    ok &= check("arrows change them", config() == {"count": 6, "dismiss": "esc-esc"}, str(config()))
+    ok &= check("arrows change them", config() == {"count": 6, "dismiss": "left-left"}, str(config()))
     t.pump(1.2)  # the daemon hears about it
     asked = subprocess.run([BIN, "talk", str(home / "foreshell.sock")], input="C\n", env=env, capture_output=True, text=True).stdout
-    ok &= check("the daemon uses them", asked == "C\x1fesc-esc\n", repr(asked))
+    ok &= check("the daemon uses them", asked == "C\x1fleft-left\x1falways\n", repr(asked))
     t.send("\t", 0.5)
     ok &= check("Tab goes to connections", "after" in screen("connections") and "starter" in screen("connections"))
     t.send("nzip {a}" + ENTER + "unzip {a}" + DOWN + DOWN + "zip my.zip", 0.3)

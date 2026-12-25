@@ -76,8 +76,8 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
         "suggestions": {
             "count": 5,         // options to choose from
             "list": "key",      // show them: "key" (when asked) or "always"
-            "flicker": "brief", // the grey text flickers like a flame (zsh): "brief" (when it appears), "always" or "off"
-            "dismiss": "esc",   // the key for it (zsh): "esc", "esc-esc", "left" or "left-left"
+            "flicker": "always", // the grey text burns like a flame (zsh): "always", "brief" (when it appears) or "off"
+            "dismiss": "left",  // the key for it (zsh): "left", "left-left", "esc" or "esc-esc"
             "next": true,       // suggest before anything is typed
             "starters": true,   // built-in connections and commands, fading as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell
@@ -202,8 +202,8 @@ impl Cfg {
         Cfg {
             count: num("suggestions.count").clamp(1.0, 50.0) as usize,
             always: get(v, "suggestions.list") == "always",
-            dismiss: get(v, "suggestions.dismiss").as_str().unwrap_or("esc").to_owned(),
-            flicker: get(v, "suggestions.flicker").as_str().unwrap_or("brief").to_owned(),
+            dismiss: get(v, "suggestions.dismiss").as_str().unwrap_or("left").to_owned(),
+            flicker: get(v, "suggestions.flicker").as_str().unwrap_or("always").to_owned(),
             next: on("suggestions.next"),
             starters: on("suggestions.starters"),
             all_tabs: on("suggestions.all_tabs"),
@@ -252,6 +252,7 @@ mod tests {
         h.save(&cfg).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(h.config()).unwrap()).unwrap(), json!({"llm": {"enabled": false}}));
         assert!(!Cfg::of(&h.load()).llm.enabled && Cfg::of(&h.load()).count == 5);
+        assert!(Cfg::of(&h.load()).dismiss == "left" && Cfg::of(&h.load()).flicker == "always");
         std::fs::write(h.config(), r#"{"llm": 3, "suggestions": {"count": "x"}}"#).unwrap();
         assert!(Cfg::of(&h.load()).llm.enabled && Cfg::of(&h.load()).count == 5);
     }

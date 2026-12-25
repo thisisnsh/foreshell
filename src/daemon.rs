@@ -10,7 +10,7 @@
 //!                                        nothing else to offer (bash: the right arrow)
 //!     T <sid> <tmux socket> <pane>       where this shell's screen can be read
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
-//!     C                                  how to behave: "C <key that dismisses>" (zsh)
+//!     C                                  how to behave: "C <key that dismisses> <flicker>" (zsh)
 //!     F <token> <step>                   time the next frame of the flicker: "F <token> <step + 1>
 //!                                        <strength>" when it's due, nothing when it's off (zsh)
 //!     Q <json>                           a question from the command line, JSON reply
@@ -32,11 +32,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// When to draw the next frame of the flicker, and how strong it is then, 0 to 100. At 0 it's over.
+/// The characters light up one after another during the first steps, see LIGHTING in the plugin.
 fn flicker(how: &str, step: u32) -> Option<(Duration, u32)> {
-    const FRAMES: u32 = 22; // about two seconds: burns for half of it, then dies down
+    const LIGHTING: u32 = 16;
+    const BRIEF: u32 = 22; // about two seconds: burns for half of it, then dies down
+    const REST: u32 = 5 * 60 * 1000 / 120; // nobody is looking after five minutes without a key
+    let burning = step.saturating_sub(LIGHTING);
     match how {
-        "brief" => Some((Duration::from_millis(90), (FRAMES.saturating_sub(step + 1) * 200 / FRAMES).min(100))),
-        "always" => Some((Duration::from_millis(120), 100)),
+        "always" | "brief" if step < LIGHTING => Some((Duration::from_millis(30), 100)),
+        "always" => Some((Duration::from_millis(120), if burning < REST { 100 } else { 0 })),
+        "brief" => Some((Duration::from_millis(90), (BRIEF.saturating_sub(burning + 1) * 200 / BRIEF).min(100))),
         _ => None,
     }
 }
@@ -60,9 +65,9 @@ fn handle(eng: &Engine, stream: UnixStream) {
                     return;
                 }
             }
-            ("C", _) => shell.send(&["C".into(), eng.cfg.dismiss.clone()]),
+            ("C", _) => shell.send(&["C".into(), eng.cfg.dismiss.clone(), eng.cfg.flicker.clone()]),
             ("F", 3..) => {
-                let step = f[2].parse().unwrap_or(0) % 1000;
+                let step = f[2].parse().unwrap_or(0).min(1_000_000);
                 if let Some((wait, strength)) = flicker(&eng.cfg.flicker, step) {
                     let (shell, token) = (shell.clone(), f[1].clone());
                     std::thread::spawn(move || {
@@ -288,11 +293,11 @@ mod tests {
 
     #[test]
     fn flickers_then_stops() {
-        let frames = |how: &str| (0..22).map_while(|n| flicker(how, n)).map(|f| f.1).collect::<Vec<_>>();
-        let brief = frames("brief");
-        assert!(brief[0] == 100 && brief[21] == 0 && brief[20] > 0 && brief.windows(2).all(|w| w[0] >= w[1]));
-        assert_eq!(frames("always"), [100; 22]);
-        assert!(frames("off").is_empty());
+        let frames = |how: &str, n: u32| (0..n).map_while(|n| flicker(how, n)).map(|f| f.1).collect::<Vec<_>>();
+        let brief = frames("brief", 38);
+        assert!(brief[..17] == [100; 17] && brief[37] == 0 && brief[36] > 0 && brief.windows(2).all(|w| w[0] >= w[1]));
+        assert!(frames("always", 2000) == [100; 2000] && flicker("always", 3000).unwrap().1 == 0);
+        assert!(frames("off", 9).is_empty());
     }
 
     #[test]

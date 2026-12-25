@@ -3,7 +3,7 @@
 #   →  / Ctrl-F / End     accept the suggestion
 #   ⌥→ / Alt-F            accept the next word
 #   ↓ / ↑                 go through the other options
-#   Esc                   dismiss: no more suggestions until the line is cleared, or ↓
+#   ←                     dismiss: no more suggestions until the line is cleared, or → or ↓
 #                         (or another key: foreshell settings dismiss)
 #                         (↑ on the first option, or typing, closes just the list)
 #
@@ -26,9 +26,9 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
-typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_shown=0 _fs_wait=0
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_lit=-1 _fs_burning=0 _fs_rest=0 _fs_shown=0 _fs_wait=0
 typeset -g _fs_mode= _fs_first= _fs_flicked=
-typeset -g _fs_key=esc _fs_keymap=emacs _fs_held= _fs_was= _fs_left=
+typeset -g _fs_key=left _fs_flicker=off _fs_keymap=emacs _fs_held= _fs_was= _fs_left=
 typeset -ga _fs_opts _fs_heat _fs_flame
 typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
 
@@ -110,7 +110,14 @@ _fs_render() {
   emulate -L zsh
   POSTDISPLAY= _fs_mark=0 _fs_mark_end=0
   local -i open=0 ghost=0
-  if _fs_valid; then POSTDISPLAY=${_fs_sugg:$#BUFFER} ghost=1; fi
+  if _fs_valid; then
+    POSTDISPLAY=${_fs_sugg:$#BUFFER} ghost=1
+    _fs_kindle
+    if (( _fs_lit >= 0 )); then                    # spaces for the rest, so nothing moves
+      local rest=${POSTDISPLAY:$_fs_lit}
+      POSTDISPLAY=${POSTDISPLAY:0:$_fs_lit}${rest//?/ }
+    fi
+  fi
   if (( _fs_off )); then :
   elif (( _fs_sel )) || [[ $_fs_mode == list && $_fs_hide == 0 ]]; then
     if (( CURSOR == $#BUFFER )) && [[ $BUFFER != *$'\n'* ]]; then
@@ -205,16 +212,16 @@ _fs_on_reply() {
   local fd=$1 line
   if [[ -n $2 ]] || ! IFS= read -r -u $fd line; then
     _fs_disconnect
-    (( $#_fs_flame )) && _fs_call _fs_flicker 0    # don't leave it half burnt
+    (( _fs_burning )) && _fs_call _fs_frame 0 0    # don't leave it half burnt
     return 0
   fi
   local -a f
   f=( "${(@ps:$_fs_US:)line}" )
   if [[ $f[1] == C ]]; then
     _fs_hold ''
-    _fs_key=$f[2]
+    _fs_key=$f[2] _fs_flicker=${f[3]:-off}
   elif [[ $f[1] == F && $f[2] == $_fs_flick ]]; then
-    _fs_call _fs_flicker $f[4] $f[3]
+    _fs_call _fs_frame $f[4] $f[3]
   elif [[ $f[1] == S && $f[2] == $_fs_req ]]; then
     _fs_call _fs_apply "${(@)f}"
   fi
@@ -233,27 +240,43 @@ _fs_apply() {
   _fs_opts=( "${(@)f[5,-1]}" )
   _fs_opts=( ${_fs_opts:#*$_fs_RS*} )              # never more than one line
   [[ $_fs_sugg == *$_fs_RS* ]] && _fs_sugg=
-  # A new suggestion flickers, but not the same one again when the AI agrees with it.
-  if _fs_valid && [[ $_fs_flicked != "$_fs_sugg" ]]; then
-    _fs_flicked=$_fs_sugg _fs_flame=() _fs_heat=()
-    (( ++_fs_flick ))
-    (( ${terminfo[colors]:-0} >= 256 )) && _fs_send "F$_fs_US$_fs_flick${_fs_US}0"
-  fi
   _fs_render
   zle -R
   return 0
 }
 
-# The daemon keeps the time, so this needs no processes: it says when to draw, and we ask
-# for the next frame for as long as the suggestion is there.
-_fs_flicker() {  # $1 = strength, 0 to 100, $2 = step
+# The daemon keeps the time, so the flame needs no processes: it says when to draw, and we
+# ask for the next frame for as long as the suggestion is there. In the first LIGHTING
+# steps the characters appear one after another, or a few at a time in long ones.
+_fs_kindle() {  # there is grey text: light it, or keep it burning
+  local -i step=16 LIGHTING=16
+  (( _fs_sel )) && { _fs_lit=-1; return 0 }
+  if [[ $_fs_flicked != "$_fs_sugg" ]]; then       # not again when the AI agrees with it
+    _fs_flicked=$_fs_sugg _fs_flame=() _fs_heat=() _fs_rest=0 _fs_burning=0 _fs_lit=-1
+    (( ++_fs_flick ))
+    [[ $_fs_flicker != off ]] && _fs_lit=$(( ($#_fs_sugg - $#BUFFER) / LIGHTING + 1 )) step=0
+  fi
+  if [[ $_fs_flicker == off || $KEYS == $'\e' ]] || (( ${terminfo[colors]:-0} < 256 )); then
+    _fs_lit=-1
+  elif (( ! _fs_burning && ! _fs_rest )); then
+    if _fs_send "F$_fs_US$_fs_flick$_fs_US$step"; then _fs_burning=1; else _fs_lit=-1; fi
+  fi
+  return 0
+}
+
+_fs_frame() {  # $1 = strength, 0 to 100, $2 = step
   emulate -L zsh
-  _fs_flame=()
+  local -i n=$(( $#_fs_sugg - $#BUFFER )) step=$2 LIGHTING=16
+  _fs_flame=() _fs_burning=0
   # Half a key, like the Esc of vi mode: each frame would restart zsh's wait for the rest.
   if (( $1 && ! _fs_sel )) && [[ $KEYS != $'\e' ]] && _fs_valid; then
-    _fs_burn $1 $(( $#_fs_sugg - $#BUFFER ))
-    _fs_send "F$_fs_US$_fs_flick$_fs_US$2" || _fs_flame=()
+    (( _fs_lit >= 0 && (_fs_lit += n / LIGHTING + 1) >= n )) && _fs_lit=-1
+    (( _fs_lit < 0 && step < LIGHTING )) && step=LIGHTING
+    _fs_burn $1 $(( _fs_lit < 0 ? n : _fs_lit ))
+    _fs_send "F$_fs_US$_fs_flick$_fs_US$step" && _fs_burning=1
   fi
+  (( _fs_burning )) || _fs_flame=() _fs_lit=-1
+  (( $1 )) || _fs_rest=1
   _fs_render
   zle -R
   return 0
@@ -262,12 +285,12 @@ _fs_flicker() {  # $1 = strength, 0 to 100, $2 = step
 # Each character has its own heat, which wanders and spreads to the ones beside it. The
 # shades stay around the middle of the 24 greys, to be readable on dark and light.
 _fs_burn() {  # $1 = strength, $2 = characters
-  local -i i n=$(( $2 < 300 ? $2 : 300 )) h
+  local -i i n=$(( $2 < 300 ? $2 : 300 )) h new=$(( _fs_lit < 0 ? 50 : 100 ))    # the tip is the hottest
   local -a old
   old=( $_fs_heat )
   _fs_heat=()
   for (( i = 1; i <= n; i++ )); do
-    h=$(( (${old[i-1]:-50} + 2 * ${old[i]:-50} + ${old[i+1]:-50}) / 4 + RANDOM % 71 - 35 ))
+    h=$(( (${old[i-1]:-50} + 2 * ${old[i]:-$new} + ${old[i+1]:-$new}) / 4 + RANDOM % 71 - 35 ))
     (( h = h < 0 ? 0 : h > 100 ? 100 : h ))
     _fs_heat+=( $h )
     _fs_flame+=( $(( 244 + (h - 50) * 7 * $1 / 5000 )) )
@@ -278,7 +301,8 @@ _fs_burn() {  # $1 = strength, $2 = characters
 _fs_line_init() {
   _fs_hold ''
   _fs_usual_esc
-  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_flame=() _fs_flicked= _fs_last_buf=$BUFFER
+  _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_flame=() _fs_burning=0 _fs_flicked= _fs_last_buf=$BUFFER
+  (( ++_fs_flick ))
   _fs_request
 }
 
@@ -286,7 +310,11 @@ _fs_pre_redraw() {
   emulate -L zsh
   if [[ "$BUFFER" != "$_fs_last_buf" ]]; then
     local -i typed=$(( $#BUFFER - $#_fs_last_buf ))
-    (( typed > 0 )) && _fs_flame[1,typed]=() _fs_heat[1,typed]=()    # it stays with its characters
+    if (( typed > 0 )); then                       # the flame stays with its characters
+      _fs_flame[1,typed]=() _fs_heat[1,typed]=()
+      (( _fs_lit >= 0 )) && _fs_lit=$(( _fs_lit > typed ? _fs_lit - typed : 0 ))
+    fi
+    [[ $_fs_flicker == always ]] && _fs_rest=0
     _fs_last_buf=$BUFFER
     _fs_sel=0 _fs_hide=0
     [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
@@ -320,7 +348,9 @@ _fs_accept_with() {
     zle $1
   fi
 }
-foreshell-accept()     { _fs_accept_with .forward-char }
+foreshell-accept() {
+  if (( _fs_off && CURSOR == $#BUFFER )); then _fs_bring_back; else _fs_accept_with .forward-char; fi
+}
 foreshell-accept-eol() { _fs_accept_with .end-of-line }
 foreshell-accept-word() {
   emulate -L zsh
@@ -358,6 +388,12 @@ _fs_close() {
   (( ++_fs_req ))
   _fs_render
 }
+_fs_bring_back() {  # after it was dismissed
+  emulate -L zsh
+  _fs_off=0 _fs_flicked=
+  _fs_valid || _fs_request
+  _fs_render
+}
 foreshell-dismiss() {
   emulate -L zsh
   _fs_off=1
@@ -381,12 +417,7 @@ foreshell-down() {
   emulate -L zsh
   if (( HISTNO == HISTCMD )) && [[ $BUFFER != *$'\n'* ]]; then
     if (( CURSOR == $#BUFFER )); then
-      if (( _fs_off )); then                       # dismissed: bring it back
-        _fs_off=0
-        _fs_valid || _fs_request
-        _fs_render
-        return 0
-      fi
+      if (( _fs_off )); then _fs_bring_back; return 0; fi
       _fs_pick 1 && return 0
     fi
     # There is no line below, so zsh's own widgets would only beep. Others, like
@@ -421,7 +452,7 @@ _fs_precmd() {
 }
 
 zle -N _fs_apply
-zle -N _fs_flicker
+zle -N _fs_frame
 zle -N foreshell-accept
 zle -N foreshell-accept-eol
 zle -N foreshell-accept-word

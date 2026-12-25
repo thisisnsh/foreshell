@@ -86,10 +86,10 @@ pub fn lesson(shell: &str, dismiss: &str, c: &dyn Fn(&str, &str) -> String) -> V
     let line = |s: &str| s.to_owned();
     if shell == "zsh" {
         let key = match dismiss {
-            "esc-esc" => "esc esc",
-            "left" => "←",
             "left-left" => "← ←",
-            _ => "esc",
+            "esc" => "esc",
+            "esc-esc" => "esc esc",
+            _ => "←",
         };
         let row = |k: &str, what: &str| format!("{}{:w$}{what}", c("1", k), "", w = key.chars().count().max(3) + 1 - k.chars().count());
         return vec![

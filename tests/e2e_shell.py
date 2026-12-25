@@ -84,6 +84,10 @@ class Term:
                 break
         return "".join(out).rstrip()
 
+    def ghost_or_flame(self) -> str:
+        """Everything to the right of the cursor, whatever its shade."""
+        return self.cursor_line()[self.screen.cursor.x:].rstrip()
+
     def lines(self):
         return [l.rstrip() for l in self.screen.display if l.strip()]
 
@@ -128,7 +132,7 @@ def main():
     if (src / "weights.json").exists():
         shutil.copy(src / "weights.json", home)
     llm = "--llm" in sys.argv
-    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": "off"}}))
+    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": "off", "dismiss": "esc"}}))
     Path(home, "connections.json").write_text(json.dumps(
         [{"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 100},
          {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 99}]))
@@ -205,6 +209,9 @@ def main():
         ok &= check("a second Esc doesn't beep or eat a key", t.bells == 0, f"bells={t.bells}")
         t.send("\x1b[B", wait=0.5)
         ok &= check("↓ brings them back", t.ghost() == "atus" and closed(t), f"ghost={t.ghost()!r}")
+        t.send(ESC, wait=0.2)
+        t.send("\x1b[C", wait=0.4)
+        ok &= check("so does →, without accepting", t.ghost() == "atus" and t.screen.cursor.x == 8, f"ghost={t.ghost()!r} x={t.screen.cursor.x}")
         t.send(ESC, wait=0)
         t.pump(0.13)
         ok &= check("Esc dismisses grey text at once", not t.ghost() and t.screen.cursor.x == 8,
@@ -217,6 +224,9 @@ def main():
         ok &= check("so does deleting it letter by letter", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send(ESC, wait=0.2)
         ok &= check("Esc on an empty line dismisses", not t.ghost(), f"ghost={t.ghost()!r}")
+        t.send("\x1b[C", wait=0.4)
+        ok &= check("→ brings it back there too", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send(ESC, wait=0.2)
         t.send("\x03", wait=0.6)
         ok &= check("the next prompt has suggestions again", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("zzqq", wait=0.4)
@@ -284,6 +294,17 @@ def main():
         ok &= check("a new suggestion flickers, each character by itself",
                     len(seen) > 8 and any(len(set(f)) > 2 for f in seen), f"{len(seen)} frames, like {seen[len(seen) // 2]}")
         ok &= check("then it's still", seen[-1] == calm and len(frames(0.5)) == 1, str(seen[-1]))
+        t.send("\x15", wait=0.5)
+        t.send("git comm", wait=0)  # one that's long enough to watch
+        grown = [len(t.ghost_or_flame())]
+        end = time.time() + 0.8
+        while time.time() < end:
+            t.pump(0.01)
+            grown.append(len(t.ghost_or_flame()))
+        steps = sorted(set(grown))
+        ok &= check("its characters appear one after another", len(steps) >= 5 and grown[-1] == steps[-1]
+                    and sorted(grown[grown.index(max(1, min(grown))):]) == grown[grown.index(max(1, min(grown))):], str(steps))
+        t.send("\x15", wait=0.3)
         subprocess.run(fs + ["settings", "flicker", "always"], env=env, stdout=subprocess.DEVNULL)
         t.send("\x15", wait=0.5)
         t.send("git st", wait=0)

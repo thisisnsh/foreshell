@@ -884,7 +884,7 @@ mod tests {
         press(&mut a, &[Key::Enter]); // around
         assert!(!cfg().always);
         press(&mut a, &[Key::Down, Key::Down, Key::Right]);
-        assert_eq!(cfg().dismiss, "esc-esc");
+        assert_eq!(cfg().dismiss, "left-left");
         press(&mut a, &[Key::Down, Key::Char(' ')]);
         assert!(!cfg().next);
         assert!(!a.key(Key::Char('q')) && !a.key(Key::Esc) && !a.key(Key::Quit));
