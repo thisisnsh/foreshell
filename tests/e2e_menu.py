@@ -38,19 +38,19 @@ def main():
     mine = lambda: [(x["when"], x["then"], x["score"]) for x in json.loads((home / "connections.json").read_text())]
     t.send(f"{BIN} settings\r", 1.5)
     ok &= check("settings open", "Options to choose from" in screen("settings"))
-    t.send(RIGHT + DOWN + DOWN + DOWN + RIGHT, 0.3)
-    ok &= check("arrows change them", config() == {"count": 6, "dismiss": "left-left"}, str(config()))
+    t.send(RIGHT + DOWN + RIGHT + DOWN + DOWN + DOWN + RIGHT, 0.3)
+    ok &= check("arrows change them", config() == {"count": 6, "connections": 6, "dismiss": "left-left"}, str(config()))
     t.pump(1.2)  # the daemon hears about it
     asked = subprocess.run([BIN, "talk", str(home / "foreshell.sock")], input="C\n", env=env, capture_output=True, text=True).stdout
     ok &= check("the daemon uses them", asked == "C\x1fleft-left\x1falways\n", repr(asked))
     t.send("\t", 0.5)
-    ok &= check("Tab goes to connections", "Built in" in screen("connections") and "+ New connection" in screen("connections"))
+    ok &= check("Tab goes to connections", "From the template" in screen("connections") and "+ New connection" in screen("connections"))
     t.send(ENTER + "zip {a}" + ENTER + "unzip {a}" + DOWN + DOWN + "zip my.zip", 0.3)
     ok &= check("a new one shows what it would do", "Suggests  unzip my.zip" in screen("new connection"))
     t.send(ENTER, 0.5)
     ok &= check("it's saved, and its command is open", mine() == [("zip {a}", "unzip {a}", 90)] and "After  zip {a}" in screen("one command"), str(mine()))
     t.send(LEFT + LEFT, 1.0)
-    ok &= check("arrows change its score", mine()[0][2] == 80 and "80  suggested" in screen("score"), str(mine()))
+    ok &= check("arrows change its score", mine()[0][2] == 89 and "99  first" in screen("score"), str(mine()))
     t.send("\x7f", 0.5)
     # Nothing else follows zip, so that leads back to the list.
     ok &= check("backspace undoes it", mine() == [] and "+ New connection" in screen("undone"))
@@ -65,8 +65,6 @@ def main():
     t.send(ESC, 0.2)
     t.send("\t", 0.3)
     row = lambda name: next((l for l in t.lines() if name in l), "")
-    ok &= check("history isn't read without asking", "not read yet" in row("Learn from your history"), row("Learn from"))
-
     def pick(name):
         t.send("\x1b[H", 0.1)
         for _ in range(20):
@@ -75,18 +73,22 @@ def main():
             t.send(DOWN, 0.05)
         t.send(ENTER, 0.3)
 
-    pick("Learn from your history")
-    t.send("y", 3)
-    ok &= check("it learns from history when asked", "Learned from 12 commands" in screen("learned") and "12 commands read" in row("Learn from your"))
     guess = lambda: subprocess.run([BIN, "predict", "--after", "make lint"], env=env, capture_output=True, text=True).stdout
-    ok &= check("and suggests from it", "make ship" in guess(), guess())
+    # Nothing was read from the shell's history yet: choosing it does that first.
+    pick("Connections are made from")
+    t.send("", 1)
+    ok &= check("back to the template", "‹ The template ›" in row("Connections are made from"), row("Connections are"))
+    ok &= check("without the history", "make ship" not in guess(), guess())
+    pick("Connections are made from")
+    t.send("", 3)
+    ok &= check("and to the template with the history", "The template and your history" in screen("history") and "make ship" in guess(), guess())
     pick("Export connections")
     t.send(ENTER, 0.6)
     saved = home / "foreshell-connections.json"
     ok &= check("connections are exported", saved.exists() and "Exported 0 of your own" in screen("exported"))
-    pick("Start over")
-    t.send("y", 2)
-    ok &= check("starting over forgets it", "Started over" in screen("started over") and "make ship" not in guess(), guess())
+    pick("Connections are made from")
+    t.send("", 1)
+    ok &= check("the history can be left out again", "make ship" not in guess(), guess())
     data = json.loads(saved.read_text())
     data["yours"].append({"when": "zip {a}", "then": "unzip {a}", "score": 60})
     data["learned"].append({"when": "make lint", "then": "make ship", "score": 88})

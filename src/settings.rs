@@ -6,7 +6,6 @@ use serde_json::{json, Value};
 pub enum Kind {
     Switch,
     Number(i64, i64),
-    Percent,
     Choice(&'static [(&'static str, &'static str)]),
 }
 use Kind::*;
@@ -26,21 +25,18 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 
 const MAIN: &str = "Suggestions";
 pub const AI: &str = "AI";
-pub static SETTINGS: [Setting; 11] = [
+pub static SETTINGS: [Setting; 8] = [
     s(MAIN, "options", "suggestions.count", "Options to choose from", "How many ↓ (or → again in bash) goes through", Number(1, 9)),
+    s(MAIN, "connections", "suggestions.connections", "Connections for each command", "The likeliest ones to come next. Together they make 100%", Number(3, 10)),
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
     s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh",
         Choice(&[("always", "Always"), ("brief", "When it appears"), ("off", "Off")])),
     s(MAIN, "dismiss", "suggestions.dismiss", "Dismiss suggestions", "→ brings them back, in zsh",
         Choice(&[("left", "When I press ←"), ("left-left", "When I press ← twice"), ("esc", "When I press Esc"), ("esc-esc", "When I press Esc twice")])),
-    s(MAIN, "next", "suggestions.next", "Suggest the next command", "Before you type anything", Switch),
-    s(MAIN, "cutoff", "min_confidence_next", "Only when at least this sure", "Applies before you type anything", Percent),
-    s(MAIN, "starters", "suggestions.starters", "Starter suggestions", "Built-in connections and commands", Switch),
     s(MAIN, "all-tabs", "suggestions.all_tabs", "Learn from every tab", "Also from tabs and shells without foreshell, through your history file", Switch),
     s(AI, "ai-context", "llm.context", "What the AI sees", "More gives better suggestions",
         Choice(&[("session", "Everything you ran in this tab"), ("recent", "Your last 10 commands"), ("none", "Only what you're typing")])),
     s(AI, "ai-screen", "llm.screen", "Also show it the screen", "Output and errors, only inside tmux", Switch),
-    s(AI, "ai-next", "llm.suggest_next", "Let the AI guess the next command", "Before you type anything. Often wrong", Switch),
 ];
 
 pub fn by_name(name: &str) -> Result<&'static Setting, Problem> {
@@ -48,11 +44,7 @@ pub fn by_name(name: &str) -> Result<&'static Setting, Problem> {
 }
 
 pub fn get(cfg: &Value, s: &Setting) -> Value {
-    let v = config::get(cfg, s.key);
-    match s.kind {
-        Percent => json!((v.as_f64().unwrap_or(0.0) * 100.0).round() as i64),
-        _ => v.clone(),
-    }
+    config::get(cfg, s.key).clone()
 }
 
 /// Check and set. `value` may be text from the command line.
@@ -60,7 +52,7 @@ pub fn put(cfg: &mut Value, name: &Value, value: &Value) -> Result<&'static Sett
     let s = by_name(name.as_str().unwrap_or("that"))?;
     let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
     let number = |lo: i64, hi: i64| {
-        let n = text.trim_end_matches('%').parse().ok().filter(|n| (lo..=hi).contains(n));
+        let n = text.parse().ok().filter(|n| (lo..=hi).contains(n));
         n.ok_or_else(|| Problem(format!("{} is a number from {lo} to {hi}.", s.name)))
     };
     let new = match s.kind {
@@ -72,7 +64,6 @@ pub fn put(cfg: &mut Value, name: &Value, value: &Value) -> Result<&'static Sett
         Choice(all) if all.iter().any(|c| c.0 == text) => json!(text),
         Choice(all) => return Err(format!("{} is one of: {}.", s.name, all.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")).into()),
         Number(lo, hi) => json!(number(lo, hi)?),
-        Percent => json!(number(0, 100)? as f64 / 100.0),
     };
     config::set(cfg, s.key, new);
     Ok(s)
@@ -82,7 +73,6 @@ pub fn show(cfg: &Value, s: &Setting) -> String {
     let v = get(cfg, s);
     match s.kind {
         Switch => if v == false { "off" } else { "on" }.into(),
-        Percent => format!("{v}%"),
         _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
     }
 }
@@ -110,7 +100,6 @@ pub fn turn(cfg: &mut Value, s: &Setting, up: bool, around: bool) -> bool {
     let new = match s.kind {
         Switch => json!(old == false),
         Number(lo, hi) => json!(step(old.as_i64().unwrap_or(lo), 1, lo, hi)),
-        Percent => json!(step(old.as_i64().unwrap_or(0), 5, 0, 100)),
         Choice(all) => {
             let i = all.iter().position(|c| old == c.0).unwrap_or(0) as i64;
             json!(all[step(i, 1, 0, all.len() as i64 - 1) as usize].0)

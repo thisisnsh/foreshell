@@ -1,16 +1,17 @@
-//! Where foreshell starts from, and moving what it knows to another computer.
+//! What foreshell learns from, and moving connections to another computer.
 //!
-//! Everyone starts with the built-in connections. Their shell history is read only when they ask.
-//! Whatever they choose, every command that runs from then on is learned from.
+//! The shell's own history is always used to complete what's being typed. Connections start
+//! from the template, and people choose whether that history shapes them too. Whatever they
+//! choose, every command that runs from then on does.
 //!
 //! None of this may run while the background process does: it saves what it knows when it stops.
-use crate::config::Home;
+use crate::config::{Cfg, Home};
 use crate::links::{self, Links, Problem};
-use crate::starters::{self, Templates};
+use crate::follow::Follow;
 use crate::store::{self, Store};
-use crate::{providers, stats, train, util};
+use crate::{engine, providers, starters, train, util};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
@@ -71,16 +72,28 @@ pub fn learn(home: &Home, file: Option<&Path>) -> Result<Vec<Found>, Problem> {
     Ok(found)
 }
 
-/// Forget everything learned or imported. Someone's own connections and settings stay.
-pub fn start_over(home: &Home) -> Result<(), Problem> {
-    Store::open(&home.db()).and_then(|s| s.start_over(util::now())).map_err(failed("clear the history"))?;
-    for f in [home.weights(), home.templates()] {
-        match std::fs::remove_file(&f) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(Problem(format!("Couldn't delete {}: {e}", f.display()))),
-            _ => {}
-        }
+/// Make connections from the template and everything that ran, or from the template alone.
+/// Nothing is deleted, so this can be changed back at any time. Either way they learn from
+/// whatever runs next.
+pub fn use_history(home: &Home, yes: bool) -> Result<(), Problem> {
+    let oops = failed("change that");
+    let store = Store::open(&home.db()).map_err(&oops)?;
+    if yes && store.count(Some("import")).map_err(&oops)? == 0 {
+        learn(home, None)?;
     }
+    store.set_since(if yes { 0.0 } else { util::now() }).map_err(&oops)?;
     Ok(())
+}
+
+pub fn uses_history(home: &Home) -> bool {
+    Store::open(&home.db()).and_then(|s| s.since_mark()).map_or(true, |t| t.unwrap_or(0.0) == 0.0)
+}
+
+/// Connections as the background process has them, for when it can't be asked.
+pub fn connections(home: &Home) -> Result<Follow, Problem> {
+    let store = Store::open(&home.db()).map_err(failed("open the history"))?;
+    let (events, since) = store.all().and_then(|e| Ok((e, store.since_mark()?.unwrap_or(0.0)))).map_err(failed("read the history"))?;
+    Ok(engine::connections(home, &Cfg::of(&home.load()), &Links::open(&home.links()), &events, since, &HashSet::new()))
 }
 
 // --------------------------------------------------------- export and import
@@ -111,26 +124,25 @@ pub fn export(home: &Home) -> Result<Value, Problem> {
     if let Some(e) = mine.error {
         return Err(Problem(e));
     }
-    let events = Store::open(&home.db()).and_then(|s| s.all()).map_err(failed("read the history"))?;
-    let mut templates = Templates::open(home);
-    let mut last: HashMap<&str, &str> = HashMap::new();
-    for e in &events {
-        if let Some(prev) = last.insert(&e.session, &e.cmd) {
-            templates.observe(prev, &e.cmd);
-        }
-    }
     let row = |when: &str, then: &str, score: i64| json!({"when": when, "then": then, "score": score});
-    let mut learned = templates.changed();
-    for l in links::learned(&stats::transitions(&events), 3) {
-        let good = l.score >= 10 && [&l.when, &l.then].iter().all(|c| travels(c) && starters::runnable(c)) && !providers::is_destructive(&l.then);
-        if good && links::validate(&json!(l.when), &json!(l.then), &json!(l.score)).is_ok() && !templates.has(&l.example, &l.when, &l.then) {
-            learned.push((l.when, l.then, l.score));
+    let mut learned = vec![];
+    for g in connections(home)?.table() {
+        for o in g["options"].as_array().into_iter().flatten() {
+            let (when, then) = (o["when"].as_str().unwrap_or(""), o["then"].as_str().unwrap_or(""));
+            // Templates nobody here has used are there on the other side too.
+            if o["kind"] == "yours" || (o["kind"] == "starter" && o["count"] == 0) {
+                continue;
+            }
+            let good = [when, then].iter().all(|c| travels(c) && starters::runnable(c)) && !providers::is_destructive(then);
+            if good && links::validate(&json!(when), &json!(then), &o["score"]).is_ok() {
+                learned.push(row(when, then, o["score"].as_i64().unwrap_or(1)));
+            }
         }
     }
     Ok(json!({
         "foreshell": 1,
         "yours": mine.items.iter().map(|x| row(&x.when, &x.then, x.score)).collect::<Vec<_>>(),
-        "learned": learned.iter().map(|(a, b, s)| row(a, b, *s)).collect::<Vec<_>>(),
+        "learned": learned,
     }))
 }
 
@@ -223,7 +235,7 @@ mod tests {
     }
 
     #[test]
-    fn learns_from_history_and_starts_over() {
+    fn reads_history_once() {
         let d = Dir::new();
         let (home, hist, now) = (d.home(), d.path().join("zsh_history"), util::now());
         let line = |ago: f64, c: &str| format!(": {}:0;{c}\n", (now - ago) as i64);
@@ -241,14 +253,26 @@ mod tests {
         assert_eq!(cmds(&home).len(), 4);
         assert!(learn(&home, Some(&d.path().join("nothing"))).is_err());
 
-        Links::open(&home.links()).put(&json!("a"), &json!("b"), &json!(70), None).unwrap();
-        Links::open(&home.templates()).put(&json!("c"), &json!("d"), &json!(70), None).unwrap();
-        for _ in 0..2 {
-            start_over(&home).unwrap();
-            assert!(cmds(&home).is_empty() && !home.weights().exists() && !home.templates().exists());
+    }
+
+    #[test]
+    fn connections_with_or_without_history() {
+        let d = Dir::new();
+        let (home, now) = (d.home(), util::now());
+        let store = Store::open(&home.db()).unwrap();
+        for n in 0..6 {
+            store.add_many(&[ev(now - 900.0 + n as f64, "make", "import"), ev(now - 900.0 + n as f64 + 0.5, "make old", "import")]).unwrap();
         }
-        assert_eq!(Links::open(&home.links()).items.len(), 1);
-        assert!(store.mark().unwrap().unwrap() >= now); // the history file isn't picked up by itself
+        let next = || connections(&home).unwrap().after("make", &mut || None).into_iter().map(|n| n.cmd).collect::<Vec<_>>();
+        assert!(uses_history(&home) && next()[0] == "make old");
+        use_history(&home, false).unwrap();
+        assert!(!uses_history(&home) && next() == ["make test"]); // the template
+        for n in 0..6 {
+            store.add_many(&[ev(now + 10.0 + n as f64, "make", "live"), ev(now + 10.5 + n as f64, "make new", "live")]).unwrap();
+        }
+        assert_eq!(next()[0], "make new"); // it goes on learning
+        use_history(&home, true).unwrap();
+        assert!(next().contains(&"make old".into()) && cmds(&home).len() == 24); // and nothing was lost
     }
 
     #[test]
@@ -268,7 +292,6 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(yours == 1 && learned > 1 && text.contains("cat notes.md"), "{text}");
         assert!(!text.contains("example") && !text.contains("deadbeef"), "{text}"); // private, and no use elsewhere
-        assert_eq!(text.matches("cd {").count(), 1, "{text}"); // built in already, now with this person's score
         export_to(&a.home(), &file).unwrap(); // its own file can be replaced
 
         Links::open(&b.home().links()).put(&json!("make {x}"), &json!("make test"), &json!(5), None).unwrap();
@@ -278,8 +301,8 @@ mod tests {
             let mine = Links::open(&b.home().links()).items;
             assert!(mine.len() == 1 && mine[0].score == 77); // not twice
         }
-        let score = |t: &Templates| t.after("mkdir q", &mut || None).iter().find(|c| c.0 == "cd q").unwrap().1;
-        assert!(score(&Templates::open(&b.home())) > 90.0);
+        let next = connections(&b.home()).unwrap().after("cat notes.md", &mut || None);
+        assert_eq!(next[0].cmd, "ls -la");
         assert_eq!(cmds(&b.home()).len(), 0);
     }
 

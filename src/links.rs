@@ -10,13 +10,12 @@
 //!     {message}   in THEN: a commit message written from the staged files
 //!     {{x}}       a literal {x}
 //!
-//! The score (0-100) competes with foreshell's own confidence, in percent: the highest is
-//! offered. 0 means never. People's own connections are in ~/.foreshell/connections.json,
-//! which is safe to edit by hand.
+//! The score is how likely THEN is, in percent. 0 means never. What's learned later moves it (see
+//! `follow`). People's own connections are in ~/.foreshell/connections.json, which is safe to
+//! edit by hand.
 use crate::shellparse::{self as sp, Tok};
-use crate::store::{is_sensitive, is_usable};
+use crate::store::is_sensitive;
 use crate::util;
-use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
@@ -50,11 +49,12 @@ pub struct Link {
     pub when: String,
     pub then: String,
     pub score: i64,
+    pub ts: f64, // when it was set
 }
 
 impl Link {
     pub fn json(&self) -> Value {
-        json!({"id": self.id, "when": self.when, "then": self.then, "score": self.score})
+        json!({"id": self.id, "when": self.when, "then": self.then, "score": self.score, "ts": self.ts})
     }
 }
 
@@ -291,31 +291,34 @@ impl Links {
         self.path.metadata().ok().map(|m| (m.mtime(), m.mtime_nsec(), m.size(), m.ino()))
     }
 
-    pub fn refresh(&mut self) {
+    /// True if there was something new.
+    pub fn refresh(&mut self) -> bool {
         let sig = self.stat();
-        if sig == self.sig && sig.is_some() {
-            return;
+        if sig == self.sig {
+            return false;
         }
         self.sig = sig;
         if sig.is_none() {
             (self.items, self.error) = (vec![], None);
-            return;
+            return true;
         }
         match self.read() {
             Ok(items) => (self.items, self.error) = (items, None),
             // keep the last good set
             Err(e) => self.error = Some(format!("{}: {e}", self.path.file_name().unwrap_or_default().to_string_lossy())),
         }
+        true
     }
 
     fn read(&self) -> Result<Vec<Link>, String> {
         let raw = std::fs::read(&self.path).map_err(|e| e.to_string())?;
         let rows: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
+        let saved = self.sig.map_or(0.0, |s| s.0 as f64); // for those written by hand
         let mut items = Vec::new();
         for (n, r) in rows.as_array().ok_or("it should be a list of connections")?.iter().enumerate() {
             let score = r.get("score").cloned().unwrap_or(json!(DEFAULT_SCORE));
             let (when, then, score) = validate(&r["when"], &r["then"], &score).map_err(|e| e.0)?;
-            items.push(Link { id: r["id"].as_i64().unwrap_or(n as i64 + 1), when, then, score });
+            items.push(Link { id: r["id"].as_i64().unwrap_or(n as i64 + 1), when, then, score, ts: r["ts"].as_f64().unwrap_or(saved) });
         }
         if items.iter().map(|x| x.id).collect::<HashSet<_>>().len() != items.len() {
             for (n, x) in items.iter_mut().enumerate() {
@@ -361,11 +364,11 @@ impl Links {
             (None, Some(i)) => i,
             (None, None) => {
                 let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                self.items.push(Link { id, when: String::new(), then: String::new(), score });
+                self.items.push(Link { id, when: String::new(), then: String::new(), score, ts: 0.0 });
                 self.items.len() - 1
             }
         };
-        self.items[i] = Link { id: self.items[i].id, when, then, score };
+        self.items[i] = Link { id: self.items[i].id, when, then, score, ts: util::now() };
         self.save()?;
         Ok(self.items[i].clone())
     }
@@ -375,10 +378,10 @@ impl Links {
         self.writable()?;
         for (when, then, score) in rows {
             match self.items.iter_mut().find(|x| x.when == *when && x.then == *then) {
-                Some(x) => x.score = *score,
+                Some(x) => (x.score, x.ts) = (*score, util::now()),
                 None => {
                     let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                    self.items.push(Link { id, when: when.clone(), then: then.clone(), score: *score });
+                    self.items.push(Link { id, when: when.clone(), then: then.clone(), score: *score, ts: util::now() });
                 }
             }
         }
@@ -447,76 +450,9 @@ pub fn generalize(prev: &str, cmd: &str) -> (String, String) {
     (when, out + &esc(&cmd[last..]))
 }
 
-/// A connection foreshell picked up itself.
-#[derive(Clone, Debug)]
-pub struct Learned {
-    pub when: String,
-    pub then: String,
-    pub count: u32,
-    pub score: i64, // how often THEN follows that kind of command, in percent
-    pub example: String,
-}
-
-/// Is one a single slip of the finger away from the other?
-fn slip(a: &str, b: &str) -> bool {
-    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
-    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
-    let (x, y) = (&a[same..], &b[same..]);
-    a != b && a.len().min(b.len()) > 3
-        && (x.get(1..) == y.get(1..) && !x.is_empty() || x.get(1..) == Some(y) || Some(x) == y.get(1..)
-            || (x.len() > 1 && y.len() > 1 && x[0] == y[1] && x[1] == y[0] && x[2..] == y[2..]))
-}
-
-pub fn learned(transitions: &[(String, String, u32)], min_count: u32) -> Vec<Learned> {
-    let mut pairs: IndexMap<(String, String), (u32, String, String)> = IndexMap::new();
-    let mut totals: HashMap<String, u32> = HashMap::new();
-    for (prev, cmd, k) in transitions {
-        let hd = sp::head(prev);
-        if hd.is_empty() || sp::lex(cmd).is_empty() {
-            continue;
-        }
-        let p = pairs.entry(generalize(prev, cmd)).or_default();
-        *p = (p.0 + k, hd.clone(), prev.clone());
-        *totals.entry(hd).or_default() += k;
-    }
-    // "git sttaus", then "git status": worth suggesting, but not a habit to show.
-    let typo = |p: &str, cmd: &str| {
-        let (hd, seen) = (sp::head(cmd), |h: &str| totals.get(h).copied().unwrap_or(0));
-        slip(p, &hd) && seen(p) <= 5 && seen(&hd) >= 10 * seen(p)
-    };
-    let mut out: Vec<Learned> = pairs
-        .into_iter()
-        .filter(|((_, then), p)| !typo(&p.1, then))
-        .filter(|(_, p)| p.0 >= min_count)
-        .map(|((when, then), (count, hd, example))| {
-            let score = (100.0 * count as f64 / totals[&hd] as f64).round_ties_even() as i64;
-            Learned { when, then, count, score, example }
-        })
-        .collect();
-    out.sort_by(|a, b| (b.count as i64 * b.score).cmp(&(a.count as i64 * a.score)).then_with(|| (&a.when, &a.then).cmp(&(&b.when, &b.then))));
-    out
-}
-
-pub fn usable(cmd: Option<String>) -> Option<String> {
-    cmd.filter(|c| is_usable(c))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn typos_are_not_habits() {
-        for (a, b) in [("git sttaus", "git status"), ("git statys", "git status"), ("git statu", "git status"), ("bfdl", "bdfl"), ("git status", "git statuss")] {
-            assert!(slip(a, b), "{a} {b}");
-        }
-        for (a, b) in [("cd", "cp"), ("git push", "git pull"), ("git status", "git status"), ("status", "git status"), ("mkdir", "rmdir")] {
-            assert!(!slip(a, b), "{a} {b}");
-        }
-        let t = |a: &str, b: &str, n| (a.to_string(), b.to_string(), n);
-        let l = learned(&[t("git sttaus", "git status", 2), t("git status", "git diff", 40)], 2);
-        assert_eq!(l.iter().map(|l| l.when.as_str()).collect::<Vec<_>>(), ["git status"]);
-    }
 
     fn try_it(when: &str, then: &str, prev: &str) -> Option<String> {
         suggest(when, then, prev, &mut || Some("update readme".into()))
@@ -612,9 +548,5 @@ mod tests {
             let want = if then.contains("{message}") { "git commit -m \"update readme\"" } else { cmd };
             assert_eq!(try_it(when, then, prev).unwrap(), want);
         }
-        let t = |a: &str, b: &str, k| (a.to_owned(), b.to_owned(), k);
-        let rows = learned(&[t("mkdir a1", "cd a1", 2), t("mkdir b1", "cd b1", 1), t("mkdir c1", "ls", 1)], 1);
-        let got: Vec<_> = rows.iter().map(|r| (r.when.as_str(), r.then.as_str(), r.count, r.score)).collect();
-        assert_eq!(got, [("mkdir {a}", "cd {a}", 3, 75), ("mkdir ...", "ls", 1, 25)]);
     }
 }

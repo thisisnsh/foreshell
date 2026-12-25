@@ -1,13 +1,11 @@
 # foreshell.bash: AI next-command suggestions for bash.
 #
-# Readline can't draw ghost text, so in bash foreshell:
-#   * prints the predicted next command as a dim hint above the prompt
-#     (only when it is confident), and
-#   * →  at the end of the line fills in the prediction for what you've typed
-#     (or the hinted command on an empty line). Pressing → again goes through the
-#     other options. This needs bash >= 4.
-#   * Ctrl-]  fills in the hinted command on bash 3.2 (macOS's /bin/bash), which
-#     doesn't let plugins edit the line but can bind a key to fixed text.
+# Readline can't draw ghost text, so in bash:
+#   * →  at the end of the line completes what you've typed. Pressing → again goes
+#     through the other options. This needs bash >= 4.
+#   * bash 3.2 (macOS's /bin/bash) doesn't let plugins see the line, only bind a key to
+#     fixed text. There the likeliest next command is a dim hint above the prompt, and
+#     Ctrl-] fills it in.
 
 [[ $- == *i* ]] || return 0
 [[ -n ${_FORESHELL_LOADED:-} ]] && return 0
@@ -32,8 +30,6 @@ _fs_mode=""
 _fs_last=""      # what → put on the line
 _fs_typed=0      # characters typed before that
 _fs_at=0
-_fs_hint_suffix=""
-if (( BASH_VERSINFO[0] >= 4 )); then _fs_hint_suffix="   →"; else _fs_hint_suffix="   Ctrl-]"; fi
 
 _fs_enc() { REPLY=${1//$'\n'/$_fs_RS}; REPLY=${REPLY//$_fs_US/ }; }
 
@@ -97,10 +93,10 @@ _fs_prompt() {
   _fs_next=""
   _fs_last=""
   _fs_opts=()
-  if _fs_talk "${msgs[@]}"; then
+  if _fs_talk "${msgs[@]}" && (( BASH_VERSINFO[0] < 4 )); then
     _fs_next=$_fs_out
     if [[ -n $_fs_next && $FORESHELL_HINT == 1 ]]; then
-      printf '\033[2m  ↳ %s%s\033[0m\n' "$_fs_next" "$_fs_hint_suffix"
+      printf '\033[2m  ↳ %s%s\033[0m\n' "$_fs_next" "   Ctrl-]"
       if [[ $_fs_mode == list ]]; then
         local o
         for o in "${_fs_opts[@]}"; do [[ $o == "$_fs_next" ]] || printf '\033[2m    %s\033[0m\n' "$o"; done
@@ -139,10 +135,7 @@ if (( BASH_VERSINFO[0] >= 4 )); then
       return
     fi
     _fs_typed=${#READLINE_LINE}
-    if [[ -z $READLINE_LINE ]]; then
-      s=$_fs_next
-      [[ -z $s ]] && _fs_predict_line "" && s=$_fs_out
-    elif _fs_predict_line "$READLINE_LINE"; then
+    if [[ -n $READLINE_LINE ]] && _fs_predict_line "$READLINE_LINE"; then
       s=$_fs_out
     fi
     if [[ -n $s && $s == "$READLINE_LINE"* ]]; then

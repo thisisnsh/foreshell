@@ -82,16 +82,10 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "list": "key",      // show them: "key" (when asked) or "always"
             "flicker": "always", // the grey text burns like a flame (zsh): "always", "brief" (when it appears) or "off"
             "dismiss": "left",  // the key for it (zsh): "left", "left-left", "esc" or "esc-esc"
-            "next": true,       // suggest before anything is typed
+            "connections": 5,   // how many to keep for each command, 3 to 10
             "starters": true,   // built-in connections and commands, adjusted as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell
         },
-        // On an empty prompt, only offer something when this sure.
-        "min_confidence_next": 0.3,
-        // Suggestions that reuse an argument (`mkdir x` -> `cd x`) are right far more often than
-        // their confidence says, so they get a lower bar.
-        "min_confidence_bound": 0.1,
-        "min_confidence_prefix": 0.0,
         "llm": {
             "enabled": "auto",  // on when the model works on this machine; or true, false
             // apple    Apple's on-device model (macOS 26+, nothing to download)
@@ -102,12 +96,11 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "url": null,
             "key_env": null,    // the NAME of the environment variable with an API key, never the key
             "command": null,
-            "suggest_next": false, // let it guess on an empty prompt; general models are rarely right there
             "debounce_ms": 120, // wait for a pause in typing before asking
             "timeout": 8,
             "wait_ms": 3000,    // bash only: how long the right arrow may wait for it
             "max_tokens": 48,
-            "threshold": 0.6,   // only ask when the ranker is less sure than this
+            "threshold": 0.6,   // only ask when less sure than this
             "context": "session", // everything run in this tab | recent: the last 10 | none
             "screen": false,    // also what's on screen, where the terminal can tell us (tmux)
         },
@@ -172,12 +165,9 @@ pub struct Cfg {
     pub always: bool,
     pub flicker: String,
     pub dismiss: String,
-    pub next: bool,
+    pub keep: usize,
     pub starters: bool,
     pub all_tabs: bool,
-    pub min_next: f64,
-    pub min_bound: f64,
-    pub min_prefix: f64,
     pub llm: Llm,
 }
 
@@ -189,7 +179,6 @@ pub struct Llm {
     pub url: Option<String>,
     pub key_env: Option<String>,
     pub command: Option<String>,
-    pub suggest_next: bool,
     pub debounce_ms: u64,
     pub timeout: f64,
     pub wait_ms: u64,
@@ -208,12 +197,9 @@ impl Cfg {
             always: get(v, "suggestions.list") == "always",
             dismiss: get(v, "suggestions.dismiss").as_str().unwrap_or("left").to_owned(),
             flicker: get(v, "suggestions.flicker").as_str().unwrap_or("always").to_owned(),
-            next: on("suggestions.next"),
+            keep: num("suggestions.connections").clamp(3.0, 10.0) as usize,
             starters: on("suggestions.starters"),
             all_tabs: on("suggestions.all_tabs"),
-            min_next: num("min_confidence_next"),
-            min_bound: num("min_confidence_bound"),
-            min_prefix: num("min_confidence_prefix"),
             llm: Llm::of(&v["llm"]),
         }
     }
@@ -230,7 +216,6 @@ impl Llm {
             url: text("url"),
             key_env: text("key_env"),
             command: text("command"),
-            suggest_next: v["suggest_next"] == true,
             debounce_ms: num("debounce_ms") as u64,
             timeout: num("timeout").max(0.1),
             wait_ms: num("wait_ms") as u64,

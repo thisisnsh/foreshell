@@ -1,4 +1,4 @@
-# foreshell.zsh: AI next-command suggestions for zsh, shown as ghost text.
+# foreshell.zsh: suggestions for zsh while you type, shown as ghost text.
 #
 #   →  / Ctrl-F / End     accept the suggestion
 #   ⌥→ / Alt-F            accept the next word
@@ -84,7 +84,7 @@ _fs_watch() {
 
 # ------------------------------------------------------------ ghost text
 _fs_valid() {
-  (( ! _fs_off )) && [[ -n $_fs_sugg && $_fs_sugg == "$BUFFER"* && $_fs_sugg != "$BUFFER" ]] && (( CURSOR == $#BUFFER ))
+  (( ! _fs_off )) && [[ -n $BUFFER && -n $_fs_sugg && $_fs_sugg == "$BUFFER"* && $_fs_sugg != "$BUFFER" ]] && (( CURSOR == $#BUFFER ))
 }
 
 _fs_highlight() {
@@ -200,7 +200,8 @@ _fs_request() {
   (( CURSOR == $#BUFFER )) || return 0
   _fs_connect || return 0
   _fs_watch
-  (( ++_fs_req ))
+  (( ++_fs_req ))                                  # replies to what was there before are too late
+  [[ -n $BUFFER ]] || return 0                       # nothing typed, nothing suggested
   local b d
   _fs_enc "$BUFFER"; b=$REPLY
   _fs_enc "$PWD"; d=$REPLY

@@ -134,8 +134,8 @@ def main():
     llm = "--llm" in sys.argv
     Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": "off", "dismiss": "esc"}}))
     Path(home, "connections.json").write_text(json.dumps(
-        [{"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 100},
-         {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 99}]))
+        [         {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 40, "ts": 1},
+         {"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 60, "ts": 2}]))
     repo = tmp / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo)
@@ -185,28 +185,40 @@ def main():
         ok &= check("→ doesn't beep", t.bells == 0, f"bells={t.bells}")
         t.send("\x15", wait=0.3)  # Ctrl-U
         t.send("git add README.md\r", wait=2.0)
+        ok &= check("nothing on an empty line", not t.ghost(), f"ghost={t.ghost()!r}")
+        t.send("g", wait=0.4)
         g = t.ghost()
-        ok &= check("predicts next command on empty prompt", g.startswith("git commit"), f"ghost={g!r}")
+        ok &= check("one letter gives what follows the last command", g.startswith("it commit"), f"ghost={g!r}")
+        t.send("\x7f", wait=0.4)
+        ok &= check("nothing again once it's cleared", not t.ghost(), f"ghost={t.ghost()!r}")
+        t.send("g", wait=0.4)
         t.send("\x1b[C", wait=0.3)
         ok &= check("→ fills it in", "git commit -m" in t.cursor_line(), t.cursor_line())
         t.send("\x15", wait=0.3)
         t.send("echo one two\r", wait=0.8)
+        t.bells = 0
+        t.send("\x1b[B", wait=0.3)
+        ok &= check("↓ on an empty line shows nothing", closed(t) and not t.ghost() and not t.bells, t.cursor_line())
+        t.send("p", wait=0.4)
         t.send("\x1b[B", wait=0.3)
         rows = [l.strip() for l in t.lines()[-6:]]
-        ok &= check("↓ lists the options and moves to the second", t.ghost() == "printf %s one" and "› printf %s one" in rows
+        ok &= check("↓ lists the options and moves to the second", t.ghost() == "rintf %s one" and "› printf %s one" in rows
                     and "printf %s-%s two one" in rows, str(rows))
         t.send("\x1b[A", wait=0.3)
-        ok &= check("↑ goes back to the first", t.ghost() == "printf %s-%s two one", t.ghost())
+        ok &= check("↑ goes back to the first", t.ghost() == "rintf %s-%s two one", t.ghost())
         t.send("\x1b[A", wait=0.3)
-        ok &= check("↑ on the first closes the list", closed(t) and t.ghost() == "printf %s-%s two one", str(t.lines()[-3:]))
+        ok &= check("↑ on the first closes the list", closed(t) and t.ghost() == "rintf %s-%s two one", str(t.lines()[-3:]))
         t.send("\x1b[B", wait=0.3)
         t.send(ESC, wait=0.15)
         ok &= check("Esc dismisses the list and the grey text", closed(t) and not t.ghost(), str(t.lines()[-3:]))
         t.bells = 0
         t.send(ESC, wait=0.2)
-        t.send("git st", wait=0.5)
-        ok &= check("they stay away while you type", t.cursor_line().endswith("$ git st") and not t.ghost(), t.cursor_line())
+        t.send("ri", wait=0.5)
+        ok &= check("they stay away while you type", t.cursor_line().endswith("$ pri") and not t.ghost(), t.cursor_line())
         ok &= check("a second Esc doesn't beep or eat a key", t.bells == 0, f"bells={t.bells}")
+        t.send("\x15", wait=0.3)
+        t.send("git st", wait=0.5)
+        t.send(ESC, wait=0.2)
         t.send("\x1b[B", wait=0.5)
         ok &= check("↓ brings them back", t.ghost() == "atus" and closed(t), f"ghost={t.ghost()!r}")
         t.send(ESC, wait=0.2)
@@ -217,19 +229,19 @@ def main():
         ok &= check("Esc dismisses grey text at once", not t.ghost() and t.screen.cursor.x == 8,
                     f"ghost={t.ghost()!r} x={t.screen.cursor.x}")
         t.send("\x15", wait=0.5)
-        ok &= check("clearing the line starts afresh", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send("p", wait=0.5)
+        ok &= check("clearing the line starts afresh", t.ghost() == "rintf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send("\x15", wait=0.3)
         t.send("git st", wait=0.5)
         t.send(ESC, wait=0.2)
         t.send("\x7f" * 6, wait=0.5)
-        ok &= check("so does deleting it letter by letter", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
-        t.send(ESC, wait=0.2)
-        ok &= check("Esc on an empty line dismisses", not t.ghost(), f"ghost={t.ghost()!r}")
-        t.send("\x1b[C", wait=0.4)
-        ok &= check("→ brings it back there too", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send("p", wait=0.5)
+        ok &= check("so does deleting it letter by letter", t.ghost() == "rintf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send(ESC, wait=0.2)
         t.send("\x03", wait=0.6)
-        ok &= check("the next prompt has suggestions again", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
-        t.send("zzqq", wait=0.4)
+        t.send("p", wait=0.5)
+        ok &= check("the next prompt has suggestions again", t.ghost() == "rintf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send("\x15zzqq", wait=0.4)
         t.bells = 0
         t.send("\x1b[B", wait=0.3)
         ok &= check("↓ with nothing to offer doesn't beep", t.bells == 0 and t.cursor_line().endswith("$ zzqq"),
@@ -240,9 +252,9 @@ def main():
         t.send("b", wait=0.3)
         t.send("X", wait=0.3)
         ok &= check("Esc then a letter still works", "echo Xab" in t.cursor_line(), t.cursor_line())
-        t.send("\x15", wait=0.5)
+        t.send("\x15p", wait=0.5)
         t.send("\x1b[B", wait=0.3)
-        t.send("l", wait=0.4)
+        t.send("r", wait=0.4)
         ok &= check("typing closes the list", not [l for l in t.lines() if "›" in l], str(t.lines()[-3:]))
         t.send("\x15", wait=0.5)
         t.send("\x1b[A", wait=0.3)
@@ -251,7 +263,8 @@ def main():
         t.send("\x1b[A", wait=0.3)
         ok &= check("↑ again goes further back", t.cursor_line() != first, t.cursor_line())
         t.send("\x1b[B\x1b[B", wait=0.6)
-        ok &= check("your connection, two variables", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
+        t.send("\x15p", wait=0.6)
+        ok &= check("your connection, two variables", t.ghost() == "rintf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("\x1b[C\r", wait=0.8)
         ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
         if llm:
@@ -366,16 +379,21 @@ def main():
     else:
         t.send("git add README.md\r", wait=1.5)
         hint = [l for l in t.lines() if "↳" in l]
-        ok &= check("hint line predicts next command", bool(hint) and "git commit" in hint[-1], hint[-1] if hint else "none")
         major = int(subprocess.run([argv[0], "-c", "echo ${BASH_VERSINFO[0]}"], capture_output=True,
                                    text=True).stdout.strip() or 0)
+        if major < 4:
+            ok &= check("hint line predicts next command", bool(hint) and "git commit" in hint[-1], hint[-1] if hint else "none")
+        else:
+            ok &= check("nothing before you type", not hint, str(hint))
         if major < 4:
             t.send("\x1d", wait=0.4)
             ok &= check("Ctrl-] inserts it, quotes intact", bool(hint) and t.cursor_line() == "$ " + hint[-1].split("↳ ")[-1].split("   ")[0] and t.cursor_line().endswith('"'), t.cursor_line())
             t.send("\x15", wait=0.2)
         else:
             t.send("\x1b[C", wait=0.6)
-            ok &= check("→ on empty line inserts it", "git commit" in t.cursor_line(), t.cursor_line())
+            ok &= check("→ on an empty line does nothing", t.cursor_line().endswith("$"), t.cursor_line())
+            t.send("g\x1b[C", wait=0.6)
+            ok &= check("→ completes with what follows the last command", "git commit" in t.cursor_line(), t.cursor_line())
             t.send("\x15", wait=0.2)
             t.send("git st\x1b[C", wait=0.6)
             ok &= check("→ completes what you typed", t.cursor_line().endswith("git status"), t.cursor_line())
@@ -385,15 +403,18 @@ def main():
             t.send("\x05\x15", wait=0.2)
         t.send("echo one two\r", wait=1.0)
         hint = [l for l in t.lines() if "↳" in l][-1:]
-        ok &= check("your connection, two variables", bool(hint) and "printf %s-%s two one" in hint[0], str(hint))
-        if major >= 4:
-            t.send("\x1b[C\x1b[C", wait=1.0)
+        if major < 4:
+            ok &= check("your connection, two variables", bool(hint) and "printf %s-%s two one" in hint[0], str(hint))
+        else:
+            t.send("p\x1b[C", wait=0.6)
+            ok &= check("your connection, two variables", t.cursor_line().endswith("$ printf %s-%s two one"), t.cursor_line())
+            t.send("\x1b[C", wait=1.0)
             ok &= check("→ again gives the next option", t.cursor_line().endswith("$ printf %s one"), t.cursor_line())
             for _ in range(9):
-                if t.cursor_line().endswith("$"):
+                if t.cursor_line().endswith("$ p"):
                     break
                 t.send("\x1b[C", wait=0.3)
-            ok &= check("→ after the last option brings back the empty line", t.cursor_line().endswith("$"), t.cursor_line())
+            ok &= check("→ after the last option brings back what you typed", t.cursor_line().endswith("$ p"), t.cursor_line())
             t.send("\x1b[C\r", wait=1.0)
             ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
             if llm:

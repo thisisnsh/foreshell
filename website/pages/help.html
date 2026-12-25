@@ -3,16 +3,18 @@
 <!-- head: Help | Start with one command. It finds most problems and prints the fix. -->
 <section id="help-check"><h2>Run the check</h2><div class="code"><pre>foreshell check</pre><button type="button">Copy</button></div>
 <div class="code"><pre class="out">✓  zsh       ready
-✓  history   starts with common commands, learns as you go
-             to use your shell history too  foreshell learn
+✓  history   completes from your commands
+✓  connect   from the template, learning as you go
+             see what follows each command  foreshell connections
+             use your shell history too  foreshell connections history
 ○  AI        off, Apple Intelligence is off
              turn it on in System Settings > Apple Intelligence & Siri
              then run  foreshell check</pre></div>
 <p>✓ works. ○ is optional and off. ✗ needs fixing, and the step is printed below it.</p></section>
 <section id="help-problems"><h2>Common problems</h2><dl class="faq">
-<dt>I don't see any suggestions</dt><dd>Open a new tab first, because tabs that were open during the install don't have foreshell. On an empty line it stays quiet unless it's at least 30% sure. To see more, run <code>foreshell settings cutoff 15</code>.</dd>
-<dt>bash shows a line above the prompt, not grey text</dt><dd>That's how it works in bash, which doesn't let plugins draw after the cursor. Use zsh if you want the grey text.</dd>
-<dt>→ does nothing in bash on my Mac</dt><dd>The bash that comes with macOS is version 3.2, and there the key is <kbd>Ctrl-]</kbd>. With a newer bash, <kbd>→</kbd> works.</dd>
+<dt>I don't see any suggestions</dt><dd>Open a new tab first, because tabs that were open during the install don't have foreshell. Then type a letter, because it stays quiet on an empty line.</dd>
+<dt>bash doesn't show grey text</dt><dd>bash doesn't let plugins draw after the cursor. Type something and press <kbd>→</kbd> to complete it. Use zsh if you want the grey text.</dd>
+<dt>→ does nothing in bash on my Mac</dt><dd>The bash that comes with macOS is version 3.2, and there the key is <kbd>Ctrl-]</kbd>. It takes the command in the dim line above the prompt. With a newer bash, <kbd>→</kbd> works.</dd>
 <dt>The command foreshell isn't found</dt><dd>Your shell doesn't look in the folder it was installed to. This always works: <code>~/.foreshell/bin/foreshell check</code></dd>
 <dt>My zsh-autosuggestions stopped working</dt><dd>foreshell takes its place so you don't get two suggestions at once. To keep the other one, put <code>export FORESHELL_KEEP_AUTOSUGGEST=1</code> above the foreshell block in <code>~/.zshrc</code>.</dd></dl></section>
 <section id="help-suggestions"><h2>Suggestions</h2><dl class="faq">

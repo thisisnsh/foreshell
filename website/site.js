@@ -48,13 +48,13 @@ const hero = $('.hero h1');
 const demo = $('.demo');
 if (demo) {
   const STEPS = [
-    { opts: [['cd shop', 90]], why: 'You just made this folder, so it fills in the same name.' },
+    { typed: 'c', opts: [['cd shop', 99]], why: 'You just made this folder, so it fills in the same name.' },
     { typed: 'git i', opts: [['git init', 85]], why: 'It finishes what you started typing.', out: 'Initialized empty Git repository' },
-    { opts: [['git add .', 85]], why: 'A new repository has nothing in it yet, so adding files comes next.' },
-    { opts: [['git commit -m "add readme"', 90], ['git status', 20]], why: 'It wrote the message from the file you staged.', out: '[main] add readme' },
-    { opts: [['git push', 40], ['git status', 20]], why: 'Pushing often follows a commit, but not always, so it is less sure.' },
+    { typed: 'g', opts: [['git add .', 99]], why: 'A new repository has nothing in it yet, so adding files comes next.' },
+    { typed: 'g', opts: [['git commit -m "add readme"', 80], ['git status', 20]], why: 'It wrote the message from the file you staged.', out: '[main] add readme' },
+    { typed: 'g', opts: [['git push', 60], ['git status', 40]], why: 'Pushing often follows a commit, but not always, so it is less sure.' },
     { typed: 'npm in', opts: [['npm install', 85]], why: 'It finishes what you started typing.' },
-    { opts: [['npm run dev', 80]], why: 'The packages are in place, so the app can start.' },
+    { typed: 'n', opts: [['npm run dev', 99]], why: 'The packages are in place, so the app can start.' },
   ];
   const screen = $('.screen', demo), list = $('.mind ol', demo), why = $('.why', demo), [bA, bM, bR] = all('button', demo);
   let i, pick, full, log, auto = !still.matches, wait = 0;

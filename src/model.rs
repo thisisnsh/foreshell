@@ -3,8 +3,9 @@
 //! 1. Statistics, updated on every command: exact transitions, transitions written relative to
 //!    the previous command (`mkdir X` -> `cd X`), and frequency per folder, recency and failures.
 //! 2. A linear ranker over those features. Every time a command runs, the candidates that were
-//!    offered are re-weighted towards it. There are separate weights for the next command (empty
-//!    prompt) and for completing what's being typed.
+//!    offered are re-weighted towards it.
+//!
+//! This completes what's being typed when no connection (see `follow`) does.
 use crate::store::{is_usable, Event};
 use crate::{msggen, shellparse as sp, util};
 use indexmap::IndexMap;
@@ -52,24 +53,10 @@ const SYNTH_MSG: usize = 14;
 pub const LLM: usize = 15;
 const LEN_LEFT: usize = 17;
 
-const PRIOR_NEXT: [f64; NF] = [3.0, 0.5, 0.5, 3.0, 2.5, 0.3, 0.4, 2.0, 0.5, 1.0, 0.3, -0.5, 1.0, -1.0, 0.0, 0.8, 0.5, 0.0];
-const PRIOR_PREFIX: [f64; NF] = [3.0, 0.5, 0.5, 3.0, 2.5, 0.3, 0.8, 2.0, 0.5, 0.5, 0.3, -0.5, 1.0, -1.0, 0.0, 0.8, 0.5, -0.1];
+const PRIOR: [f64; NF] = [3.0, 0.5, 0.5, 3.0, 2.5, 0.3, 0.8, 2.0, 0.5, 0.5, 0.3, -0.5, 1.0, -1.0, 0.0, 0.8, 0.5, -0.1];
 // The confidence head: P(the top suggestion is what runs) from the shape of the ranking.
 const NC: usize = 10;
 const CONF_PRIOR: [f64; NC] = [-2.0, 0.2, 0.8, 2.0, 1.0, 0.5, 0.5, 0.5, 0.3, -0.2];
-
-/// An empty prompt, or a line being typed.
-#[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Mode {
-    Next,
-    Prefix,
-}
-
-impl Mode {
-    pub fn of(buffer: &str) -> Mode {
-        if buffer.is_empty() { Mode::Next } else { Mode::Prefix }
-    }
-}
 
 /// Counts that remember the order things were first seen in, which breaks ties.
 #[derive(Default, Clone)]
@@ -115,28 +102,24 @@ pub struct Cand {
     pub score: f64,
     pub prob: f64,
     pub source: &'static str,
-    pub last: f64,   // 0-100, after connections and starters: the number that decides
-    pub bound: bool, // reuses an argument of the previous command
+    pub share: Option<f64>, // how likely, if it comes from a connection
 }
 
 #[derive(Default)]
 struct Sparse {
     v: [f64; NF],
     source: &'static str,
-    bound: bool,
 }
 
 #[derive(Clone)]
 pub struct Weights {
-    next: [f64; NF],
     prefix: [f64; NF],
-    conf_next: [f64; NC],
     conf_prefix: [f64; NC],
 }
 
 impl Default for Weights {
     fn default() -> Self {
-        Weights { next: PRIOR_NEXT, prefix: PRIOR_PREFIX, conf_next: CONF_PRIOR, conf_prefix: CONF_PRIOR }
+        Weights { prefix: PRIOR, conf_prefix: CONF_PRIOR }
     }
 }
 
@@ -154,9 +137,7 @@ impl Weights {
             }
         }
         let from = &data["weights"];
-        fill(&mut w.next, &from["next"]);
         fill(&mut w.prefix, &from["prefix"]);
-        fill(&mut w.conf_next, &from["conf_next"]);
         fill(&mut w.conf_prefix, &from["conf_prefix"]);
         w
     }
@@ -236,14 +217,14 @@ impl Model {
     /// Push `actual` above the candidates that beat it, and teach the confidence head whether
     /// the top candidate was right. `imported` history can't teach repeats: zsh leaves them out
     /// of its history file, so "run it again" looks impossible there.
-    pub fn learn(&mut self, cands: &[Cand], actual: &str, mode: Mode, has_prev: bool, imported: bool) {
+    pub fn learn(&mut self, cands: &[Cand], actual: &str, has_prev: bool, imported: bool) {
         const RATE: f64 = 0.05;
         if cands.is_empty() {
             return;
         }
-        self.learn_conf(cands, mode, cands[0].cmd == actual, has_prev);
+        self.learn_conf(cands, cands[0].cmd == actual, has_prev);
         let Some(pos) = cands.iter().find(|c| c.cmd == actual) else { return };
-        let w = if mode == Mode::Next { &mut self.w.next } else { &mut self.w.prefix };
+        let w = &mut self.w.prefix;
         for neg in cands.iter().filter(|c| c.cmd != actual).take(5) {
             let margin: f64 = (0..NF).map(|i| w[i] * (pos.v[i] - neg.v[i])).sum();
             let g = 1.0 / (1.0 + margin.min(30.0).exp());
@@ -274,18 +255,18 @@ impl Model {
     }
 
     /// P(the top candidate is exactly what will be run).
-    pub fn confidence(&self, cands: &[Cand], mode: Mode, has_prev: bool) -> f64 {
+    pub fn confidence(&self, cands: &[Cand], has_prev: bool) -> f64 {
         if cands.is_empty() {
             return 0.0;
         }
-        let w = if mode == Mode::Next { &self.w.conf_next } else { &self.w.conf_prefix };
+        let w = &self.w.conf_prefix;
         1.0 / (1.0 + (-dot(w, &Self::conf_x(cands, has_prev)).clamp(-30.0, 30.0)).exp())
     }
 
-    fn learn_conf(&mut self, cands: &[Cand], mode: Mode, correct: bool, has_prev: bool) {
+    fn learn_conf(&mut self, cands: &[Cand], correct: bool, has_prev: bool) {
         let x = Self::conf_x(cands, has_prev);
-        let g = correct as u8 as f64 - self.confidence(cands, mode, has_prev);
-        let w = if mode == Mode::Next { &mut self.w.conf_next } else { &mut self.w.conf_prefix };
+        let g = correct as u8 as f64 - self.confidence(cands, has_prev);
+        let w = &mut self.w.conf_prefix;
         for i in 0..NC {
             w[i] += 0.05 * (g * x[i] - 1e-4 * w[i]);
         }
@@ -336,12 +317,8 @@ impl Model {
                     let s = add(&mut cands, &cmd, "rule");
                     s.v[P_RULE] += k as f64 / (total + 1.0);
                     s.v[N_RULE] = s.v[N_RULE].max((k as f64).ln_1p() / 3.0);
-                    for slot in sp::slots(tmpl) {
-                        if slot.starts_with("msg") {
-                            s.v[SYNTH_MSG] = 1.0;
-                        } else {
-                            s.bound = true;
-                        }
+                    if sp::slots(tmpl).iter().any(|slot| slot.starts_with("msg")) {
+                        s.v[SYNTH_MSG] = 1.0;
                     }
                 }
             }
@@ -358,19 +335,17 @@ impl Model {
             add(&mut cands, cmd, "frequent");
         }
         let buf = ctx.buffer.as_str();
-        if !buf.is_empty() {
-            cands.retain(|c, _| c.starts_with(buf) && c != buf);
-            // Everything in the history that starts with what was typed; keep the most promising.
-            let from = (Bound::Excluded(buf), Bound::Unbounded);
-            let mut matches: Vec<&String> = self.sorted.range::<str, _>(from).take_while(|c| c.starts_with(buf)).collect();
-            if matches.len() > 80 {
-                let key = |c: &String| (self.count.get(c) as f64).ln_1p() + 3.0 / (1 + self.n - self.last[c].1) as f64;
-                matches.sort_by(|a, b| key(b).total_cmp(&key(a)));
-                matches.truncate(80);
-            }
-            for c in matches {
-                add(&mut cands, c, "history");
-            }
+        cands.retain(|c, _| c.starts_with(buf) && c != buf);
+        // Everything in the history that starts with what was typed; keep the most promising.
+        let from = (Bound::Excluded(buf), Bound::Unbounded);
+        let mut matches: Vec<&String> = self.sorted.range::<str, _>(from).take_while(|c| c.starts_with(buf)).collect();
+        if matches.len() > 80 {
+            let key = |c: &String| (self.count.get(c) as f64).ln_1p() + 3.0 / (1 + self.n - self.last[c].1) as f64;
+            matches.sort_by(|a, b| key(b).total_cmp(&key(a)));
+            matches.truncate(80);
+        }
+        for c in matches {
+            add(&mut cands, c, "history");
         }
         cands
     }
@@ -404,19 +379,19 @@ impl Model {
 
     /// Rank everything that could come next. `ai` is the AI model's proposal, if there is one.
     pub fn rank(&mut self, ctx: &Context, ai: Option<&str>) -> Vec<Cand> {
-        if ctx.buffer.contains('\n') || ctx.buffer.starts_with(' ') {
+        if ctx.buffer.is_empty() || ctx.buffer.contains('\n') || ctx.buffer.starts_with(' ') {
             return vec![];
         }
         let mut cands = self.gather(ctx);
         if let Some(cmd) = ai.filter(|c| !c.is_empty() && *c != ctx.buffer && c.starts_with(&ctx.buffer) && !c.contains('\n')) {
             cands.entry(cmd.to_owned()).or_insert_with(|| Sparse { source: "llm", ..Default::default() }).v[LLM] = 1.0;
         }
-        let w = if Mode::of(&ctx.buffer) == Mode::Next { &self.w.next } else { &self.w.prefix };
+        let w = &self.w.prefix;
         let mut out: Vec<Cand> = cands
             .into_iter()
             .map(|(cmd, mut s)| {
                 self.featurize(&cmd, &mut s.v, ctx);
-                Cand { score: dot(w, &s.v), v: s.v, source: s.source, bound: s.bound, cmd, ..Default::default() }
+                Cand { score: dot(w, &s.v), v: s.v, source: s.source, cmd, ..Default::default() }
             })
             .collect();
         out.sort_by(|a, b| b.score.total_cmp(&a.score));
@@ -432,14 +407,14 @@ impl Model {
     // ---------------------------------------------------------- persistence
     pub fn save_weights(&self, path: &Path) -> std::io::Result<()> {
         let w = &self.w;
-        let weights = json!({"next": w.next, "prefix": w.prefix, "conf_next": w.conf_next, "conf_prefix": w.conf_prefix});
+        let weights = json!({"prefix": w.prefix, "conf_prefix": w.conf_prefix});
         let data = json!({"features": FEATURES, "weights": weights, "updates": self.updates});
         util::replace_file(path, &serde_json::to_string_pretty(&data).unwrap(), 0o600)
     }
 
     /// The features that mattered most for a candidate.
-    pub fn explain(&self, c: &Cand, mode: Mode) -> Vec<(&'static str, f64)> {
-        let w = if mode == Mode::Next { &self.w.next } else { &self.w.prefix };
+    pub fn explain(&self, c: &Cand) -> Vec<(&'static str, f64)> {
+        let w = &self.w.prefix;
         let mut parts: Vec<_> = (0..NF).filter(|&i| c.v[i] != 0.0).map(|i| (FEATURES[i], w[i] * c.v[i])).collect();
         parts.sort_by(|a, b| b.1.abs().total_cmp(&a.1.abs()));
         parts
@@ -475,7 +450,7 @@ mod tests {
         feed(&mut m, &["git status", "git add app.py", "git commit -m \"update app.py\"", "git push", "git add docs.md",
             "git commit -m \"update docs\"", "git push"], 1000.0);
         let h = feed(&mut m, &["git add README.md"], 2000.0);
-        assert_eq!(predict(&mut m, &h, ""), "git commit -m \"update readme\"");
+        assert_eq!(predict(&mut m, &h, "git c"), "git commit -m \"update readme\"");
     }
 
     #[test]
@@ -483,7 +458,7 @@ mod tests {
         let mut m = Model::new(Weights::default());
         feed(&mut m, &["mkdir api", "cd api", "ls", "mkdir web", "cd web", "ls"], 1000.0);
         let h = feed(&mut m, &["mkdir brand-new"], 2000.0);
-        assert_eq!(predict(&mut m, &h, ""), "cd brand-new");
+        assert_eq!(predict(&mut m, &h, "c"), "cd brand-new");
     }
 
     #[test]
@@ -498,11 +473,11 @@ mod tests {
     fn learning_moves_weights_and_confidence_is_a_probability() {
         let mut m = Model::new(Weights::default());
         let h = feed(&mut m, &["make build", "make test", "make build", "make lint"], 1000.0);
-        let r = m.rank(&ctx(&h[..1], ""), None);
-        let c = m.confidence(&r, Mode::Next, true);
+        let r = m.rank(&ctx(&h[..1], "make"), None);
+        let c = m.confidence(&r, true);
         assert!(0.0 < c && c < 1.0);
-        m.learn(&r, "make lint", Mode::Next, true, false);
-        assert_ne!(m.w.next, PRIOR_NEXT);
-        assert!(m.w.conf_next != CONF_PRIOR && m.updates == 1);
+        m.learn(&r, "make lint", true, false);
+        assert_ne!(m.w.prefix, PRIOR);
+        assert!(m.w.conf_prefix != CONF_PRIOR && m.updates == 1);
     }
 }

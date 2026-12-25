@@ -193,12 +193,14 @@ impl Store {
         self.add_many(evs)
     }
 
-    /// Forget every command, and don't pick older ones up from the shell's history file.
-    pub fn start_over(&self, now: f64) -> Res<()> {
-        lock(&self.db).execute("DELETE FROM events", [])?;
-        self.set_mark(now)?;
-        self.flush();
-        Ok(())
+    /// Connections are learned from what ran after this, or from everything if it's 0. None if
+    /// nobody chose, which means everything too.
+    pub fn since_mark(&self) -> Res<Option<f64>> {
+        lock(&self.db).query_row("SELECT value FROM meta WHERE key='connections_since'", [], |r| r.get(0)).optional()
+    }
+
+    pub fn set_since(&self, ts: f64) -> Res<usize> {
+        lock(&self.db).execute("INSERT OR REPLACE INTO meta VALUES ('connections_since', ?)", [ts])
     }
 
     /// Delete the commands that contain `text`.

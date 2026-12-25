@@ -5,7 +5,7 @@
 80 | git clone {url} {dir} | cd {dir}
 45 | git init | git add .
 85 | git add ... | git commit -m "{message}"
-10 | git add ... | git status
+15 | git add ... | git status
 35 | git commit ... | git push
 20 | git commit ... | git status
 20 | git status | git add .
@@ -26,16 +26,16 @@
 70 | git remote add {name} {url} | git push -u {name} main
 75 | git tag {tag} | git push origin {tag}
 75 | git tag -a {tag} ... | git push origin {tag}
-10 | git push ... | gh pr create
+15 | git push ... | gh pr create
 80 | gh repo clone {user}/{repo} | cd {repo}
 70 | gh repo create {repo} ... --clone | cd {repo}
 50 | gh pr create ... | gh pr view --web
 40 | gh auth login ... | gh auth status
 25 | npm init ... | npm install
 45 | npm install | npm run dev
-10 | npm install {pkg...} | npm run dev
+15 | npm install {pkg...} | npm run dev
 25 | npm run build | npm start
-10 | npm test | git add .
+15 | npm test | git add .
 45 | pnpm install | pnpm dev
 45 | yarn install | yarn dev
 45 | yarn | yarn dev
@@ -118,4 +118,4 @@
 45 | crontab -e | crontab -l
 75 | ollama pull {model} | ollama run {model}
 15 | cd ... | ls
-10 | ls | cd ..
+15 | ls | cd ..

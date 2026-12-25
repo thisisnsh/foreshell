@@ -1,22 +1,22 @@
 # foreshell
 
-**Your next command, already typed.** foreshell learns how you work in the terminal and shows the
-command you're about to type. Press `→` to take it. It works in the terminal you already use, with
+**Your next command, already typed.** foreshell learns how you work in the terminal and, from
+the first letter, shows the command you're about to type. Press `→` to take it. It works in the terminal you already use, with
 zsh or bash.
 
 ```
 $ mkdir shop
-$ cd shop          ← grey text, press → to accept
+$ cd shop          ← type "c", the rest is grey text. Press → to accept
 ```
 
 Website: [foreshell.dev](https://foreshell.dev)
 
 ## Features
 
-* **Suggests the next step.** Make a folder and it offers to enter it. Stage files and it writes the
-  commit message.
-* **Learns from every tab.** It starts with common connections, then learns from each
-  command in every tab. New to the terminal? Common commands are built in until it knows yours.
+* **Knows what comes next.** Make a folder, type `c`, and it offers to enter it. Stage files, type `g`,
+  and it writes the commit message.
+* **Learns from every tab.** It starts with common commands, then learns from each one you run in
+  every tab. When nothing usually comes next, it completes what you type from your history.
 * **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
   `←` to dismiss them all. In bash, press `→` again.
 * **Takes your corrections.** Add your own suggestions, change how strongly one is offered, or turn
@@ -47,8 +47,10 @@ When it finishes, open a new tab and start typing. To see what works and how to 
 foreshell is ready
 
 ✓  zsh       ready
-✓  history   starts with common commands, learns as you go
-             to use your shell history too  foreshell learn
+✓  history   completes from your commands
+✓  connect   from the template, learning as you go
+             see what follows each command  foreshell connections
+             use your shell history too  foreshell connections history
 ○  AI        off, Apple Intelligence is off
              turn it on in System Settings > Apple Intelligence & Siri
              then run  foreshell check
@@ -64,8 +66,8 @@ program.
 2. Adds a short, marked block to `~/.zshrc`, or to your bash startup files.
 3. Starts a small background process that answers your shell.
 
-It reads your existing shell history only if you ask it to, with `foreshell learn` or in
-`foreshell settings`.
+It reads your shell history to complete what you type, and asks if connections should learn from it too.
+`foreshell install --no-import` leaves the history alone.
 
 If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps
 working as before.
@@ -85,20 +87,21 @@ used Homebrew, run `brew uninstall foreshell` after that.
 
 ## Usage
 
-Type as you always do. When the grey text is what you want, press `→`.
+Type as you always do. When the grey text is what you want, press `→`. Nothing is suggested on an empty
+line.
 
 | Shell | You see | Accept | More options |
 |---|---|---|---|
-| zsh | Grey text after the cursor, also on an empty line | `→` `End` `Ctrl-F` | `↓` `↑` |
-| bash 4 or newer | The next command in a dim line above the prompt | `→` | `→` again |
-| bash 3.2, the one in macOS | The same dim line | `Ctrl-]` | |
+| zsh | Grey text after the cursor as you type | `→` `End` `Ctrl-F` | `↓` `↑` |
+| bash 4 or newer | The suggestion on your line, once you press the key | `→` | `→` again |
+| bash 3.2, the one in macOS | The likeliest next command in a dim line above the prompt | `Ctrl-]` | |
 
 In zsh, `←` dismisses the suggestions until you clear the line or run something, and `→` or `↓` brings
 them back sooner. To use `Esc` instead: `foreshell settings dismiss esc`. `↑` on the first option closes just
 the list. In bash, `→` after the last option brings back what you typed.
 
-In zsh, `⌥→` or `Alt-F` accepts one word at a time. In bash 4 or newer, `→` also completes what you've
-started typing.
+In zsh, `⌥→` or `Alt-F` accepts one word at a time. bash 3.2 can't tell foreshell what you're typing, so it
+shows the next command before you type.
 
 `foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. In
 connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how much typing you've saved.
@@ -127,23 +130,28 @@ foreshell connections remove 2
 | `{message}` | A commit message written from your staged files, in the second command only. With nothing staged, you get the command up to there |
 | `{{a}}` | A literal `{a}` |
 
-Scores go from 0 to 100. The highest is suggested first, and 0 means never. A score you set stays
-exactly as you set it. Your own connections are in `~/.foreshell/connections.json`, which you can also
-edit by hand.
+The score is how likely that command is to come next, in percent. For each command, the scores of what
+follows it add up to 100. Each stays between 1 and 99, because nothing is certain, and 0 means never.
+
+You can set a score, and the others share the rest. foreshell keeps learning after that: a command you
+run once hardly changes the scores, and one you keep running moves to the top. Passing over a
+suggestion once doesn't hurt it either, but doing that again and again does. Each command keeps its 5
+likeliest connections, or 3 to 10 if you change `connections` in the settings.
+
+Your own connections are in `~/.foreshell/connections.json`, which you can also edit by hand.
 
 ### Where it starts from
 
-foreshell starts with built-in connections for common commands. It learns from every command you run,
-and their scores follow what you really do. You can change what it starts from at any time, here or in
-`foreshell settings`:
+What you type is always completed from common commands and your shell history. Connections start from
+a template of common ones, and learn from every command you run. The installer asks if they should
+learn from your shell history too. You can change that at any time, here or in `foreshell settings`:
 
 ```sh
-foreshell learn     # learn from your shell history too, or read it again
-foreshell reset     # forget what it learned and start over with the built-in connections
+foreshell connections history     # the template and your history
+foreshell connections template    # only the template, and what you run from now on
 ```
 
-`learn` skips anything that looks like a secret. `reset` keeps your own connections, your settings and
-your shell's history file.
+Neither deletes anything, so you can go back and forth. Your own connections are kept.
 
 To take your connections to another computer, or share them:
 
@@ -166,16 +174,13 @@ foreshell settings list always      # change one
 | Name | Default | What it does |
 |---|---|---|
 | `options` | 5 | How many options to choose from, 1 to 9 |
+| `connections` | 5 | Connections to keep for each command, 3 to 10 |
 | `list` | key | `key` shows the options when you press `↓`, `always` keeps them open |
 | `flicker` | always | `always` makes the grey text flicker like a flame, `brief` lets it burn out after two seconds, `off` keeps it still. zsh only |
 | `dismiss` | left | The key that dismisses suggestions: `left`, `left-left` (twice), `esc` or `esc-esc` (twice). zsh only. In vi mode, `esc` only closes the options |
-| `next` | on | Suggests the next command before you type |
-| `cutoff` | 30% | How sure it has to be to do that |
-| `starters` | on | Built-in connections and commands |
 | `all-tabs` | on | Also learns from tabs without foreshell, through your history file |
 | `ai-context` | session | What the AI sees: this session, your `recent` 10 commands, or `none` |
 | `ai-screen` | off | Also shows the AI what's on the screen, only inside tmux |
-| `ai-next` | off | Lets the AI guess before you type. Often wrong. |
 
 ### AI model
 
@@ -202,8 +207,9 @@ variable that you name with `--key-env`.
 | `foreshell settings` | Shows or changes settings |
 | `foreshell stats` | Typing saved, most used commands, what fails |
 | `foreshell connections` | Shows or changes connections |
-| `foreshell learn` | Learns from your shell history too |
-| `foreshell reset` | Forgets what it learned and starts over |
+| `foreshell connections history` | Connections learn from your shell history too |
+| `foreshell connections template` | Connections start from the template only |
+| `foreshell import` | Reads your shell history again |
 | `foreshell llm` | Chooses, tests or turns off the AI model |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
 | `foreshell eval` | Measures it on your own history |
@@ -223,17 +229,16 @@ variable that you name with `--key-env`.
 * **Never stored:** commands that start with a space, commands with more than one line, and commands
   that look like they contain a password, token or key. No filter catches everything, so start a
   private command with a space.
-* **Your shell history** is read only when you ask, with `foreshell learn`. `all-tabs` also picks up new
+* **Your shell history** is read when you install, unless you add `--no-import`. `all-tabs` also picks up new
   commands from that file.
-* **Delete:** `foreshell forget "text"` deletes matching commands, `foreshell reset` all of them, and `foreshell uninstall --purge`
+* **Delete:** `foreshell forget "text"` deletes matching commands, and `foreshell uninstall --purge`
   deletes everything. Your shell keeps its own history file.
 
 ## Help
 
 Run `foreshell check` first. It finds most problems and prints the fix.
 
-* **No suggestions?** Open a new tab. On an empty line it stays quiet unless it's sure enough. To see
-  more, lower the bar: `foreshell settings cutoff 15`.
+* **No suggestions?** Open a new tab. Then type a letter: on an empty line it stays quiet.
 * **`→` does nothing in bash on a Mac?** The bash that comes with macOS is 3.2, and there the key is
   `Ctrl-]`.
 * **`foreshell` isn't found?** `~/.foreshell/bin/foreshell check` always works.
@@ -255,28 +260,24 @@ More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
 
 **Stage 1: the learned ranker** (`src/model.rs`)
 
-* *Statistics* updated on every command: P(next | previous), P(next | previous two),
-  per-directory frequency, recency and failure rate.
-* *Argument-binding workflow rules.* Each transition is also stored abstractly, keyed by
-  the previous command's verb, with arguments bound to it. Seeing `mkdir api → cd api` once
-  teaches `mkdir X → cd X`. `git checkout -b B → git push -u origin B` works for any branch.
-  `git add F → git commit -m "<message>"` synthesizes the message from what's actually
-  staged (`git diff --cached`), in your own style (lowercase vs Capitalized).
-* *Online learning-to-rank.* Candidates are scored by a linear model over 18 features.
-  When you run a command, the suggestions shown for that line get a pairwise-logistic
-  update toward what you actually ran. Prompt prediction and as-you-type completion have
-  separate weights.
-* *Confidence head.* A small logistic model, also trained online, predicts whether the top
-  suggestion is right. It decides when ghost text appears on an empty prompt. Suggestions
-  that reuse an argument (`mkdir x` → `cd x`) get a lower bar, because they're right more often
-  than their confidence says.
+* *Connections first* (`src/follow.rs`). For each kind of command, foreshell keeps the probabilities of
+  what comes next, as a Dirichlet distribution whose older evidence fades. The template is its prior.
+  Each command you run is one observation: it gains, and everything else that could have run there
+  loses a little. It takes about two to become a connection.
+* *Then the best match.* Everything else that starts with what you typed is scored by a linear model
+  over 18 features: how often and how recently you ran it, in which folder, after which commands, and
+  how often it failed. When you run a command, the model is updated toward what you ran.
+* *Arguments carry over.* Seeing `mkdir api → cd api` once teaches `mkdir X → cd X`.
+  `git checkout -b B → git push -u origin B` works for any branch. `git add F → git commit -m "<message>"`
+  writes the message from what's staged, in your own style.
+* *Then common commands* and the programs you have installed, so there's nearly always something.
 
 **Stage 2: the AI model** (`src/providers.rs`)
 
-When the ranker is unsure, the daemon asks the model to continue the session,
-written as a shell transcript (recent commands, exit codes, cwd, git branch and staged
-files). Its proposal is re-scored by the same ranker (feature `llm`), so the
-system learns how much to trust it. The reply arrives asynchronously; zsh updates the ghost
+When stage 1 is unsure, the daemon asks the model to continue the session, written as a shell
+transcript (recent commands, exit codes, folder, git branch and staged files). If a connection fits what
+you typed, the model's idea comes after it, as another option. If none does, it competes with the other
+matches. Take it, and it becomes a connection. The reply arrives a moment later, and zsh updates the grey
 text in place.
 
 ## Development
@@ -297,8 +298,8 @@ python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a r
 Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
 In `src/`: `shellparse.rs` (lexer, templates), `model.rs` (ranker), `train.rs` (replay, eval),
-`links.rs` (connections), `starters.rs` (built-in ones), `board.rs` (all options with their scores),
-`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history), `know.rs` (learning from history, starting over, export and import),
+`links.rs` (your own connections), `starters.rs` (the template), `follow.rs` (how likely each is),
+`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history), `know.rs` (using history, export and import),
 `stats.rs`, `menu.rs` (settings and connections in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 

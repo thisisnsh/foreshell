@@ -2,10 +2,9 @@
 //! change everything, with Tab between them. Keys go in, lines of text come out, so all of it
 //! can be tested without a terminal.
 use crate::config::{self, Home, Llm};
-use crate::links::{self, Learned, Links, Problem};
+use crate::links::{self, Links, Problem};
 use crate::settings::{self, SETTINGS};
-use crate::store::Store;
-use crate::{board, know, providers, starters, stats, util};
+use crate::{know, providers, util};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 
@@ -48,8 +47,7 @@ pub struct App {
     stop: Box<dyn Fn()>,                       // stop it, before changing what it knows
     doing: Option<Job>,      // something slow to do, once the screen says so
     at: usize,               // the selected setting
-    read: usize,             // how many commands came from the shell's history
-    learned: Vec<Learned>,
+    history: bool,           // connections are made from it too, not just from the template
     groups: Vec<Group>,      // every connection, by the command before it
     moved: bool,             // scores changed, so what's offered may have too
     sel: usize,              // the selected line of the list
@@ -62,18 +60,14 @@ enum View {
     Main,
     Pick(usize),
     Form(Form),
-    Confirm(Job),
+    Confirm(Value), // AI settings that would send commands elsewhere
 }
 
 #[derive(Clone)]
 enum Job {
     Ai(Value), // try these settings
-    Learn,
-    StartOver,
+    History(bool), // make connections from it, or from the template alone
 }
-
-pub const START_OVER: &str = "This forgets every command foreshell has learned from, and goes back to the built-in connections. Your own connections and settings stay, and so does your shell's history.";
-const LEARN: &str = "This reads your shell's history file, on this computer. Passwords and tokens are skipped. Commands you told foreshell to forget come back if they are still in that file.";
 
 enum Note {
     None,
@@ -88,8 +82,8 @@ struct Group {
 
 impl Group {
     fn section(&self) -> &'static str {
-        let has = |k: &str| self.options.iter().any(|o| o.kind == k);
-        if has("yours") { "Yours" } else if has("learned") { "Learned from you" } else { "Built in" }
+        let has = |k: &str| self.options.iter().any(|o| o.kind == k || (k == "learned" && o.count > 0));
+        if has("yours") { "Yours" } else if has("learned") { "Learned from you" } else { "From the template" }
     }
 }
 
@@ -98,6 +92,7 @@ impl Group {
 enum Line {
     New,
     Try,
+    From,
     Open(usize),
 }
 
@@ -108,10 +103,9 @@ const KNOWS: &str = "What it knows";
 enum Row {
     Set(usize),
     Links,
-    Learn,
+    From,
     Export,
     Import,
-    StartOver,
     Ai, // not one simple value
 }
 
@@ -123,7 +117,7 @@ struct Opt {
     id: Option<i64>,
     count: i64,
     score: i64,
-    offered: bool,
+    first: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -241,14 +235,11 @@ fn window(lines: Vec<String>, at: usize, room: usize) -> Vec<String> {
 
 impl App {
     pub fn new(home: Home, tab: Tab, ask: Box<dyn Fn(&Value) -> Option<Value>>, reload: Box<dyn Fn()>, stop: Box<dyn Fn()>) -> Result<App, Problem> {
-        let failed = |e: rusqlite::Error| Problem(format!("Couldn't read the history: {e}"));
-        let events = Store::open(&home.db()).and_then(|s| s.all()).map_err(failed)?;
-        let read = events.iter().filter(|e| e.source == "import").count();
+        let history = know::uses_history(&home);
         let mut app = App {
             cfg: home.load(),
-            learned: links::learned(&stats::transitions(&events), 2),
             search: Self::no_search(),
-            home, ask, reload, stop, tab, read,
+            home, ask, reload, stop, tab, history,
             view: View::Main, note: Note::None, stale: false, doing: None, at: 0, groups: vec![], moved: false, sel: 0, open: None, opt: 0,
         };
         app.build();
@@ -266,8 +257,8 @@ impl App {
         if let Some(e) = &mine.error {
             self.note = Note::Bad(e.clone());
         }
-        let finals = |c: &[String]| (self.ask)(&json!({"after": c}))?["after"].as_array().cloned();
-        let groups = board::build(&self.learned, &mine.items, &starters::shown(&self.home, &self.cfg), &finals);
+        let asked = (self.ask)(&json!({"connections": true})).and_then(|r| r["connections"].as_array().cloned());
+        let groups = asked.or_else(|| know::connections(&self.home).ok().map(|mut f| f.table())).unwrap_or_default();
         let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
         let option = |o: &Value| Opt {
             when: text(&o["when"]),
@@ -276,7 +267,7 @@ impl App {
             id: o["id"].as_i64(),
             count: o["count"].as_i64().unwrap_or(0),
             score: o["score"].as_i64().unwrap_or(0),
-            offered: o["offered"] == true,
+            first: o["first"] == true,
         };
         let mut new: Vec<Group> = groups
             .iter()
@@ -288,7 +279,7 @@ impl App {
                 Group { when: text(&g["when"]), options }
             })
             .collect();
-        let order = ["Yours", "Learned from you", "Built in"];
+        let order = ["Yours", "Learned from you", "From the template"];
         new.sort_by_key(|g| order.iter().position(|s| *s == g.section()));
         let old = std::mem::replace(&mut self.groups, new);
         self.moved = false;
@@ -309,7 +300,7 @@ impl App {
     fn lines(&self) -> Vec<Line> {
         let f = self.search.get();
         if f.is_empty() {
-            return [Line::New, Line::Try].into_iter().chain((0..self.groups.len()).map(Line::Open)).collect();
+            return [Line::New, Line::Try, Line::From].into_iter().chain((0..self.groups.len()).map(Line::Open)).collect();
         }
         let low = f.to_lowercase();
         let near = |g: &Group| -> Option<u8> {
@@ -368,8 +359,8 @@ impl App {
         let new = match self.doing.take() {
             None => return false,
             Some(Job::Ai(new)) => new,
-            Some(job) => {
-                self.change_start(job);
+            Some(Job::History(yes)) => {
+                self.use_history(yes);
                 return true;
             }
         };
@@ -393,31 +384,32 @@ impl App {
         self.doing = Some(Job::Ai(new));
     }
 
-    fn change_start(&mut self, job: Job) {
+    fn from(&self) -> &'static str {
+        if self.history { "The template and your history" } else { "The template" }
+    }
+
+    fn switch(&mut self) {
+        self.note = Note::Good("Working it out...".into());
+        self.doing = Some(Job::History(!self.history));
+    }
+
+    fn use_history(&mut self, yes: bool) {
         (self.stop)();
-        let done = match job {
-            Job::Learn => know::learn(&self.home, None).map(|found| match found.iter().map(|f| f.commands).sum::<usize>() {
-                0 => "There's nothing in your shell's history yet".into(),
-                n => format!("Learned from {} commands", util::commas(n as i64)),
-            }),
-            _ => know::start_over(&self.home).map(|_| "Started over. foreshell learns from every command you run".into()),
-        };
-        self.note = match done {
-            Ok(s) => Note::Good(s),
-            Err(e) => Note::Bad(e.0),
-        };
+        let done = know::use_history(&self.home, yes);
         self.know_again();
+        self.note = match done {
+            Err(e) => Note::Bad(e.0),
+            Ok(()) if yes => Note::Good("Connections are made from the template and your history".into()),
+            Ok(()) => Note::Good("Back to the template, and learning from now on. Your history is kept, so you can add it again".into()),
+        };
     }
 
     /// What's known has changed under the background process.
     fn know_again(&mut self) {
         (self.reload)();
         self.stale = false;
-        if let Ok(events) = Store::open(&self.home.db()).and_then(|s| s.all()) {
-            self.read = events.iter().filter(|e| e.source == "import").count();
-            self.learned = links::learned(&stats::transitions(&events), 2);
-        }
-        (self.open, self.sel) = (None, 0);
+        self.history = know::uses_history(&self.home);
+        self.open = None;
         self.build();
     }
 
@@ -431,7 +423,16 @@ impl App {
             Err(e) => self.note = Note::Bad(e.0),
             Ok(x) => {
                 let (i, n) = (self.open.unwrap_or(0), self.opt);
-                let o = &mut self.groups[i].options[n];
+                let all = &mut self.groups[i].options;
+                // The others share the rest. The exact numbers follow.
+                let others: i64 = all.iter().enumerate().filter(|o| o.0 != n).map(|o| o.1.score).sum();
+                for (_, o) in all.iter_mut().enumerate().filter(|o| o.0 != n && others > 0) {
+                    o.score = (o.score * (100 - new) + others / 2) / others;
+                }
+                if others == 0 && (1..99).contains(&new) {
+                    self.note = Note::Good("It's the only one, so it has all of it. Add another to share it".into());
+                }
+                let o = &mut all[n];
                 (o.score, o.id, o.kind) = (new, Some(x.id), "yours".into());
                 self.moved = true;
             }
@@ -477,11 +478,11 @@ impl App {
                     return;
                 };
                 let rows = d["candidates"].as_array().cloned().unwrap_or_default();
-                f.found = rows.iter().map(|c| format!("{:>3}  {}  ({})", c["score"], c["cmd"].as_str().unwrap_or(""), c["source"].as_str().unwrap_or(""))).collect();
+                f.found = rows.iter().map(|c| format!("{:>4}  {}  ({})", c["share"].as_i64().map_or(String::new(), |s| format!("{s}%")), c["cmd"].as_str().unwrap_or(""), c["source"].as_str().unwrap_or(""))).collect();
                 self.note = Note::Good(match (rows.is_empty(), d["shown"] == true) {
                     (true, _) => "Nothing to suggest".into(),
                     (_, true) => "Offers the first of these".into(),
-                    _ => "Not sure enough to offer one. ↓ would still show these".into(),
+                    _ => "What may follow. The first that fits is offered once you type".into(),
                 });
             }
             What::Export | What::Import if v[0].is_empty() => self.note = Note::Bad("Which file?".into()),
@@ -513,7 +514,7 @@ impl App {
                     Err(_) => self.note = Note::Bad(format!("{} is needed", f.fields[0].label)),
                     Ok(new) if providers::is_remote(&Llm::of(&new)) => {
                         self.note = Note::None;
-                        self.view = View::Confirm(Job::Ai(new));
+                        self.view = View::Confirm(new);
                     }
                     Ok(new) => self.try_ai(new),
                 }
@@ -555,7 +556,7 @@ impl App {
     fn rows() -> Vec<Row> {
         let ai = SETTINGS.iter().position(|s| s.group == settings::AI).unwrap_or(0);
         let mut rows: Vec<_> = (0..SETTINGS.len()).map(Row::Set).collect();
-        rows.splice(ai..ai, [Row::Links, Row::Learn, Row::Export, Row::Import, Row::StartOver, Row::Ai]);
+        rows.splice(ai..ai, [Row::Links, Row::From, Row::Export, Row::Import, Row::Ai]);
         rows
     }
 
@@ -607,24 +608,17 @@ impl App {
                 },
                 _ => {}
             },
-            View::Confirm(job) => {
-                let job = job.clone();
+            View::Confirm(new) => {
+                let new = std::mem::take(new);
                 self.view = View::Main;
-                self.note = Note::Good(match (k, &job) {
-                    (Key::Char('y' | 'Y'), Job::Ai(_)) => "Trying it...",
-                    (Key::Char('y' | 'Y'), Job::Learn) => "Learning from your history...",
-                    (Key::Char('y' | 'Y'), Job::StartOver) => "Starting over...",
-                    _ => return self.keep(),
-                }.into());
-                self.doing = Some(job);
+                if matches!(k, Key::Char('y' | 'Y')) {
+                    self.try_ai(new);
+                } else {
+                    self.note = Note::Good("Nothing changed".into());
+                }
             }
             View::Main => return self.list_key(k),
         }
-        true
-    }
-
-    fn keep(&mut self) -> bool {
-        self.note = Note::Good("Nothing changed".into());
         true
     }
 
@@ -660,8 +654,7 @@ impl App {
             (Key::End | Key::PageDown, _) => self.at = rows.len() - 1,
             (Key::Enter | Key::Right | Key::Char(' '), Row::Ai) => self.view = View::Pick(self.ai_now()),
             (Key::Enter | Key::Right | Key::Char(' '), Row::Links) => self.go(Tab::Connections),
-            (Key::Enter | Key::Right | Key::Char(' '), Row::Learn) => self.view = View::Confirm(Job::Learn),
-            (Key::Enter | Key::Right | Key::Char(' '), Row::StartOver) => self.view = View::Confirm(Job::StartOver),
+            (Key::Enter | Key::Right | Key::Left | Key::Char(' '), Row::From) => self.switch(),
             (Key::Enter | Key::Right | Key::Char(' '), Row::Export) => self.file_form(What::Export, "Export connections"),
             (Key::Enter | Key::Right | Key::Char(' '), Row::Import) => self.file_form(What::Import, "Import connections"),
             (Key::Enter | Key::Right | Key::Left | Key::Char(' '), Row::Set(i)) => {
@@ -693,6 +686,7 @@ impl App {
                     let fields = vec![Field::new("After I run", "git add README.md", ""), Field::new("And have typed", "nothing yet", "")];
                     self.view = View::Form(Form { what: What::Try, title: "What would foreshell suggest?", fields, on: 0, found: vec![] });
                 }
+                Line::From => self.switch(),
                 Line::Open(i) => {
                     self.opt = self.hit(&self.groups[i]).unwrap_or(0);
                     self.open = Some(i);
@@ -743,14 +737,9 @@ impl App {
                 body.extend(AI.iter().enumerate().map(row));
                 (body, i + 2, "↑↓ move   enter choose   esc back")
             }
-            View::Confirm(job) => {
-                let (text, question) = match job {
-                    Job::Ai(new) => (providers::remote_warning(&Llm::of(new)), "Send them there?"),
-                    Job::Learn => (LEARN.into(), "Learn from it?"),
-                    Job::StartOver => (START_OVER.into(), "Start over?"),
-                };
-                let mut body = wrap(&text, w);
-                body.extend([String::new(), paint("1", question)]);
+            View::Confirm(new) => {
+                let mut body = wrap(&providers::remote_warning(&Llm::of(new)), w);
+                body.extend([String::new(), paint("1", "Send them there?")]);
                 (body, 0, "y yes   any other key no")
             }
             _ if self.tab == Tab::Settings => self.draw_settings(w),
@@ -798,10 +787,9 @@ impl App {
                     let own = if mine > 0 { format!(", {mine} with your changes") } else { String::new() };
                     format!("{} commands{own}", self.groups.len())
                 }),
-                Row::Learn => (KNOWS, "Learn from your history", if self.read > 0 { format!("{} commands read", util::commas(self.read as i64)) } else { "not read yet".into() }),
+                Row::From => (KNOWS, "Connections are made from", self.from().into()),
                 Row::Export => (KNOWS, "Export connections", "to a file".into()),
                 Row::Import => (KNOWS, "Import connections", "from a file".into()),
-                Row::StartOver => (KNOWS, "Start over", "with the built-in connections".into()),
                 Row::Ai => (settings::AI, "AI model", AI[self.ai_now()].1.to_owned()),
             };
             if g != group {
@@ -812,7 +800,7 @@ impl App {
             let value = fit(&value, w.saturating_sub(name + 8));
             if on {
                 line = out.len();
-                let value = if matches!(row, Row::Set(_)) { format!("‹ {value} ›") } else { format!("  {value} →") };
+                let value = if matches!(row, Row::Set(_) | Row::From) { format!("‹ {value} ›") } else { format!("  {value} →") };
                 out.push(paint("1", &format!("› {}  {value}", pad(label, name))));
             } else {
                 out.push(format!("  {}    {}", pad(label, name), value));
@@ -822,11 +810,9 @@ impl App {
             Row::Set(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
                 SETTINGS[i].name, settings::show(&self.cfg, &SETTINGS[i])),
             Row::Links => "What is suggested after each command. Enter opens them".into(),
-            Row::Learn if self.read > 0 => "It learns from every command. Enter reads your shell's history again".into(),
-            Row::Learn => "It learns from every command. Enter adds those already in your shell's history".into(),
+            Row::From => format!("They keep learning either way.  foreshell connections {}", if self.history { "history" } else { "template" }),
             Row::Export => "Yours and what was learned, for another computer or to share".into(),
             Row::Import => "Adds them to what's here".into(),
-            Row::StartOver => "Forgets what was learned. Your own connections stay".into(),
             Row::Ai => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
         };
         out.push(String::new());
@@ -846,18 +832,19 @@ impl App {
                 Line::New if searching => format!("+ New connection after  {}", self.search.get()),
                 Line::New => "+ New connection".into(),
                 Line::Try => "? Try a command, to see what it would suggest".into(),
+                Line::From => format!("↺ Made from {}. Enter: {}", self.from().to_lowercase(), if self.history { "only the template" } else { "add your history" }),
                 Line::Open(i) => {
                     let g = &self.groups[*i];
                     if !searching && g.section() != section {
                         section = g.section();
                         out.extend([String::new(), paint("2", section)]);
                     }
-                    // What's offered, or the likeliest one if foreshell isn't sure enough to.
+                    // The likeliest one.
                     // In a search, the one that was found.
-                    let sure = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().find(|o| o.offered));
+                    let sure = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().find(|o| o.first));
                     let then = sure.or(g.options.iter().max_by_key(|o| o.score)).map_or("", |o| &o.then);
                     let (when, room) = (pad(&g.when, left), w.saturating_sub(left + 7));
-                    let then = if sure.is_some() { fit(then, room) } else { format!("{}  (unsure)", fit(then, room.saturating_sub(10))) };
+                    let then = if sure.is_some() { fit(then, room) } else { format!("{}  (never)", fit(then, room.saturating_sub(9))) };
                     match (on, sure) {
                         (true, _) => format!("{when}  →  {then}"),
                         (_, Some(_)) => format!("{when}  {}  {then}", paint("2", "→")),
@@ -877,23 +864,24 @@ impl App {
 
     /// Everything that can follow one command.
     fn draw_group(&self, g: &Group, w: usize) -> (Vec<String>, usize, &'static str) {
-        let mut out = vec![format!("After  {}", paint("1", &fit(&g.when, w - 7))), paint("2", &fit("suggest the one with the highest score", w)), String::new()];
+        let mut out = vec![format!("After  {}", paint("1", &fit(&g.when, w - 7))), paint("2", &fit("how likely each one is, in percent. The likeliest that fits what you type is suggested", w)), String::new()];
         let left = g.options.iter().map(|o| util::len(&o.then)).max().unwrap_or(0).max(20).min(w.saturating_sub(28).max(10));
         for (n, o) in g.options.iter().enumerate() {
             let on = n == self.opt;
             let bar = "█".repeat(((o.score + 9) / 10) as usize);
             let mark = if on { "›" } else { " " };
             let row = fit(&format!("{mark} {}  {bar:<10} {:>3}", pad(&o.then, left), o.score), w);
-            let tag = if o.offered { "suggested" } else if o.score == 0 { "never" } else { "" };
-            let tag = fit(tag, w.saturating_sub(util::len(&row) + 2));
-            out.push(format!("{}  {tag}", if on { paint("1", &row) } else { row }));
+            let tag = if o.first { "first" } else if o.score == 0 { "never" } else { "" };
+            let tag = if util::len(&row) + 2 + util::len(tag) > w { "" } else { tag };
+            out.push(format!("{}{}{tag}", if on { paint("1", &row) } else { row }, if tag.is_empty() { "" } else { "  " }));
         }
         let on = self.opt >= g.options.len();
         out.push(if on { paint("1", "› + Another suggestion") } else { "  + Another suggestion".into() });
         let about = self.selected().map_or(String::new(), |o| match o.kind.as_str() {
-            "yours" => "You set this score, so it stays as it is".into(),
+            "yours" => "You set this. What you do from now on still moves it".into(),
             "learned" => format!("Learned: you did this {} times", o.count),
-            _ => "Where foreshell starts from. The score follows what you do".into(),
+            _ if o.count > 0 => format!("From the template. You did this {} times", o.count),
+            _ => "From the template. What you do moves it".into(),
         });
         out.extend([String::new(), paint("2", &fit(&about, w))]);
         let keys = match self.selected() {
@@ -1090,7 +1078,7 @@ mod tests {
     use super::*;
     use crate::config::Cfg;
     use crate::engine::Engine;
-    use crate::store::Event;
+    use crate::store::{Event, Store};
     use crate::testing::{fake_server, Dir};
     use std::cell::Cell;
     use std::rc::Rc;
@@ -1134,6 +1122,12 @@ mod tests {
         assert_eq!(reloads.get(), 1);
         press(&mut a, &[Key::Right; 5]);
         assert_eq!(cfg().count, 9);
+        press(&mut a, &[Key::Down, Key::Right, Key::Right]);
+        assert_eq!(cfg().keep, 7);
+        press(&mut a, &[Key::Right; 5]);
+        assert_eq!(cfg().keep, 10);
+        press(&mut a, &[Key::Left; 9]);
+        assert_eq!(cfg().keep, 3);
         press(&mut a, &[Key::Down, Key::Enter]);
         assert!(cfg().always);
         press(&mut a, &[Key::Enter]); // around
@@ -1141,7 +1135,7 @@ mod tests {
         press(&mut a, &[Key::Down, Key::Down, Key::Right]);
         assert_eq!(cfg().dismiss, "left-left");
         press(&mut a, &[Key::Down, Key::Char(' ')]);
-        assert!(!cfg().next);
+        assert!(!cfg().all_tabs);
         assert!(!a.key(Key::Char('q')) && !a.key(Key::Esc) && !a.key(Key::Quit));
     }
 
@@ -1151,7 +1145,7 @@ mod tests {
         let (mut a, _) = app(&d, Tab::Connections);
         let mine = || Links::open(&d.home().links()).items;
         let text = plain(&a, 100, 60);
-        assert!(text.contains("Learned from you") && text.contains("Built in") && !text.contains("Yours"), "{text}");
+        assert!(text.contains("Learned from you") && text.contains("From the template") && !text.contains("Yours"), "{text}");
         press(&mut a, &[Key::Enter]); // the first line makes a new one
         write(&mut a, "mkdir {a}");
         press(&mut a, &[Key::Enter]);
@@ -1173,11 +1167,13 @@ mod tests {
         assert_eq!((mine()[0].then.as_str(), mine()[0].score), ("ls {a}", 85));
         assert_eq!(a.selected().unwrap().then, "ls {a}"); // its command is open, and it's selected
         assert!(plain(&a, 100, 40).contains("After  mkdir {a}"));
+        let sum = |a: &App| a.groups[a.open.unwrap()].options.iter().map(|o| o.score).sum::<i64>();
+        assert_eq!((a.selected().unwrap().score, sum(&a)), (85, 100));
         press(&mut a, &[Key::Right, Key::Right]);
-        assert_eq!(mine()[0].score, 95);
+        assert!(mine()[0].score == 95 && (99..=101).contains(&sum(&a)));
         let place = a.opt;
         a.settle();
-        assert!(a.selected().unwrap().offered && a.opt == place);
+        assert!(a.selected().unwrap().first && a.opt == place && sum(&a) == 100);
         press(&mut a, &[Key::Char('0')]);
         a.settle();
         assert!(mine()[0].score == 0 && a.selected().unwrap().then == "ls {a}" && a.opt == place); // nothing jumps
@@ -1246,24 +1242,33 @@ mod tests {
         std::fs::write(d.home().links(), "[oops").unwrap();
         let (mut a, _) = app(&d, Tab::Connections);
         assert!(plain(&a, 100, 40).contains("connections.json"));
-        press(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Right]);
+        press(&mut a, &[Key::Down, Key::Down, Key::Down, Key::Enter, Key::Right]);
         assert!(plain(&a, 100, 40).contains("Fix the file first"));
         assert_eq!(std::fs::read_to_string(d.home().links()).unwrap(), "[oops");
     }
 
     #[test]
-    fn starts_over_and_moves_connections() {
+    fn switches_history_and_moves_connections() {
         let d = Dir::new();
         let (mut a, reloads) = app(&d, Tab::Settings);
+        // Something was read from the shell's history already, so that it isn't looked for here.
+        let old = Event { ts: 5.0, session: "i".into(), cmd: "ls".into(), source: "import".into(), ..Default::default() };
+        Store::open(&d.home().db()).unwrap().add_many(&[old]).unwrap();
         let go = |a: &mut App, r: Row| {
             a.at = App::rows().iter().position(|x| *x == r).unwrap();
             press(a, &[Key::Enter]);
         };
-        assert!(plain(&a, 100, 40).contains("What it knows") && plain(&a, 100, 40).contains("not read yet"));
-        go(&mut a, Row::Learn);
-        assert!(plain(&a, 100, 40).contains("Learn from it?"));
-        press(&mut a, &[Key::Enter]); // only y is yes
-        assert!(!a.work() && plain(&a, 100, 40).contains("Nothing changed"));
+        assert!(plain(&a, 100, 40).contains("What it knows") && plain(&a, 100, 40).contains("The template and your history"));
+        go(&mut a, Row::From);
+        assert!(plain(&a, 100, 40).contains("Working it out") && a.work() && plain(&a, 100, 40).contains("‹ The template ›"));
+        assert!(!know::uses_history(&d.home()) && reloads.get() == 1);
+        // And back, from the list of connections.
+        a.go(Tab::Connections);
+        assert!(plain(&a, 100, 40).contains("Made from the template. Enter: add your history"));
+        press(&mut a, &[Key::Down, Key::Down, Key::Enter]);
+        assert!(a.work() && know::uses_history(&d.home()) && plain(&a, 100, 40).contains("Enter: only the template"));
+        a.go(Tab::Settings);
+
         Links::open(&d.home().links()).put(&json!("zip {a}"), &json!("unzip {a}"), &json!(70), None).unwrap();
         let file = d.path().join("c.json");
         let fill = |a: &mut App| {
@@ -1275,17 +1280,11 @@ mod tests {
         go(&mut a, Row::Export);
         fill(&mut a);
         assert!(plain(&a, 100, 40).contains("Exported 1 of your own") && file.exists());
-        go(&mut a, Row::StartOver);
-        assert!(plain(&a, 100, 40).contains("Your own connections"));
-        press(&mut a, &[Key::Char('y')]);
-        assert!(plain(&a, 100, 40).contains("Starting over...") && a.work() && plain(&a, 100, 40).contains("Started over"));
-        assert_eq!((Store::open(&d.home().db()).unwrap().count(None).unwrap(), a.learned.len(), reloads.get()), (0, 0, 1));
         let mine = || Links::open(&d.home().links());
-        assert_eq!(mine().items.len(), 1);
         mine().remove(1).unwrap();
         go(&mut a, Row::Import);
         fill(&mut a);
-        assert!(plain(&a, 100, 40).contains("Imported 1 of your own") && mine().items.len() == 1 && reloads.get() == 2);
+        assert!(plain(&a, 100, 40).contains("Imported 1 of your own") && mine().items.len() == 1 && reloads.get() == 3);
         go(&mut a, Row::Import);
         press(&mut a, &[Key::Clear, Key::Enter]);
         assert!(plain(&a, 100, 40).contains("Which file?"));

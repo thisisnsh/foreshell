@@ -99,17 +99,6 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, days: i64, top: usiz
 }
 
 /// How often each command followed each other one, in the same tab.
-pub fn transitions(events: &[Event]) -> Vec<(String, String, u32)> {
-    let mut last: HashMap<&str, &str> = HashMap::new();
-    let mut pairs: IndexMap<(&str, &str), u32> = IndexMap::new();
-    for e in events.iter().filter(|e| is_usable(&e.cmd)) {
-        if let Some(prev) = last.insert(&e.session, &e.cmd) {
-            *pairs.entry((prev, &e.cmd)).or_default() += 1;
-        }
-    }
-    pairs.into_iter().map(|((a, b), k)| (a.to_owned(), b.to_owned(), k)).collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

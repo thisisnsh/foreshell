@@ -1,9 +1,9 @@
 //! foreshell: AI next-command suggestions for zsh and bash. This file is the command line.
-mod board;
 mod check;
 mod config;
 mod daemon;
 mod engine;
+mod follow;
 mod know;
 mod links;
 mod menu;
@@ -67,6 +67,10 @@ enum LinkDo {
     Remove,
     Export,
     Import,
+    /// Make connections from the template and your history
+    History,
+    /// Make them from the template only
+    Template,
 }
 
 #[derive(Subcommand)]
@@ -78,11 +82,15 @@ enum Cmd {
         /// Don't ask before changing startup files
         #[arg(short, long)]
         yes: bool,
-        /// Learn from your shell history too, or read it again
-        #[arg(long, alias = "reimport")]
+        /// Use your shell history for connections too
+        #[arg(long)]
         history: bool,
+        /// Don't read your shell history at all
+        #[arg(long)]
+        no_import: bool,
+        /// Ask about the history, even with --yes, if there's someone to ask
         #[arg(long, hide = true)]
-        no_import: bool, // from when it was read without asking
+        ask: bool,
         #[arg(long)]
         no_train: bool,
     },
@@ -103,7 +111,7 @@ enum Cmd {
     Connections {
         action: Option<LinkDo>,
         args: Vec<String>,
-        /// 0 (never suggest) to 100 (always first)
+        /// How likely it is in percent. The others share the rest, and 0 is never
         #[arg(long)]
         score: Option<i64>,
         #[arg(long)]
@@ -149,17 +157,11 @@ enum Cmd {
     },
     /// Delete every recorded command that contains TEXT
     Forget { text: String },
-    /// Learn from your shell history too, or read it again
-    #[command(alias = "import")]
-    Learn {
+    /// Read your shell history again
+    Import {
         /// Read this history file, instead of your shell's
         #[arg(long)]
         file: Option<PathBuf>,
-    },
-    /// Forget what was learned, and start over with the built-in connections
-    Reset {
-        #[arg(short, long)]
-        yes: bool,
     },
     /// Learn the ranking again from your history
     Train {
@@ -254,7 +256,7 @@ fn detect(arg: Option<Shells>) -> Vec<&'static str> {
     }
 }
 
-fn install(home: &Home, shell: Option<Shells>, yes: bool, history: bool, learn: bool) -> Done {
+fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut history: Option<bool>, ask_anyway: bool, learn: bool) -> Done {
     let shells = detect(shell);
     if shells.is_empty() {
         say!("\n  {}  foreshell works in zsh and bash, and your shell is {}", c("31", "✗"), login_shell());
@@ -266,6 +268,11 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, history: bool, learn: 
         if !["", "y", "yes"].contains(&ask(&format!("\n  Set up foreshell in {}? [Y/n] ", files.join(", "))).as_str()) {
             return Ok(1);
         }
+    }
+    // Whoever has used foreshell before has chosen already.
+    let new = Store::open(&home.db()).and_then(|s| Ok(s.count(None)? == 0 && s.since_mark()?.is_none()))?;
+    if new && history.is_none() && import {
+        history = ask_about_history(yes, ask_anyway);
     }
     if tty() {
         out(&c("2", "\n  Setting up..."));
@@ -279,8 +286,11 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, history: bool, learn: 
         }
         daemon::stop(home); // it may be an older version, with the database open
         let store = Store::open(&home.db())?;
-        if history {
+        if import && store.count(Some("import"))? == 0 {
             know::read_histories(&store, None)?;
+        }
+        if new || history.is_some() {
+            store.set_since(if history == Some(true) { 0.0 } else { util::now() })?;
         }
         if learn {
             know::rank(home, &store, 2)?;
@@ -294,6 +304,24 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, history: bool, learn: 
     }
     done?;
     checkup(home, Some(shells[0]))
+}
+
+/// Your shell history always completes what you type. Should it shape connections as well?
+fn ask_about_history(yes: bool, anyway: bool) -> Option<bool> {
+    let mut keys: Box<dyn std::io::Read> = match std::fs::File::open("/dev/tty") {
+        _ if !tty() => return None,
+        Ok(t) if anyway => Box::new(t), // `curl | sh` has something else on stdin
+        _ if !yes && std::io::stdin().is_terminal() => Box::new(std::io::stdin()),
+        _ => return None,
+    };
+    say!("\n  Connections suggest what usually comes next, like  {}  after  {}.", c("1", "git commit"), c("1", "git add"));
+    say!("  They start from a template of common ones, and learn from every command you run.");
+    out("  Use your shell history for them too? You can change this later. [y/N] ");
+    let (mut line, mut b) = (String::new(), [0]);
+    while keys.read(&mut b).is_ok_and(|n| n == 1) && b[0] != b'\n' {
+        line.push(b[0] as char);
+    }
+    Some(["y", "yes"].contains(&line.trim().to_lowercase().as_str()))
 }
 
 fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
@@ -387,19 +415,15 @@ fn learn(home: &Home, file: Option<&Path>) -> Done {
     Ok(0)
 }
 
-fn reset(home: &Home, yes: bool) -> Done {
-    if !yes {
-        if !std::io::stdin().is_terminal() {
-            return oops("this forgets what foreshell learned. Without a prompt: foreshell reset --yes");
-        }
-        if !["y", "yes"].contains(&ask(&format!("{} Start over? [y/N] ", menu::START_OVER)).as_str()) {
-            say!("Nothing changed.");
-            return Ok(1);
-        }
+fn use_history(home: &Home, yes: bool) -> Done {
+    paused(home, || know::use_history(home, yes))?;
+    if yes {
+        step("connections are made from the template and your history");
+        say!("{}", c("2", "  Only the template:  foreshell connections template"));
+    } else {
+        step("connections are back to the template, and learn from what you do from now on");
+        say!("{}", c("2", "  Your history still completes what you type. Add it again:  foreshell connections history"));
     }
-    paused(home, || know::start_over(home))?;
-    step("started over with the built-in connections");
-    say!("{}", c("2", "  It learns from every command you run. To use your shell history too:  foreshell learn"));
     Ok(0)
 }
 
@@ -412,8 +436,8 @@ fn eval(home: &Home, holdout: f64) -> Done {
         return oops("--holdout is a share from 0.01 to 0.9");
     }
     step(&format!("replaying {} commands, scoring the newest {:.0}% as unseen", util::commas(events.len() as i64), holdout * 100.0));
-    let cfg = Cfg::of(&home.load());
-    for (k, v) in train::evaluate(&events, holdout, cfg.min_next, cfg.min_bound) {
+    let follow = engine::connections(home, &Cfg::of(&home.load()), &Links::open(&home.templates().with_extension("none")), &[], 0.0, &Default::default());
+    for (k, v) in train::evaluate(&events, holdout, follow) {
         let v = if k.ends_with('%') { format!("{v:.1}") } else { v.to_string() };
         say!("  {k:<50} {v:>6}");
     }
@@ -431,11 +455,12 @@ fn predict(home: &Home, q: Value) -> Done {
     if !hist.is_empty() {
         say!("{}", c("2", &format!("after: {}", hist[hist.len().saturating_sub(3)..].join("  ⏎  "))));
     }
-    let unsure = if res["shown"] == true { "" } else { " (not offered)" };
-    say!("{}", c("2", &format!("confidence {:.2}{unsure}", res["confidence"].as_f64().unwrap_or(0.0))));
     for (i, x) in res["candidates"].as_array().into_iter().flatten().enumerate() {
         let why: Vec<_> = x["why"].as_array().into_iter().flatten().map(|w| format!("{} {:+.2}", text(&w[0]), w[1].as_f64().unwrap_or(0.0))).collect();
-        say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &format!("[{}] {}", text(&x["source"]), why.join(", "))));
+        say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &match x["share"].as_i64() {
+            Some(s) => format!("[connection] {s}%"),
+            None => format!("[{}] {}", text(&x["source"]), why.join(", ")),
+        }));
     }
     Ok(0)
 }
@@ -457,7 +482,7 @@ fn show_stats(home: &Home, top: usize, days: u16, raw: bool) -> Done {
     if int(&h["commands"]) > 0 {
         say!("  typing saved      {}  ({} of {} characters)", c("1;32", &pct(&h["saved_pct"])), num(&h["chars_saved"]), num(&h["chars_total"]));
         say!("  suggestions used  {} of commands  ({} of {})", pct(&h["accepted_pct"]), num(&h["accepted"]), num(&h["commands"]));
-        say!("  next command      offered {} times, right {}", num(&h["offered"]), pct(&h["offered_right_pct"]));
+        say!("  first suggestion  offered {} times, right {}", num(&h["offered"]), pct(&h["offered_right_pct"]));
         let from: Vec<_> = rows(&h["by_source"], 99).iter().map(|r| format!("{} {}", text(&r[0], 40), int(&r[1]))).collect();
         if !from.is_empty() {
             say!("  came from         {}", from.join(", "));
@@ -537,6 +562,8 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
             let x = mine.put(&json!(when.unwrap_or(x.when)), &json!(then.unwrap_or(x.then)), &json!(score.unwrap_or(x.score)), Some(id))?;
             step(&format!("saved {}:  {}  →  {}  (score {})", x.id, x.when, x.then, x.score));
         }
+        LinkDo::History => return use_history(home, true),
+        LinkDo::Template => return use_history(home, false),
         LinkDo::Export => match args {
             [] => say!("{}", pretty(&know::export(home)?)),
             [f] => {
@@ -560,19 +587,27 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
                 say!("{}", c("31", e));
             }
             daemon::start(home);
-            let rows = links::learned(&stats::transitions(&Store::open(&home.db())?.all()?), 2);
-            let finals = |cmds: &[String]| daemon::query(home, &json!({"after": cmds}), 10.0)?["after"].as_array().cloned();
-            for g in board::build(&rows, &mine.items, &starters::shown(home, &home.load()), &finals).iter().take(n) {
+            let asked = daemon::query(home, &json!({"connections": true}), 10.0).and_then(|r| r["connections"].as_array().cloned());
+            let groups = match asked {
+                Some(g) => g,
+                None => know::connections(home)?.table(),
+            };
+            for g in groups.iter().take(n) {
                 say!("\n{}  {}", c("2", "after"), c("1", g["when"].as_str().unwrap_or("")));
-                for o in g["options"].as_array().into_iter().flatten().take(6) {
-                    let (top, score) = (o["offered"] == true, o["score"].as_i64().unwrap_or(0));
+                for o in g["options"].as_array().into_iter().flatten() {
+                    let (top, score) = (o["first"] == true, o["score"].as_i64().unwrap_or(0));
                     let bar = format!("{:<10}", "█".repeat((score as f64 / 10.0).round() as usize));
-                    let tag = if o["kind"] == "yours" { format!("yours, id {}", o["id"]) } else { o["kind"].as_str().unwrap_or("").into() };
+                    let tag = match o["kind"].as_str() {
+                        Some("yours") => format!("yours, id {}", o["id"]),
+                        Some("starter") => "template".into(),
+                        _ => "learned".into(),
+                    };
                     let mark = if top { c("32", "›") } else { " ".into() };
-                    say!("  {mark} {score:>3} {}  {}  {}", c(if top { "32" } else { "34" }, &bar), o["then"].as_str().unwrap_or(""), c("2", &tag));
+                    say!("  {mark} {score:>3}% {}  {}  {}", c(if top { "32" } else { "34" }, &bar), o["then"].as_str().unwrap_or(""), c("2", &tag));
                 }
             }
-            say!("\n{}foreshell connections", c("2", "› is what gets offered. Change them:  "));
+            say!("\n{}{}", c("2", "Made from  "), if know::uses_history(home) { "the template and your history" } else { "the template" });
+            say!("{}foreshell connections", c("2", "Change them  "));
         }
     }
     Ok(0)
@@ -728,7 +763,7 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Ok(!ok as i32)
     };
     match cmd {
-        Cmd::Install { shell, yes, history, no_import, no_train } => install(home, shell, yes, history && !no_import, !no_train),
+        Cmd::Install { shell, yes, history, no_import, ask, no_train } => install(home, shell, yes, !no_import, history.then_some(true), ask, !no_train),
         Cmd::Uninstall { purge } => uninstall(home, purge),
         Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
         Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings),
@@ -742,8 +777,7 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after}))
         }
         Cmd::Forget { text } => forget(home, &text),
-        Cmd::Learn { file } => learn(home, file.as_deref()),
-        Cmd::Reset { yes } => reset(home, yes),
+        Cmd::Import { file } => learn(home, file.as_deref()),
         Cmd::Train { epochs } => {
             let t = std::time::Instant::now();
             let store = Store::open(&home.db())?;

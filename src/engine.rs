@@ -1,18 +1,18 @@
 //! What to offer: the ranker, the connections and the AI model, put together.
 use crate::config::{Cfg, Home};
 use crate::links::{self, Links};
-use crate::model::{Cand, Context, Mode, Model, Weights, LLM};
+use crate::model::{Cand, Context, Model, Weights, LLM};
 use crate::providers::{self, Provider, Question};
 use crate::store::{self, is_sensitive, is_usable, Event, Store, Usage};
 use crate::util::{self, lock, log, now};
-use crate::starters::Templates;
+use crate::follow::{self, Follow};
 use crate::{msggen, starters};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const US: char = '\x1f';
@@ -21,7 +21,6 @@ const CTX_LEN: usize = 8;
 
 /// The candidates shown for one state of the line, to learn from once it runs.
 struct Point {
-    mode: Mode,
     cands: Vec<Cand>,
     has_prev: bool,
 }
@@ -33,7 +32,7 @@ struct Session {
     tmux: Option<(String, String)>,
     // About the current line, to learn from it and to measure whether we helped.
     points: IndexMap<String, Point>,
-    shown_next: Option<String>,
+    first: Option<String>, // the first thing offered
     sources: Vec<(String, &'static str)>,
     accepts: Vec<(usize, String)>,
 }
@@ -42,14 +41,13 @@ fn last_n(h: &VecDeque<Event>, n: usize) -> Vec<Event> {
     h.range(h.len().saturating_sub(n)..).cloned().collect()
 }
 
-/// Ranked options, after connections and starters had their say.
+/// What to offer, the first one as grey text.
 #[derive(Default)]
 pub struct Decision {
     pub cands: Vec<Cand>,
     pub conf: f64,
     pub link: Option<i64>, // set when one of the person's connections won
     pub show: bool,
-    typing: bool,
 }
 
 impl Decision {
@@ -62,7 +60,8 @@ struct State {
     model: Model,
     sessions: HashMap<String, Session>,
     links: Links,
-    templates: Templates,
+    follow: Follow,
+    since: f64, // connections are learned from what ran after this
     timeline: VecDeque<Event>, // every tab, in order
     dirty: u32,
 }
@@ -117,22 +116,53 @@ fn warn<T>(what: &str, r: rusqlite::Result<T>) {
     }
 }
 
+/// 127: there's no such command, so it's a typo or something not installed.
+fn follow_up(f: &mut Follow, since: f64, prev: &str, ev: &Event, chosen: bool) {
+    if ev.ts >= since && ev.exit != Some(127) {
+        f.observe(prev, &ev.cmd, ev.ts, chosen);
+    }
+}
+
+/// Connections as they are after all of these commands.
+pub fn connections(home: &Home, cfg: &Cfg, links: &Links, events: &[Event], since: f64, chosen: &HashSet<u64>) -> Follow {
+    let templates = if cfg.starters { starters::templates(home) } else { vec![] };
+    let mut f = Follow::new(templates, links.items.clone(), cfg.keep);
+    let mut last: HashMap<&str, &str> = HashMap::new();
+    for e in events {
+        if let Some(prev) = last.insert(&e.session, &e.cmd) {
+            follow_up(&mut f, since, prev, e, chosen.contains(&e.ts.to_bits()));
+        }
+    }
+    f
+}
+
+/// When the AI's ideas were taken: they count as connections from the first time.
+fn from_ai(store: &Store) -> HashSet<u64> {
+    let all = store.usage().unwrap_or_default();
+    all.into_iter().filter(|u| u.accepted && u.source.as_deref() == Some("ai")).map(|u| u.ts.to_bits()).collect()
+}
+
 impl State {
     fn session(&mut self, id: &str) -> &mut Session {
         self.sessions.entry(id.to_owned()).or_default()
     }
 
-    fn learn(&mut self, ev: Event) {
-        let st = self.sessions.entry(ev.session.clone()).or_default();
-        if let Some(prev) = st.history.back() {
-            self.templates.observe(&prev.cmd, &ev.cmd);
+    /// `chosen`: this was the AI's idea.
+    fn learn(&mut self, ev: &Event, chosen: bool) {
+        if let Some(prev) = self.sessions.get(&ev.session).and_then(|s| s.history.back()) {
+            follow_up(&mut self.follow, self.since, &prev.cmd, ev, chosen);
         }
-        self.model.observe(&ev, &last_n(&st.history, CTX_LEN));
+        self.learn_ranking(ev);
+    }
+
+    fn learn_ranking(&mut self, ev: &Event) {
+        let st = self.sessions.entry(ev.session.clone()).or_default();
+        self.model.observe(ev, &last_n(&st.history, CTX_LEN));
         st.history.push_back(ev.clone());
         if st.history.len() > 64 {
             st.history.pop_front();
         }
-        self.timeline.push_back(ev);
+        self.timeline.push_back(ev.clone());
         if self.timeline.len() > 500 {
             self.timeline.pop_front();
         }
@@ -162,26 +192,17 @@ impl State {
         out
     }
 
-    /// Give every option its final score (0-100) and put the highest first.
+    /// Put everything that fits in order:
     ///
-    /// * learned: foreshell's confidence in its best idea, and proportionally less for the rest
-    /// * starters: how often they are right, from a first guess to what this person does
-    /// * the person's connections: exactly the score they set; 0 removes the option
+    /// 1. connections, the likeliest first
+    /// 2. the AI's idea, if a connection is what's offered
+    /// 3. the best matches from the history, among them the AI's idea if there's no connection
+    /// 4. common commands, and programs on this computer
+    ///
+    /// So something is offered whenever anything fits. Nothing is, before anything is typed.
     fn decide(&mut self, cfg: &Cfg, ctx: &Context, cands: Vec<Cand>) -> Decision {
         let buf = ctx.buffer.as_str();
-        // The confidence was calibrated on thousands of commands. Someone's first few dozen say
-        // little yet, however clear they look.
-        let n = self.model.n as f64;
-        let conf = self.model.confidence(&cands, Mode::of(buf), !ctx.history.is_empty()).min((n + 1.0) / (n + 6.0));
-        let mut all: IndexMap<String, Cand> = IndexMap::new();
-        let best_score = cands.first().map_or(0.0, |c| c.score);
-        for mut c in cands {
-            c.last = 100.0 * conf * (c.score - best_score).max(-50.0).exp();
-            all.insert(c.cmd.clone(), c);
-        }
         let fits = |cmd: &str| cmd.starts_with(buf) && cmd != buf;
-        let new = |cmd: &str, source| Cand { cmd: cmd.to_owned(), source, ..Default::default() };
-
         let prev = ctx.history.iter().rev().map(|e| e.cmd.clone()).find(|c| is_usable(c));
         let lower = self.model.lower();
         let mut written: Option<Option<String>> = None;
@@ -189,65 +210,41 @@ impl State {
             let cwd = ctx.cwd.as_deref().filter(|_| ctx.use_git);
             written.get_or_insert_with(|| msggen::commit_message(cwd, prev.as_deref(), lower)).clone()
         };
-        if cfg.starters {
-            if let Some(prev) = &prev {
-                for (cmd, score) in self.templates.after(prev, &mut msg) {
-                    if fits(&cmd) {
-                        let c = all.entry(cmd).or_insert_with_key(|k| new(k, "starter"));
-                        if score > c.last {
-                            (c.last, c.source) = (score, "starter");
-                        }
-                    }
-                }
+        let mut all: IndexMap<String, Cand> = IndexMap::new();
+        let mut link = None;
+        for n in prev.as_ref().map_or(vec![], |p| self.follow.after(p, &mut msg)).into_iter().filter(|n| fits(&n.cmd)) {
+            if all.is_empty() {
+                link = n.yours;
             }
-            if !buf.is_empty() {
-                for (n, cmd) in starters::complete(buf).into_iter().enumerate() {
-                    // Below anything known about this person.
-                    all.entry(cmd.into()).or_insert_with_key(|k| Cand { last: 1.0 - n as f64 / 10.0, ..new(k, "starter") });
-                }
-            }
+            // Keep what the ranker knows about it, to learn from.
+            let c = cands.iter().find(|c| c.cmd == n.cmd).cloned().unwrap_or_default();
+            all.insert(n.cmd.clone(), Cand { cmd: n.cmd, source: "connection", share: Some(n.share), ..c });
         }
-        self.links.refresh();
-        let mut best: IndexMap<String, (i64, i64)> = IndexMap::new(); // command: score, connection
-        for link in &self.links.items {
-            let Some(env) = prev.as_ref().and_then(|p| links::matches(&link.when, p, false)) else { continue };
-            // Without staged files there's no message to write. Someone who asked for this command
-            // still gets it, up to the message.
-            let filled = links::fill(&link.then, &env, &mut msg).or_else(|| {
-                let cut = links::fill(&link.then, &env, &mut || Some("\u{1}".into())).filter(|_| link.score > 0)?;
-                cut.split_once('\u{1}').map(|(start, _)| start.to_owned())
-            });
-            if let Some(cmd) = links::usable(filled) {
-                let b = best.entry(cmd).or_insert((link.score, link.id));
-                if b.0 < link.score {
-                    *b = (link.score, link.id);
-                }
-            }
-            if link.score == 0 || link.then.contains("{message}") {
-                // The same command with another message counts as the same option.
-                if let Some(same) = links::fill(&link.then, &env, &mut || Some("{message}".into())) {
-                    for c in all.values_mut().filter(|c| links::matches(&same, &c.cmd, true).is_some()) {
-                        c.last = c.last.min(link.score as f64);
-                    }
-                }
-            }
+        if buf.is_empty() {
+            return Decision { cands: all.into_values().collect(), link, ..Default::default() };
         }
-        for (cmd, (score, _)) in best.iter().filter(|b| fits(b.0)) {
-            let c = all.entry(cmd.clone()).or_insert_with_key(|k| new(k, "connection"));
-            (c.last, c.source) = (*score as f64, "connection");
-        }
-        let mut ranked: Vec<Cand> = all.into_values().filter(|c| c.last > 0.0).collect();
-        ranked.sort_by(|a, b| b.last.total_cmp(&a.last));
-        let typing = !buf.is_empty();
-        let Some(top) = ranked.first() else { return Decision { typing, ..Default::default() } };
-        let link = best.get(&top.cmd).map(|b| b.1);
-        let bar = match typing {
-            true => cfg.min_prefix,
-            false if link.is_none() && top.bound => cfg.min_next.min(cfg.min_bound),
-            false => cfg.min_next,
+        let n = self.model.n as f64;
+        let conf = match all.values().next().and_then(|c| c.share) {
+            Some(share) => share,
+            // Calibrated on thousands of commands. Someone's first few dozen say little yet.
+            None => self.model.confidence(&cands, !ctx.history.is_empty()).min((n + 1.0) / (n + 6.0)),
         };
-        let conf = top.last / 100.0;
-        Decision { conf, link, show: conf >= bar && (typing || cfg.next), typing, cands: ranked }
+        let never = prev.as_ref().map_or(vec![], |p| self.follow.never(p));
+        let mut rest = cands;
+        if !all.is_empty() {
+            rest.sort_by_key(|c| c.v[LLM] == 0.0); // stable, so only the AI's idea moves
+        }
+        for c in rest.into_iter().filter(|c| !never.iter().any(|x| follow::rules_out(x, &c.cmd))) {
+            all.entry(c.cmd.clone()).or_insert(c);
+        }
+        let more = if cfg.starters { starters::complete(buf) } else { vec![] };
+        let programs = if cfg.starters && all.is_empty() && more.is_empty() { starters::programs(buf) } else { vec![] };
+        for cmd in more.into_iter().map(str::to_owned).chain(programs) {
+            if !never.iter().any(|x| follow::rules_out(x, &cmd)) {
+                all.entry(cmd.clone()).or_insert(Cand { cmd, source: "starter", ..Default::default() });
+            }
+        }
+        Decision { conf: if all.is_empty() { 0.0 } else { conf }, link, show: !all.is_empty(), cands: all.into_values().collect() }
     }
 
     /// Remember what's on screen, and where each option came from.
@@ -262,8 +259,8 @@ impl State {
             })
             .collect();
         let st = self.session(sid);
-        if buffer.is_empty() {
-            st.shown_next = top.map(str::to_owned);
+        if st.first.is_none() && !buffer.is_empty() {
+            st.first = top.map(str::to_owned);
         }
         for (cmd, source) in names {
             st.sources.retain(|s| s.0 != cmd);
@@ -273,12 +270,17 @@ impl State {
 }
 
 fn reply_fields(cfg: &Cfg, rid: &str, d: &Decision, top: Option<&str>) -> Vec<String> {
+    // The AI's idea is one of the options, however many others there are.
+    let ai = d.cands.iter().position(|c| c.v[LLM] != 0.0).filter(|&i| i >= cfg.count && cfg.count > 1);
     let mut opts: Vec<String> = d.cands.iter().take(cfg.count).map(|c| c.cmd.clone()).collect();
+    if let Some(i) = ai {
+        opts[cfg.count - 1] = d.cands[i].cmd.clone();
+    }
     if let Some(t) = top.filter(|t| !opts.iter().any(|o| o == t)) {
         opts.truncate(cfg.count - 1);
         opts.insert(0, t.to_owned());
     }
-    let list = if cfg.always && (d.typing || cfg.next) { "list" } else { "" };
+    let list = if cfg.always && d.show { "list" } else { "" };
     let mut f = vec!["S".into(), rid.into(), top.unwrap_or("").into(), list.into()];
     f.extend(opts);
     f
@@ -296,15 +298,18 @@ impl Engine {
             model: Model::new(Weights::load(&home.weights())),
             sessions: HashMap::new(),
             links: Links::open(&home.links()),
-            templates: Templates::open(&home),
+            follow: Follow::default(),
+            since: store.since_mark()?.unwrap_or(0.0),
             timeline: VecDeque::new(),
             dirty: 0,
         };
         let events = store.all()?;
         let n = events.len();
-        for e in events {
-            st.learn(e);
+        let chosen = from_ai(&store);
+        for e in &events {
+            st.learn_ranking(e);
         }
+        st.follow = connections(&home, &cfg, &st.links, &events, st.since, &chosen);
         if ai {
             log(&format!("loaded {n} commands in {:.2}s", t.elapsed().as_secs_f64()));
         }
@@ -324,6 +329,18 @@ impl Engine {
         lock(&self.worker).as_ref().is_some_and(|w| w.ready.load(Ordering::Relaxed))
     }
 
+    /// Everything known, including what the person changed in their connections just now.
+    fn state(&self) -> MutexGuard<'_, State> {
+        let mut st = lock(&self.st);
+        if st.links.refresh() {
+            match self.store.all() {
+                Ok(events) => st.follow = connections(&self.home, &self.cfg, &st.links, &events, st.since, &from_ai(&self.store)),
+                Err(e) => log(&format!("could not read the history: {e}")),
+            }
+        }
+        st
+    }
+
     // -------------------------------------------------------------- record
     pub fn record(&self, sid: &str, exit: &str, ms: &str, cwd: &str, cmd: &str) {
         let cmd = cmd.trim_end_matches('\n');
@@ -338,17 +355,19 @@ impl Engine {
             source: "live".into(),
         };
         msggen::forget_staged();
-        let mut st = lock(&self.st);
+        let mut st = self.state();
         let s = st.session(sid);
-        let (points, shown) = (std::mem::take(&mut s.points), s.shown_next.take());
+        let (points, shown) = (std::mem::take(&mut s.points), s.first.take());
         let (sources, accepts) = (std::mem::take(&mut s.sources), std::mem::take(&mut s.accepts));
         if !is_usable(cmd) {
             return; // secret, private (leading space) or several lines: never stored
         }
         for p in points.values() {
-            st.model.learn(&p.cands, cmd, p.mode, p.has_prev, false);
+            st.model.learn(&p.cands, cmd, p.has_prev, false);
         }
-        st.learn(ev.clone());
+        let kept: Vec<_> = accepts.iter().filter(|a| cmd.starts_with(&a.1)).collect();
+        let source = kept.last().and_then(|k| sources.iter().rev().find(|s| s.0.starts_with(&k.1)));
+        st.learn(&ev, source.is_some_and(|s| s.1 == "ai"));
         st.dirty += 1;
         let save = st.dirty >= 20;
         drop(st);
@@ -356,10 +375,8 @@ impl Engine {
             warn("history", self.store.drop_from_file(cmd, ev.ts - ms as f64 / 1000.0));
         }
         warn("could not store a command", self.store.add_many(std::slice::from_ref(&ev)));
-        let kept: Vec<_> = accepts.iter().filter(|a| cmd.starts_with(&a.1)).collect();
         let size = util::len(cmd);
         let filled = (0..size).filter(|i| kept.iter().any(|(from, text)| *from <= *i && *i < util::len(text))).count();
-        let source = kept.last().and_then(|k| sources.iter().rev().find(|s| s.0.starts_with(&k.1)));
         let usage = Usage {
             ts: ev.ts,
             cmd_len: size as i64,
@@ -405,14 +422,14 @@ impl Engine {
         warn("could not store commands", self.store.add_many(&new));
         log(&format!("picked up {} commands from other shells", new.len()));
         let mut st = lock(&self.st);
-        for e in new {
-            st.learn(e);
+        for e in &new {
+            st.learn(e, false);
         }
     }
 
     // ------------------------------------------------------------- predict
     pub fn predict(&self, sid: &str, rid: &str, cwd: &str, buffer: &str) -> (Decision, Context) {
-        let mut st = lock(&self.st);
+        let mut st = self.state();
         let history = st.before(sid, cwd);
         st.session(sid).last_rid = rid.into();
         let cwd = Some(cwd.to_owned()).filter(|c| !c.is_empty());
@@ -422,7 +439,7 @@ impl Engine {
         if !cands.is_empty() && s.points.len() < 10 && !s.points.contains_key(buffer) {
             s.points.insert(buffer.into(), Point::of(&ctx, &cands));
         }
-        let d = if buffer.starts_with(' ') { Decision { typing: true, ..Default::default() } } else { st.decide(&self.cfg, &ctx, cands) };
+        let d = if buffer.starts_with(' ') { Decision::default() } else { st.decide(&self.cfg, &ctx, cands) };
         st.offered(&self.cfg, sid, buffer, d.top().as_deref(), &d.cands);
         (d, ctx)
     }
@@ -430,44 +447,34 @@ impl Engine {
     /// `kind` is P (zsh: more may follow), p (once) or w (once, and may wait for the AI model).
     pub fn answer(&self, to: &Arc<Shell>, sid: &str, rid: &str, cwd: &str, buffer: &str, kind: &str) {
         let (d, ctx) = self.predict(sid, rid, cwd, buffer);
-        let worker = lock(&self.worker).clone().filter(|_| !buffer.starts_with(' '));
+        let worker = lock(&self.worker).clone().filter(|_| !buffer.trim().is_empty() && !buffer.starts_with(' '));
         let mut top = d.top();
-        if kind == "w" && top.is_none() {
-            top = d.cands.first().map(|c| c.cmd.clone()); // a key was pressed for this, so being unsure is fine
-            if let (None, Some(w)) = (&top, &worker) {
-                let (tx, rx) = mpsc::channel();
-                w.submit(Job { to: Reply::Waiting(tx), sid: sid.into(), rid: rid.into(), ctx, first: None });
-                let got = rx.recv_timeout(Duration::from_millis(self.cfg.llm.wait_ms)).ok();
-                return to.send(&got.unwrap_or_else(|| vec!["S".into(), rid.into(), String::new(), String::new()]));
-            }
+        if buffer.is_empty() && kind == "p" {
+            top = d.cands.first().map(|c| c.cmd.clone()); // bash 3.2 can't see what's typed, so this is all it gets
+        }
+        if let (true, None, Some(w)) = (kind == "w", &top, &worker) {
+            let (tx, rx) = mpsc::channel();
+            w.submit(Job { to: Reply::Waiting(tx), sid: sid.into(), rid: rid.into(), ctx, first: None });
+            let got = rx.recv_timeout(Duration::from_millis(self.cfg.llm.wait_ms)).ok();
+            return to.send(&got.unwrap_or_else(|| vec!["S".into(), rid.into(), String::new(), String::new()]));
         }
         to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref()));
-        let wanted = !buffer.trim().is_empty() || (self.cfg.llm.suggest_next && self.cfg.next);
-        if let Some(w) = worker.filter(|_| kind == "P" && d.conf < self.cfg.llm.threshold && wanted) {
+        if let Some(w) = worker.filter(|_| kind == "P" && d.conf < self.cfg.llm.threshold) {
             w.submit(Job { to: Reply::Shell(to.clone()), sid: sid.into(), rid: rid.into(), ctx, first: top });
         }
     }
 
     /// For the command line and its menus: what would be offered, and why.
     pub fn query(&self, q: &Value) -> Value {
-        let mut guard = lock(&self.st);
+        let mut guard = self.state();
         let st = &mut *guard;
+        if q["connections"] == true {
+            return json!({"connections": st.follow.table()});
+        }
         let texts = |v: &Value| -> Vec<Event> {
             let one = |c: &str| Event { cmd: c.into(), ..Default::default() };
             v.as_array().into_iter().flatten().filter_map(Value::as_str).map(one).collect()
         };
-        if q["after"].is_array() {
-            // The final scores after each of these commands.
-            let mut out = vec![];
-            for prev in texts(&q["after"]) {
-                let ctx = Context { history: vec![prev], now: now(), ..Default::default() };
-                let cands = st.model.rank(&ctx, None);
-                let d = st.decide(&self.cfg, &ctx, cands);
-                let finals: serde_json::Map<_, _> = d.cands.iter().take(60).map(|c| (c.cmd.clone(), json!(util::round(c.last, 1)))).collect();
-                out.push(json!({"top": d.top(), "finals": finals}));
-            }
-            return json!({"after": out});
-        }
         let buffer = q["buffer"].as_str().unwrap_or("").to_owned();
         let known = q["sid"].as_str().and_then(|s| st.sessions.get(s));
         let history = known.map_or_else(|| texts(&q["history"]), |s| last_n(&s.history, CTX_LEN));
@@ -475,8 +482,8 @@ impl Engine {
         let cands = st.model.rank(&ctx, None);
         let d = st.decide(&self.cfg, &ctx, cands);
         let cands: Vec<_> = d.cands.iter().take(q["k"].as_u64().unwrap_or(5) as usize).map(|c| {
-            let why: Vec<_> = st.model.explain(c, Mode::of(&ctx.buffer)).into_iter().take(4).map(|(f, x)| (f, util::round(x, 2))).collect();
-            json!({"cmd": c.cmd, "score": c.last.round_ties_even() as i64, "source": source_name(c.source), "why": why})
+            let why: Vec<_> = st.model.explain(c).into_iter().take(4).map(|(f, x)| (f, util::round(x, 2))).collect();
+            json!({"cmd": c.cmd, "share": c.share.map(|s| (s * 100.0).round() as i64), "source": source_name(c.source), "why": why})
         }).collect();
         json!({
             "confidence": d.conf,
@@ -510,7 +517,7 @@ impl Engine {
 
 impl Point {
     fn of(ctx: &Context, cands: &[Cand]) -> Point {
-        Point { mode: Mode::of(&ctx.buffer), cands: cands.iter().take(20).cloned().collect(), has_prev: !ctx.history.is_empty() }
+        Point { cands: cands.iter().take(20).cloned().collect(), has_prev: !ctx.history.is_empty() }
     }
 }
 
@@ -620,7 +627,7 @@ impl Worker {
         };
         let Some(cmd) = model.ask(&q)?.filter(|c| is_usable(c) && !providers::is_destructive(c)) else { return Ok(()) };
         let took = t.elapsed().as_millis();
-        let mut st = lock(&eng.st);
+        let mut st = eng.state();
         if st.session(&job.sid).last_rid != job.rid {
             return Ok(());
         }
@@ -630,11 +637,7 @@ impl Worker {
             s.points.insert(buffer.into(), Point::of(&job.ctx, &cands));
         }
         let d = st.decide(&eng.cfg, &job.ctx, cands);
-        let mut top = d.top();
-        // Nothing else to offer on an empty prompt: show its idea if that was asked for.
-        if top.is_none() && buffer.is_empty() && (job.asked() || lc.suggest_next) && d.cands.iter().any(|c| c.cmd == cmd) {
-            top = Some(cmd.clone());
-        }
+        let top = d.top();
         st.offered(&eng.cfg, &job.sid, buffer, top.as_deref(), &d.cands);
         drop(st);
         let fields = reply_fields(&eng.cfg, &job.rid, &d, top.as_deref());
@@ -668,7 +671,7 @@ fn screen(pane: Option<&(String, String)>) -> String {
 mod tests {
     use super::*;
     use crate::testing::{fake_server, Dir, Fake};
-    use crate::{board, config};
+    use crate::config;
 
     fn engine(d: &Dir, over: Value) -> Arc<Engine> {
         let mut v = d.home().load();
@@ -685,7 +688,7 @@ mod tests {
     }
     fn after(e: &Engine, prev: &str, buffer: &str) -> (Vec<(String, i64)>, Value) {
         let r = e.query(&json!({"history": [prev], "buffer": buffer, "k": 30}));
-        let c = r["candidates"].as_array().unwrap().iter().map(|c| (c["cmd"].as_str().unwrap().into(), c["score"].as_i64().unwrap())).collect();
+        let c = r["candidates"].as_array().unwrap().iter().map(|c| (c["cmd"].as_str().unwrap().into(), c["share"].as_i64().unwrap_or(0))).collect();
         (c, r)
     }
     fn first(e: &Engine, prev: &str, buffer: &str) -> String {
@@ -698,32 +701,56 @@ mod tests {
         run(e, "s", "/w", &["git add a.py", "git push", "git add b.py", "git push", "git add c.py", "git push"]);
     }
 
-    // ------------------------------------------------------------ starters
+    // ---------------------------------------------------- what is suggested
     #[test]
-    fn day_one() {
+    fn something_is_offered_once_you_type_and_nothing_before() {
         let d = Dir::new();
         let e = engine(&d, json!({}));
-        assert!(first(&e, "mkdir photos", "") == "cd photos" && after(&e, "mkdir photos", "").1["shown"] == true);
-        assert_eq!(first(&e, "git clone https://github.com/me/app.git", ""), "cd app");
-        assert_eq!(first(&e, "git clone https://github.com/me/app", ""), "cd app");
-        assert_eq!(first(&e, "pwd", "git s"), "git status");
-        assert!(after(&engine(&d, json!({"suggestions.starters": false})), "mkdir photos", "").0.is_empty());
+        let shown = |prev: &str, buffer: &str| {
+            let r = after(&e, prev, buffer).1;
+            if r["shown"] == true { r["candidates"][0]["cmd"].as_str().unwrap().to_owned() } else { String::new() }
+        };
+        assert_eq!(shown("mkdir photos", ""), "");
+        assert_eq!(shown("mkdir photos", "c"), "cd photos"); // follows from what just ran
+        assert_eq!(shown("git clone https://github.com/me/app.git", "c"), "cd app");
+        assert_eq!(shown("pwd", "g"), "git status"); // nothing follows pwd, so the best match
+        assert_eq!(shown("mkdir photos", "g"), "git status");
+        assert!(shown("pwd", "mkdi").starts_with("mkdir"));
+        assert_eq!(shown("pwd", "qqqq"), "");
         run(&e, "s", "/w", &["git stash list"]);
-        assert_eq!(first(&e, "pwd", "git st"), "git stash list"); // your own commands come first
+        assert_eq!(shown("pwd", "git st"), "git stash list"); // your own commands come before common ones
     }
 
     #[test]
-    fn starters_fade_as_habits_form() {
+    fn connections_come_first_and_then_the_best_match() {
         let d = Dir::new();
         let e = engine(&d, json!({}));
-        assert_eq!(after(&e, "mkdir x", "").0[0], ("cd x".into(), 85));
-        for i in 0..40 {
-            run(&e, "s", "/w", &[&format!("mkdir d{i}"), "code ."]);
+        run(&e, "t", "/w", &["make", "gh pr list", "make", "gh pr list", "make", "gh pr list"]);
+        for _ in 0..8 {
+            run(&e, "s", "/w", &["gcloud info", "ls", "gcloud info", "ls"]);
         }
-        assert_eq!(first(&e, "mkdir x", ""), "code .");
+        assert_eq!(first(&e, "make", "g"), "gh pr list"); // rarer, but it's what follows make
+        assert_eq!(first(&e, "date", "g"), "gcloud info");
+        assert_eq!(first(&e, "make", "gc"), "gcloud info");
     }
 
-    // -------------------------------------------------------- final scores
+    #[test]
+    fn typing_something_else_again_and_again_changes_what_is_offered() {
+        let d = Dir::new();
+        let e = engine(&d, json!({}));
+        let next = || first(&e, "git add x.py", "git ");
+        assert!(next().starts_with("git commit"));
+        run(&e, "s", "/w", &["git add a.py", "git diff --staged"]);
+        assert!(next().starts_with("git commit")); // once isn't a habit
+        for _ in 0..8 {
+            run(&e, "s", "/w", &["git add a.py", "git diff --staged"]);
+        }
+        assert_eq!(next(), "git diff --staged");
+        // The same after a restart.
+        let again = engine(&d, json!({}));
+        assert_eq!(after(&e, "git add x.py", "").0, after(&again, "git add x.py", "").0);
+    }
+
     #[test]
     fn your_commit_is_offered_with_or_without_staged_files() {
         let (d, repo) = (Dir::new(), Dir::new());
@@ -734,8 +761,8 @@ mod tests {
         let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap().status.success());
         let offered = || {
             e.record("t", "0", "1", cwd, "git add .");
-            let r = e.query(&json!({"sid": "t", "cwd": cwd}));
-            assert!(r["shown"] == true && r["candidates"][0]["score"] == 100);
+            let r = e.query(&json!({"sid": "t", "cwd": cwd, "buffer": "g"}));
+            assert!(r["shown"] == true && r["candidates"][0]["share"].as_i64() > Some(60), "{r}");
             r["candidates"][0]["cmd"].as_str().unwrap().to_owned()
         };
         git(&["init", "-q"]);
@@ -749,53 +776,30 @@ mod tests {
     }
 
     #[test]
-    fn the_number_you_set_is_the_number_that_counts() {
-        let d = Dir::new();
-        let e = engine(&d, json!({}));
-        for _ in 0..5 {
-            run(&e, "s", "/w", &["make", "make test"]);
-        }
-        put(&d, "make", "make install", 70);
-        let id = put(&d, "make", "make docs", 71);
-        put(&d, "make", "make test", 5); // learned, but turned down
-        let (c, r) = after(&e, "make", "");
-        assert_eq!(c[..2], [("make docs".into(), 71), ("make install".into(), 70)]);
-        assert!(c.contains(&("make test".into(), 5)) && r["confidence"] == 0.71 && r["connection"] == id);
-    }
-
-    #[test]
-    fn highest_score_wins_and_zero_means_never_there() {
+    fn what_you_set_and_what_you_never_want() {
         let d = Dir::new();
         let e = engine(&d, json!({}));
         pushes(&e);
-        assert_eq!(first(&e, "git add z.py", ""), "git push");
-        put(&d, "git add {f}", "git diff --cached {f}", 100);
-        assert_eq!(first(&e, "git add z.py", ""), "git diff --cached z.py");
+        assert_eq!(first(&e, "git add z.py", "git p"), "git push");
+        let id = put(&d, "git add {f}", "git diff --cached {f}", 80); // noticed at once
+        let (c, r) = after(&e, "git add z.py", "");
+        assert!(c[0] == ("git diff --cached z.py".into(), 80) && r["connection"] == id && r["shown"] == false);
+        assert_eq!(c.iter().map(|c| c.1).sum::<i64>(), 100);
         assert_eq!(first(&e, "git add z.py", "git p"), "git push"); // typing something else rules it out
-        put(&d, "git add {f}", "git diff --cached {f}", 1);
-        assert_eq!(first(&e, "git add z.py", ""), "git push");
         put(&d, "git add ...", "git push", 0);
-        let has = |prev| after(&e, prev, "").0.iter().any(|c| c.0 == "git push");
+        let has = |prev| after(&e, prev, "git p").0.iter().any(|c| c.0 == "git push");
         assert!(!has("git add z.py") && has("ls"));
         run(&e, "s", "/w", &["git add d.py", "git commit -m \"my words\""]);
         put(&d, "git add ...", "git commit -m \"{message}\"", 0); // whatever the message is
-        assert!(!after(&e, "git add d.py", "").0.iter().any(|c| c.0.contains("commit")));
-    }
-
-    #[test]
-    fn reused_arguments_get_a_lower_bar() {
-        let d = Dir::new();
-        let e = engine(&d, json!({"suggestions.starters": false}));
-        run(&e, "s", "/w", &["mkdir aa", "cd aa", "ls", "mkdir bb", "cd bb", "ls", "mkdir cc"]);
-        assert_eq!(e.predict("s", "1", "/w", "").0.top().unwrap(), "cd cc");
-        let strict = engine(&d, json!({"min_confidence_next": 1.0, "min_confidence_bound": 1.0, "suggestions.starters": false}));
-        assert_eq!(strict.predict("s", "1", "/w", "").0.top(), None);
+        assert!(!after(&e, "git add d.py", "git c").0.iter().any(|c| c.0.starts_with("git commit -m")));
+        Links::open(&d.home().links()).remove(id).unwrap();
+        assert!(!after(&e, "git add z.py", "").0.iter().any(|c| c.0.contains("--cached")));
     }
 
     #[test]
     fn options_reach_the_shell_in_order() {
         let d = Dir::new();
-        for (n, s) in [(1, 40), (2, 90), (3, 60), (4, 50)] {
+        for (n, s) in [(1, 10), (2, 40), (3, 30), (4, 20)] {
             put(&d, "make", &format!("echo {n}"), s);
         }
         let reply = |over: Value, buffer: &str| {
@@ -804,26 +808,26 @@ mod tests {
             let p = e.predict("s", "1", "/w", buffer).0;
             reply_fields(&e.cfg, "1", &p, p.top().as_deref())
         };
-        let always = |next: bool| json!({"suggestions.count": 3, "suggestions.list": "always", "suggestions.next": next});
-        assert_eq!(reply(always(true), ""), ["S", "1", "echo 2", "list", "echo 2", "echo 3", "echo 4"]);
-        // `next` off: nothing appears before you type, not even the list
-        assert_eq!(reply(always(false), ""), ["S", "1", "", "", "echo 2", "echo 3", "echo 4"]);
-        assert_eq!(reply(always(false), "echo")[3], "list");
+        let always = json!({"suggestions.count": 3, "suggestions.list": "always"});
+        let r = reply(always.clone(), "e");
+        assert!(r[..4] == ["S", "1", r[4].as_str(), "list"] && r.len() == 7 && r[4..].iter().all(|c| c.starts_with("echo ")), "{r:?}");
+        assert_eq!(reply(always, "")[2..4], ["", ""]);
+        assert_eq!(reply(json!({}), "e")[3], "");
     }
 
     #[test]
     fn usage_is_measured() {
         let d = Dir::new();
-        let e = engine(&d, json!({"min_confidence_next": 0.0, "suggestions.starters": false}));
+        let e = engine(&d, json!({}));
         pushes(&e);
         run(&e, "s", "/w", &["git add q.py"]);
-        assert_eq!(e.predict("s", "1", "/w", "").0.top().unwrap(), "git push");
-        e.accepted("s", "0", "git push");
+        assert_eq!(e.predict("s", "1", "/w", "git p").0.top().unwrap(), "git push");
+        e.accepted("s", "5", "git push");
         run(&e, "s", "/w", &["git push"]);
         let u = e.store.usage().unwrap().pop().unwrap();
-        assert_eq!((u.cmd_len, u.shown, u.right, u.accepted, u.saved), (8, true, true, true, 7));
-        assert!(["history", "pattern"].contains(&u.source.unwrap().as_str()));
-        e.predict("s", "2", "/w", "");
+        assert_eq!((u.cmd_len, u.shown, u.right, u.accepted, u.saved), (8, true, true, true, 2));
+        assert_eq!(u.source.unwrap(), "connection");
+        e.predict("s", "2", "/w", "g");
         e.accepted("s", "0", "something else"); // accepted, then changed their mind
         run(&e, "s", "/w", &["ls"]);
         let u = e.store.usage().unwrap().pop().unwrap();
@@ -843,29 +847,6 @@ mod tests {
         }
     }
 
-    // --------------------------------------------------------------- board
-    #[test]
-    fn board_groups_every_source_with_real_scores() {
-        let d = Dir::new();
-        let e = engine(&d, json!({}));
-        run(&e, "s", "/w", &["git add a.py", "git commit -m \"x\"", "git add b.py", "git push", "git add c.py", "git push"]);
-        put(&d, "git add {f}", "git diff --cached {f}", 77);
-        let t = |a: &str, b: &str, k| (a.to_owned(), b.to_owned(), k);
-        let rows = links::learned(&[t("git add a.py", "git commit -m \"x\"", 1), t("git add b.py", "git push", 2)], 1);
-        let finals = |c: &[String]| e.query(&json!({"after": c}))["after"].as_array().cloned();
-        let groups = board::build(&rows, &Links::open(&d.home().links()).items, &Templates::open(&d.home()).all, &finals);
-        // `git add {f}` and `git add ...` are the same kind of command
-        let add: Vec<_> = groups.iter().filter(|g| g["when"].as_str().unwrap().starts_with("git add")).collect();
-        assert_eq!(add.len(), 1);
-        let opts = add[0]["options"].as_array().unwrap();
-        let opt = |then: &str| opts.iter().find(|o| o["then"] == then).unwrap();
-        assert_eq!(opt("git diff --cached {f}")["score"], 77);
-        assert!(opt("git push")["kind"] == "learned" && opt("git status")["kind"] == "starter");
-        assert!(opt("git commit -m \"{message}\"")["score"].as_i64().unwrap() > 0);
-        assert!(opts[0]["offered"] == true && opts.iter().filter(|o| o["offered"] == true).count() == 1);
-        assert_eq!(opts[0]["score"], *opts.iter().map(|o| &o["score"]).max_by_key(|s| s.as_i64()).unwrap());
-    }
-
     // ------------------------------------------------------------ all tabs
     #[test]
     fn a_new_tab_continues_from_the_others() {
@@ -873,7 +854,7 @@ mod tests {
         let e = engine(&d, json!({}));
         run(&e, "one", "/w", &["mkdir photos"]);
         run(&e, "two", "/elsewhere", &["ls"]);
-        assert_eq!(e.predict("new", "1", "/w", "").0.top().unwrap(), "cd photos"); // the same folder wins over the latest
+        assert_eq!(e.predict("new", "1", "/w", "c").0.top().unwrap(), "cd photos"); // the same folder wins over the latest
         run(&e, "new", "/w", &["pwd"]);
         let h = e.predict("new", "2", "/w", "").1.history;
         assert!(h.len() == 1 && h[0].cmd == "pwd"); // then it's on its own
@@ -926,12 +907,12 @@ mod tests {
 
     // ---------------------------------------------------------- the AI model
     #[derive(Clone, Default)]
-    struct Wire(Arc<Mutex<Vec<Vec<String>>>>);
+    struct Wire(Arc<Mutex<Vec<Vec<String>>>>); // the lines sent
     impl Write for Wire {
         fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
             let f: Vec<_> = std::str::from_utf8(b).unwrap().trim_end().split(US).map(str::to_owned).collect();
             assert!(f[2].is_empty() || f[4..].contains(&f[2]));
-            lock(&self.0).push(f[..3].to_vec());
+            lock(&self.0).push(f);
             Ok(b.len())
         }
         fn flush(&mut self) -> std::io::Result<()> {
@@ -939,8 +920,11 @@ mod tests {
         }
     }
     impl Wire {
-        fn lines(&self) -> Vec<Vec<String>> {
+        fn all(&self) -> Vec<Vec<String>> {
             lock(&self.0).clone()
+        }
+        fn lines(&self) -> Vec<Vec<String>> {
+            self.all().into_iter().map(|l| l[..3].to_vec()).collect()
         }
         fn shell(&self) -> Arc<Shell> {
             Shell::new(Box::new(self.clone()))
@@ -953,8 +937,8 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
-    fn with_ai(d: &Dir, srv: &Fake, next: bool) -> Arc<Engine> {
-        let e = engine(d, json!({"llm.provider": "server", "llm.url": srv.url, "llm.debounce_ms": 40, "llm.suggest_next": next,
+    fn with_ai(d: &Dir, srv: &Fake) -> Arc<Engine> {
+        let e = engine(d, json!({"llm.provider": "server", "llm.url": srv.url, "llm.debounce_ms": 40,
                                  "suggestions.starters": false}));
         wait(|| e.ai_ready());
         e
@@ -964,7 +948,7 @@ mod tests {
     #[test]
     fn zsh_gets_the_ai_answer_later_and_bursts_ask_once() {
         let (d, srv, w) = (Dir::new(), fake_server(), Wire::default());
-        let (e, shell) = (with_ai(&d, &srv, false), w.shell());
+        let (e, shell) = (with_ai(&d, &srv), w.shell());
         for (i, b) in ["t", "ta", "tar", "tar "].iter().enumerate() {
             e.answer(&shell, "s", &(i + 1).to_string(), "/w", b, "P");
         }
@@ -973,20 +957,29 @@ mod tests {
     }
 
     #[test]
-    fn empty_prompt_is_only_guessed_when_wanted() {
+    fn a_connection_goes_before_the_ai_and_becomes_one_when_taken() {
         let (d, srv, w) = (Dir::new(), fake_server(), Wire::default());
-        with_ai(&d, &srv, false).answer(&w.shell(), "s", "1", "/w", "", "P");
-        std::thread::sleep(Duration::from_millis(200));
-        assert!(lock(&srv.seen).is_empty());
-        let e = with_ai(&d, &srv, true);
-        e.answer(&w.shell(), "s", "1", "/w", "", "P");
-        wait(|| w.lines().last().unwrap()[2] == TAR);
+        put(&d, "make", "tar -tf old.tgz", 50);
+        put(&d, "make", "ls", 60);
+        let (e, shell) = (with_ai(&d, &srv), w.shell());
+        e.answer(&shell, "s", "1", "/w", "", "P"); // never on an empty line
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(lock(&srv.seen).is_empty() && w.lines()[0][2].is_empty());
+        run(&e, "s", "/w", &["make"]);
+        e.answer(&shell, "s", "2", "/w", "tar ", "P");
+        wait(|| w.all().iter().filter(|l| l[1] == "2").count() == 2);
+        let last = w.all().pop().unwrap();
+        assert_eq!(last[2..], ["tar -tf old.tgz", "", "tar -tf old.tgz", TAR]); // offered, and one more to choose from
+        e.accepted("s", "4", TAR);
+        run(&e, "s", "/w", &[TAR]);
+        let has = |e: &Engine| after(e, "make", "").0.iter().any(|c| c.0 == TAR && c.1 > 0);
+        assert!(has(&e) && has(&engine(&d, json!({"suggestions.starters": false}))));
     }
 
     #[test]
     fn bash_key_press_waits_for_the_ai_but_the_prompt_never_does() {
         let (d, srv, w) = (Dir::new(), fake_server(), Wire::default());
-        let e = with_ai(&d, &srv, false);
+        let e = with_ai(&d, &srv);
         let ask = |rid: &str, buffer: &str, kind: &str| {
             e.answer(&w.shell(), "s", rid, "/w", buffer, kind);
             w.lines().pop().unwrap()[2].clone()

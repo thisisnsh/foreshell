@@ -3,7 +3,7 @@
 use crate::config::{Cfg, Home};
 use crate::providers::{self, Apple, Server, OLLAMA_URL};
 use crate::store::Store;
-use crate::{daemon, setup, util};
+use crate::{daemon, know, setup, util};
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
@@ -181,17 +181,19 @@ pub fn run(home: &Home, shell: Option<&str>, actual: &str) -> Vec<Row> {
     let mut rows = vec![check_shell(home, shell, actual)];
     rows.extend(other_copy());
     if daemon::start(home) {
-        let store = Store::open(&home.db());
-        let n = store.as_ref().map_or(0, |s| s.count(None).unwrap_or(0));
-        let read = store.as_ref().map_or(0, |s| s.count(Some("import")).unwrap_or(0)) > 0;
-        let learn = format!("{} learn", me(home));
-        let more: &[(&str, &str)] = if read { &[] } else { &[("to use your shell history too", &learn)] };
+        let n = Store::open(&home.db()).and_then(|s| s.count(None)).unwrap_or(0);
         let text = match n {
             0 => "starts with common commands, learns as you go".into(),
-            1 => "learned from 1 command".into(),
-            _ => format!("learned from {} commands", util::commas(n)),
+            1 => "completes from 1 command".into(),
+            _ => format!("completes from {} commands", util::commas(n)),
         };
-        rows.push(row("history", Level::Ok, text, more));
+        rows.push(row("history", Level::Ok, text, &[]));
+        let (see, add) = (format!("{} connections", me(home)), format!("{} connections history", me(home)));
+        rows.push(if know::uses_history(home) {
+            row("connect", Level::Ok, "learned from your history and the template", &[("see what follows each command", &see)])
+        } else {
+            row("connect", Level::Ok, "from the template, learning as you go", &[("see what follows each command", &see), ("use your shell history too", &add)])
+        });
     } else {
         rows.push(row("daemon", Level::Bad, "didn't start", &[("see why", &format!("cat {}", home.log().display()))]));
     }

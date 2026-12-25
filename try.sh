@@ -43,8 +43,8 @@ echo "{\"llm\": {\"enabled\": $AI}}" > "$BOX/home/config.json"
 echo
 echo "  foreshell in $("$BIN" --version | head -1 | cut -c1-40)"
 echo
-echo "  try   mkdir photos"
-echo "        git add README.md"
+echo "  try   mkdir photos, then type c"
+echo "        git add README.md, then type g"
 echo "        ffmpeg -i in.mov   and pause"
 echo
 if [ "$KIND" = zsh ]; then printf '  →   accept\n  ↓   more options\n  ←   dismiss\n'
