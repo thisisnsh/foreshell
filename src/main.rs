@@ -117,7 +117,7 @@ enum Cmd {
         #[arg(short, default_value_t = 25)]
         n: usize,
     },
-    /// Keystrokes saved, and what to teach it
+    /// Keystrokes saved, what to teach it and what you use most
     Stats {
         /// How many rows to show in each list
         #[arg(short, default_value_t = 3)]
@@ -325,7 +325,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
         ("settings", "change anything, including AI"),
         ("connections", "what is suggested after each command"),
         ("predict", "what it would suggest, and why"),
-        ("stats", "keystrokes saved, and what to teach it"),
+        ("stats", "keystrokes saved, and what you use most"),
         ("forget TEXT", "delete recorded commands with that text"),
         ("uninstall", "remove it"),
     ] {

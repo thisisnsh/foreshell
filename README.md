@@ -223,7 +223,7 @@ variable that you name with `--key-env`.
 | `foreshell settings` | Shows or changes everything, including the history and the AI model |
 | `foreshell connections` | Shows or changes what is suggested after each command |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
-| `foreshell stats` | Keystrokes saved, and what to teach it |
+| `foreshell stats` | Keystrokes saved, what to teach it and what you use most |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
 | `foreshell install` | Sets up your shell |
 | `foreshell uninstall` | Removes it from your shell |

@@ -1,6 +1,6 @@
-//! Whether foreshell helps, in a few numbers.
+//! Whether foreshell helps, and what you do in the shell, in a few numbers.
 use crate::model::Counter;
-use crate::store::{Event, Usage};
+use crate::store::{is_usable, Event, Usage};
 use crate::util;
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -18,8 +18,9 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, top: usize) -> Value
     let right = first.iter().filter(|u| u.right).count() as i64;
     let typed_anyway = first.iter().filter(|u| u.right && !u.accepted).count();
 
+    // Out of the same lines, so that it compares with how many were right.
+    let waved = first.iter().filter(|u| u.dismissed.is_some()).count() as i64;
     let (mut sources, mut dismissed) = (Counter::default(), Counter::default());
-    let mut days: HashMap<i64, i64> = HashMap::new();
     for u in usage {
         if let Some(s) = u.source.as_ref().filter(|_| u.accepted) {
             sources.add(s, 1);
@@ -27,84 +28,110 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, top: usize) -> Value
         if let Some(d) = &u.dismissed {
             dismissed.add(d, 1);
         }
-        *days.entry(util::local(u.ts).0).or_default() += u.saved;
     }
-    // None if nothing ran in those seven days.
-    let week = |ago: i64| {
-        let of: Vec<_> = (ago..ago + 7).filter_map(|i| days.get(&(today - i))).collect();
-        (!of.is_empty()).then(|| of.into_iter().sum::<i64>())
-    };
 
+    let events: Vec<_> = events.iter().filter(|e| e.ts <= now + 60.0 && is_usable(&e.cmd)).collect();
     // What ran is only in the events. They have the same time.
     let ran: HashMap<u64, &str> = events.iter().filter(|e| e.source == "live").map(|e| (e.ts.to_bits(), e.cmd.trim_end())).collect();
-    let (mut saves, mut missed) = (Counter::default(), Counter::default());
+    let (mut taken, mut missed) = (Counter::default(), Counter::default());
     for u in usage {
         let Some(cmd) = ran.get(&u.ts.to_bits()) else { continue };
-        if u.saved > 0 {
-            saves.add(cmd, u.saved as u32);
-        }
-        if u.typed == Some(true) && !u.accepted && !u.right && util::len(cmd) >= 5 {
+        if u.accepted {
+            taken.add(cmd, 1);
+        } else if u.typed == Some(true) && !u.right && util::len(cmd) >= 5 {
             missed.add(cmd, 1);
         }
     }
     let mut missed: Vec<_> = missed.most_common(usize::MAX).into_iter().filter(|m| m.1 >= 2).collect();
     missed.sort_by_key(|(cmd, n)| std::cmp::Reverse(*n as usize * util::len(cmd))); // the most typing first
     missed.truncate(top);
+
+    let mut used = Counter::default();
+    let (mut days, mut hours): (HashMap<i64, i64>, _) = (HashMap::new(), [0; 24]);
+    for e in &events {
+        let (day, hour) = util::local(e.ts);
+        used.add(e.cmd.trim_end(), 1);
+        *days.entry(day).or_default() += 1;
+        hours[hour.min(23)] += 1;
+    }
+    let on = |ago: i64| days.get(&(today - ago)).copied().unwrap_or(0);
+    let start = (on(0) == 0) as i64; // today isn't over
+    let streak = (start..).take_while(|i| on(*i) > 0).count();
+    let busiest = (0..24).rev().max_by_key(|h| hours[*h]).filter(|h| hours[*h] > 0);
     json!({
         "since": usage.first().map(|u| util::iso(util::local(u.ts).0)),
         "commands": usage.len(),
         "characters": sum(&|u| u.cmd_len),
         "saved": saved,
-        "saved_this_week": week(0),
-        "saved_last_week": week(7),
         "finished": finished,
         "finished_pct": pct(finished, usage.len() as i64),
         "first_suggestions": first.len(),
         "first_right": right,
         "first_right_pct": pct(right, first.len() as i64),
         "right_but_typed": typed_anyway,
-        "saves_most": saves.most_common(top),
-        "still_typed": missed,
-        "dismissed": dismissed.most_common(top),
+        "dismissed": waved,
+        "dismissed_pct": pct(waved, first.len() as i64),
         "came_from": sources.most_common(usize::MAX),
+        "most_accepted": taken.most_common(top),
+        "most_dismissed": dismissed.most_common(top),
+        "still_typed": missed,
+        "shell": {
+            "commands": events.len(),
+            "different": used.map.len(),
+            "last_7_days": (0..7).map(on).sum::<i64>(),
+            "week_before": (7..14).map(on).sum::<i64>(),
+            "streak": streak,
+            "busiest_hour": busiest,
+            "most_used": used.most_common(top),
+        },
     })
 }
 
 /// What people see. `c` adds a color: (code, text).
 pub fn page(d: &Value, c: &dyn Fn(&str, &str) -> String) -> String {
-    let int = |k: &str| d[k].as_i64().unwrap_or(0);
-    let num = |k: &str| util::commas(int(k));
-    if int("commands") == 0 {
-        return "Nothing to show yet. Use foreshell in a new tab for a while.\n".into();
-    }
-    let s = if int("saved") == 1 { "" } else { "s" };
-    let mut out = c("1;32", &format!("{} keystroke{s} saved", num("saved"))) + "\n";
-    out += &format!("{}% of commands finished by foreshell ({} of {})\n", int("finished_pct"), num("finished"), num("commands"));
-    if int("first_suggestions") > 0 {
-        out += &format!("{}% of first suggestions were right ({} of {})\n", int("first_right_pct"), num("first_right"), num("first_suggestions"));
-    }
-    if !d["saved_last_week"].is_null() {
-        let most = int("saved_this_week").max(int("saved_last_week")).max(1) as f64;
-        out += "\n";
-        for (name, k) in [("This week", "saved_this_week"), ("Last week", "saved_last_week")] {
-            let bar = "█".repeat((14.0 * int(k) as f64 / most).round() as usize);
-            out += &format!("{name}   {}  {}\n", c("34", &format!("{bar:<14}")), num(k));
+    const WIDE: usize = 37; // the longest command in a list
+    let int = |v: &Value| v.as_i64().unwrap_or(0);
+    let num = |v: &Value| util::commas(int(v));
+    let line = |name: &str, value: String| format!("  {name:<31}  {value}\n");
+    let of = |pct: &str, n: &str, all: &str| format!("{}% ({} of {})", int(&d[pct]), num(&d[n]), num(&d[all]));
+    let mut out = c("1", "General") + "\n";
+    if int(&d["commands"]) > 0 {
+        out += &line("keystrokes saved", c("1;32", &num(&d["saved"])));
+        out += &line("commands finished by foreshell", of("finished_pct", "finished", "commands"));
+        if int(&d["first_suggestions"]) > 0 {
+            out += &line("correct first suggestions", of("first_right_pct", "first_right", "first_suggestions"));
         }
+        if int(&d["dismissed"]) > 0 {
+            out += &line("suggestions dismissed", of("dismissed_pct", "dismissed", "first_suggestions"));
+        }
+    } else {
+        out += "  nothing yet, use foreshell in a new tab for a while\n";
     }
-    let mut list = |title: &str, k: &str, sign: &str| {
-        let rows: Vec<_> = d[k].as_array().into_iter().flatten().map(|r| (util::head(r[0].as_str().unwrap_or(""), 60), r[1].as_i64().unwrap_or(0))).collect();
-        let wide = rows.iter().map(|r| util::len(r.0)).max().unwrap_or(0);
-        if !rows.is_empty() {
-            out += &format!("\n{}\n", c("1", title));
+    let shell = &d["shell"];
+    if int(&shell["commands"]) > 0 {
+        out += &format!("\n{}\n", c("1", "Your shell"));
+        out += &line("commands", format!("{} ({} different)", num(&shell["commands"]), num(&shell["different"])));
+        let before = if int(&shell["week_before"]) > 0 { format!(" ({} the week before)", num(&shell["week_before"])) } else { String::new() };
+        out += &line("last 7 days", num(&shell["last_7_days"]) + &before);
+        if int(&shell["streak"]) > 0 {
+            out += &line("streak", format!("{} day{}", num(&shell["streak"]), if int(&shell["streak"]) == 1 { "" } else { "s" }));
         }
-        for (cmd, n) in &rows {
-            out += &format!("  {cmd:<wide$}   {}{sign}\n", util::commas(*n));
+        out += &line("busiest hour", format!("{:02}:00", int(&shell["busiest_hour"])));
+    }
+    for (title, rows) in [("Most accepted", &d["most_accepted"]), ("Teach foreshell", &d["still_typed"]), ("Most used", &shell["most_used"])] {
+        let rows = rows.as_array().map_or(&[][..], |r| r);
+        if rows.is_empty() {
+            continue;
         }
-        !rows.is_empty()
-    };
-    list("Saves you most", "saves_most", "");
-    if list("You still type these", "still_typed", "×") {
-        out += &format!("  {}\n", c("2", "→ teach it: foreshell connections"));
+        out += &format!("\n{}\n", c("1", title));
+        for r in rows {
+            let cmd = r[0].as_str().unwrap_or("");
+            let cmd = if util::len(cmd) > WIDE { util::head(cmd, WIDE - 1).to_owned() + "…" } else { cmd.to_owned() };
+            out += &format!("  {cmd:<WIDE$}   {}×\n", num(&r[1]));
+        }
+        if title == "Teach foreshell" {
+            out += &format!("  {}\n", c("2", "→ add them: foreshell connections"));
+        }
     }
     out
 }
@@ -141,41 +168,61 @@ mod tests {
             (-4.0, "git push", 0, typed(true)), // typed, but right all the same
             (-3.0, build, 0, typed(false)),
             (-2.0, build, 0, Usage { dismissed: Some("npm test".into()), ..typed(false) }),
-            (-1.0, "cargo test", 0, typed(false)), // once is no habit
+            (-1.0, "cargo test --workspace --all-features --locked", 0, typed(false)), // once is no habit
         ]);
-        assert_eq!(plain(&d), "\
-14 keystrokes saved
-33% of commands finished by foreshell (2 of 6)
-50% of first suggestions were right (3 of 6)
+        let hour = util::local(NOW - 5.0).1; // depends on the time zone
+        assert_eq!(plain(&d), format!("\
+General
+  keystrokes saved                 14
+  commands finished by foreshell   33% (2 of 6)
+  correct first suggestions        50% (3 of 6)
+  suggestions dismissed            17% (1 of 6)
 
-This week   ██████████████  7
-Last week   ██████████████  7
+Your shell
+  commands                         6 (4 different)
+  last 7 days                      5 (1 the week before)
+  streak                           1 day
+  busiest hour                     {hour:02}:00
 
-Saves you most
-  git status   14
+Most accepted
+  git status                              2×
 
-You still type these
-  npm run build   2×
-  → teach it: foreshell connections
-");
-        assert_eq!((&d["right_but_typed"], &d["dismissed"]), (&json!(1), &json!([["npm test", 1]])));
+Teach foreshell
+  npm run build                           2×
+  → add them: foreshell connections
+
+Most used
+  git status                              2×
+  npm run build                           2×
+  git push                                1×
+"));
+        assert_eq!((&d["right_but_typed"], &d["most_dismissed"]), (&json!(1), &json!([["npm test", 1]])));
     }
 
     #[test]
     fn what_has_no_data_is_left_out() {
-        assert_eq!(plain(&stats(&[])), "Nothing to show yet. Use foreshell in a new tab for a while.\n");
+        assert_eq!(plain(&stats(&[])), "General\n  nothing yet, use foreshell in a new tab for a while\n");
         // From ↑, and from before the first suggestion was counted like this.
         let old = Usage { typed: None, shown: true, ..Default::default() };
-        let d = stats(&[(0.0, "make all", 1, Usage { typed: Some(false), ..old.clone() }), (1.0, "make all", 0, old.clone()), (2.0, "make all", 0, old)]);
-        assert_eq!(plain(&d), "1 keystroke saved\n33% of commands finished by foreshell (1 of 3)\n\nSaves you most\n  make all   1\n");
+        let up = Usage { typed: Some(false), dismissed: Some("make".into()), ..old.clone() };
+        let page = plain(&stats(&[(0.0, "make all", 1, up), (1.0, "make all", 0, old.clone()), (2.0, "make all", 0, old)]));
+        assert!(page.contains("33% (1 of 3)") && page.contains("Most used"), "{page}");
+        assert!(!["correct", "dismissed", "Teach", "week before"].iter().any(|s| page.contains(s)), "{page}");
     }
 
     #[test]
     fn most_first_and_only_a_few() {
-        let ran: Vec<_> = [("aaaaa", 1), ("bbbbb", 9), ("ccccc", 4), ("ddddd", 5)].iter().enumerate().map(|(i, (c, n))| (i as f64, *c, *n, typed(true))).collect();
-        assert_eq!(stats(&ran)["saves_most"], json!([["bbbbb", 9], ["ddddd", 5], ["ccccc", 4]]));
-        let long = "x".repeat(20);
-        let ran: Vec<_> = ["short", "short", "short", &long, &long].iter().enumerate().map(|(i, c)| (i as f64, *c, 0, typed(false))).collect();
-        assert_eq!(stats(&ran)["still_typed"], json!([[long, 2], ["short", 3]]));
+        let row = |cmds: &[&str], saved| stats(&cmds.iter().enumerate().map(|(i, c)| (i as f64, *c, saved, typed(false))).collect::<Vec<_>>());
+        assert_eq!(row(&["a", "b", "b", "c", "c", "c", "d", "d"], 1)["most_accepted"], json!([["c", 3], ["b", 2], ["d", 2]]));
+        let long = "x".repeat(50);
+        let d = row(&["short", "short", "short", &long, &long], 0);
+        assert_eq!(d["still_typed"], json!([[long, 2], ["short", 3]]));
+        assert!(plain(&d).contains(&format!("  {}…   2×\n", "x".repeat(36))));
+    }
+
+    #[test]
+    fn a_streak_lasts_until_the_day_is_over() {
+        let days = |ago: &[f64]| stats(&ago.iter().map(|d| (-d * DAY, "ls", 0, typed(true))).collect::<Vec<_>>())["shell"]["streak"].take();
+        assert_eq!([days(&[2.0, 1.0, 0.0]), days(&[2.0, 1.0]), days(&[3.0, 2.0]), days(&[3.0, 0.0])], [json!(3), json!(2), json!(0), json!(1)]);
     }
 }
