@@ -18,7 +18,7 @@ Website: [foreshell.dev](https://foreshell.dev)
 * **Learns from every tab.** It starts from the history you already have, then learns from each
   command in every tab. New to the terminal? Common commands are built in until it knows yours.
 * **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
-  `←` to dismiss them all. In bash, press `→` again.
+  `Esc` to dismiss them all. In bash, press `→` again.
 * **Takes your corrections.** Add your own suggestions, change how strongly one is offered, or turn
   one off for good.
 * **Asks AI only when unsure.** A small model on your computer goes first. When unsure, it can ask
@@ -90,7 +90,7 @@ Type as you always do. When the grey text is what you want, press `→`.
 | bash 4 or newer | The next command in a dim line above the prompt | `→` | `→` again |
 | bash 3.2, the one in macOS | The same dim line | `Ctrl-]` | |
 
-In zsh, `←` dismisses the suggestions until you clear the line or run something, and `↓` brings them back
+In zsh, `Esc` dismisses the suggestions until you clear the line or run something, and `↓` brings them back
 sooner. `↑` on the first option closes just the list. In bash, `→` after the last option brings back what you typed.
 
 In zsh, `⌥→` or `Alt-F` accepts one word at a time. In bash 4 or newer, `→` also completes what you've
@@ -137,6 +137,7 @@ foreshell settings list always      # change one
 | `options` | 5 | How many options to choose from, 1 to 9 |
 | `list` | key | `key` shows the options when you press `↓`, `always` keeps them open |
 | `flicker` | brief | `brief` makes the grey text flicker like a flame when it appears, `always` keeps it going, `off` doesn't. zsh only |
+| `dismiss` | esc | The key that dismisses suggestions: `esc`, `esc-esc`, `left` or `left-left`. zsh only. In vi mode, `esc` only closes the options |
 | `next` | on | Suggests the next command before you type |
 | `cutoff` | 30% | How sure it has to be to do that |
 | `starters` | on | Built-in suggestions, until it knows yours |

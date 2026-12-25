@@ -3,7 +3,8 @@
 #   →  / Ctrl-F / End     accept the suggestion
 #   ⌥→ / Alt-F            accept the next word
 #   ↓ / ↑                 go through the other options
-#   ←                     dismiss: no more suggestions until the line is cleared, or ↓
+#   Esc                   dismiss: no more suggestions until the line is cleared, or ↓
+#                         (or another key: foreshell settings dismiss)
 #                         (↑ on the first option, or typing, closes just the list)
 #
 # Talks to the foreshell daemon over a Unix socket with zsh's built-in zsocket,
@@ -25,8 +26,9 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
-typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_shown=0
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_shown=0 _fs_wait=0
 typeset -g _fs_mode= _fs_first= _fs_flicked=
+typeset -g _fs_key=esc _fs_keymap=emacs _fs_held= _fs_was= _fs_left=
 typeset -ga _fs_opts _fs_heat _fs_flame
 typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
 
@@ -51,6 +53,7 @@ _fs_connect() {
   [[ -n $_fs_fd ]] && return 0
   if [[ -S $FORESHELL_SOCK ]] && zsocket $FORESHELL_SOCK 2>/dev/null; then
     _fs_fd=$REPLY
+    _fs_send C || return 1
     [[ -n $TMUX && -n $TMUX_PANE ]] && _fs_send "T$_fs_US$_fs_sid$_fs_US${TMUX%%,*}$_fs_US$TMUX_PANE"
     return 0
   fi
@@ -133,7 +136,53 @@ _fs_render() {
     fi
   fi
   _fs_shown=$(( open || ghost ))
+  _fs_hold_esc $open
   _fs_highlight
+}
+
+# Esc is only ours while there is something to dismiss. In vi mode it has a job already, so
+# there one Esc is only taken while the list is open. Once dismissed, it stays ours for the
+# rest of the line if it did nothing before: otherwise pressing it again would beep.
+_fs_hold_esc() {  # $1 = the list is open
+  local seq=
+  case $_fs_key in
+    esc) if (( $1 )) || [[ $_fs_shown == 1 && $_fs_keymap == emacs ]]; then seq='^['; fi ;;
+    esc-esc) (( _fs_shown )) && seq='^[^[' ;;
+  esac
+  [[ $_fs_off == 1 && $_fs_was == undefined-key ]] && seq=$_fs_held
+  _fs_hold "$seq"
+}
+
+_fs_hold() {  # $1 = the keys to take, or nothing to give them back
+  [[ $1 == "$_fs_held" ]] && return 0
+  if [[ -n $_fs_held ]]; then
+    if [[ $_fs_was == undefined-key ]]; then
+      bindkey -M $_fs_keymap -r $_fs_held
+    else
+      bindkey -M $_fs_keymap $_fs_held $_fs_was
+    fi
+  fi
+  _fs_held=$1 _fs_was=
+  [[ -n $1 ]] || return 0
+  _fs_was=${"$(bindkey -M $_fs_keymap $1)"##* }
+  bindkey -M $_fs_keymap $1 foreshell-dismiss
+  return 0
+}
+
+# Arrows and Alt start with an Esc too, so when Esc is ours zsh waits 0.4 seconds to see if
+# more follows. Terminals send those at once, so 0.04 is enough. zsh looks at KEYTIMEOUT only
+# when it starts reading a line: change it right before, and give it back right after.
+_fs_quick_esc() {
+  _fs_find_keymap
+  [[ $_fs_key == esc && $_fs_keymap == emacs ]] && (( KEYTIMEOUT > 4 && ! _fs_wait )) || return 0
+  _fs_wait=$KEYTIMEOUT KEYTIMEOUT=4
+}
+_fs_usual_esc() {
+  (( _fs_wait )) && KEYTIMEOUT=$_fs_wait
+  _fs_wait=0
+}
+_fs_find_keymap() {
+  if [[ "$(bindkey -lL main)" == *viins* ]]; then _fs_keymap=viins; else _fs_keymap=emacs; fi
 }
 
 _fs_request() {
@@ -161,7 +210,10 @@ _fs_on_reply() {
   fi
   local -a f
   f=( "${(@ps:$_fs_US:)line}" )
-  if [[ $f[1] == F && $f[2] == $_fs_flick ]]; then
+  if [[ $f[1] == C ]]; then
+    _fs_hold ''
+    _fs_key=$f[2]
+  elif [[ $f[1] == F && $f[2] == $_fs_flick ]]; then
     _fs_call _fs_flicker $f[4] $f[3]
   elif [[ $f[1] == S && $f[2] == $_fs_req ]]; then
     _fs_call _fs_apply "${(@)f}"
@@ -224,6 +276,8 @@ _fs_burn() {  # $1 = strength, $2 = characters
 
 # ---------------------------------------------------------------- zle hooks
 _fs_line_init() {
+  _fs_hold ''
+  _fs_usual_esc
   _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_flame=() _fs_flicked= _fs_last_buf=$BUFFER
   _fs_request
 }
@@ -244,6 +298,7 @@ _fs_pre_redraw() {
 _fs_line_finish() {
   (( ++_fs_req ))                                  # drop replies still in flight
   _fs_sugg= _fs_opts=() _fs_sel=0 _fs_off=0 _fs_mark_end=0 POSTDISPLAY=
+  _fs_hold ''
   _fs_highlight
   zle -R
 }
@@ -303,13 +358,22 @@ _fs_close() {
   (( ++_fs_req ))
   _fs_render
 }
-# Not Esc: zsh waits after that one to see if it is the start of another key.
 foreshell-dismiss() {
   emulate -L zsh
-  if (( _fs_shown && CURSOR == $#BUFFER )); then
-    _fs_off=1
-    _fs_close
+  _fs_off=1
+  _fs_close
+}
+foreshell-left() {
+  emulate -L zsh
+  local -i here=$(( _fs_shown && CURSOR == $#BUFFER ))
+  if [[ $_fs_key == left ]] && (( here )); then
+    zle foreshell-dismiss
+  elif [[ $_fs_key == left-left && $LASTWIDGET == $WIDGET && -n $_fs_left ]] && (( EPOCHREALTIME - _fs_left < 0.5 )); then
+    _fs_left= CURSOR=$#BUFFER                      # back to where the first one started
+    zle foreshell-dismiss
   else
+    _fs_left=
+    (( here )) && _fs_left=$EPOCHREALTIME
     zle .backward-char
   fi
 }
@@ -343,6 +407,8 @@ _fs_preexec() { _fs_cmd=${1:-$3} _fs_cwd=$PWD _fs_t0=$EPOCHREALTIME }
 
 _fs_precmd() {
   local ec=$?
+  _fs_hold ''
+  _fs_quick_esc
   [[ -n $_fs_cmd ]] || return 0
   local cmd=$_fs_cmd
   _fs_cmd=
@@ -360,6 +426,7 @@ zle -N foreshell-accept
 zle -N foreshell-accept-eol
 zle -N foreshell-accept-word
 zle -N foreshell-dismiss
+zle -N foreshell-left
 add-zle-hook-widget line-init _fs_line_init
 add-zle-hook-widget line-pre-redraw _fs_pre_redraw
 add-zle-hook-widget line-finish _fs_line_finish
@@ -381,7 +448,7 @@ precmd_functions=(_fs_precmd ${precmd_functions:#_fs_precmd})  # first, to see $
   done
   for km in emacs viins; do
     bindkey -M $km '^[[C' foreshell-accept '^[OC' foreshell-accept
-    bindkey -M $km '^[[D' foreshell-dismiss '^[OD' foreshell-dismiss
+    bindkey -M $km '^[[D' foreshell-left '^[OD' foreshell-left
     bindkey -M $km '^[[1;3C' foreshell-accept-word '^[[1;9C' foreshell-accept-word
   done
   bindkey -M emacs '^F' foreshell-accept '^E' foreshell-accept-eol \

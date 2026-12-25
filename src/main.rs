@@ -314,7 +314,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
     if bad {
         return Ok(1);
     }
-    for line in check::lesson(shell.unwrap_or("zsh"), &c) {
+    for line in check::lesson(shell.unwrap_or("zsh"), &Cfg::of(&home.load()).dismiss, &c) {
         say!("  {line}");
     }
     say!();

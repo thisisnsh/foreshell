@@ -10,6 +10,7 @@
 //!                                        nothing else to offer (bash: the right arrow)
 //!     T <sid> <tmux socket> <pane>       where this shell's screen can be read
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
+//!     C                                  how to behave: "C <key that dismisses>" (zsh)
 //!     F <token> <step>                   time the next frame of the flicker: "F <token> <step + 1>
 //!                                        <strength>" when it's due, nothing when it's off (zsh)
 //!     Q <json>                           a question from the command line, JSON reply
@@ -59,6 +60,7 @@ fn handle(eng: &Engine, stream: UnixStream) {
                     return;
                 }
             }
+            ("C", _) => shell.send(&["C".into(), eng.cfg.dismiss.clone()]),
             ("F", 3..) => {
                 let step = f[2].parse().unwrap_or(0) % 1000;
                 if let Some((wait, strength)) = flicker(&eng.cfg.flicker, step) {

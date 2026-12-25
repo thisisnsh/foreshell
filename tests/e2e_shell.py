@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import pty
+import re
 import select
 import sqlite3
 import subprocess
@@ -28,7 +29,7 @@ import pyte
 ROOT = Path(__file__).resolve().parent.parent
 BIN = os.environ.get("FORESHELL_TEST_BIN") or str(ROOT / "target" / "release" / "foreshell")
 COLS, ROWS = 110, 30
-LEFT = "\x1b[D"
+ESC, LEFT = "\x1b", "\x1b[D"
 
 
 class Term:
@@ -60,7 +61,7 @@ class Term:
                 self.stream.feed(data)
 
     def send(self, s: str, wait=0.4):
-        for ch in s:
+        for ch in re.findall(r"\x1b\[[0-9;]*[A-Za-z]|.", s, re.S):  # a terminal sends an arrow at once
             os.write(self.fd, ch.encode())
             self.pump(0.02)
         self.pump(wait)
@@ -193,28 +194,27 @@ def main():
         t.send("\x1b[A", wait=0.3)
         ok &= check("↑ on the first closes the list", closed(t) and t.ghost() == "printf %s-%s two one", str(t.lines()[-3:]))
         t.send("\x1b[B", wait=0.3)
-        t.send(LEFT, wait=0.2)
-        ok &= check("← dismisses the list and the grey text", closed(t) and not t.ghost(), str(t.lines()[-3:]))
+        t.send(ESC, wait=0.15)
+        ok &= check("Esc dismisses the list and the grey text", closed(t) and not t.ghost(), str(t.lines()[-3:]))
         t.bells = 0
-        t.send(LEFT, wait=0.2)
+        t.send(ESC, wait=0.2)
         t.send("git st", wait=0.5)
         ok &= check("they stay away while you type", t.cursor_line().endswith("$ git st") and not t.ghost(), t.cursor_line())
-        ok &= check("a second ← doesn't beep", t.bells == 0, f"bells={t.bells}")
+        ok &= check("a second Esc doesn't beep or eat a key", t.bells == 0, f"bells={t.bells}")
         t.send("\x1b[B", wait=0.5)
         ok &= check("↓ brings them back", t.ghost() == "atus" and closed(t), f"ghost={t.ghost()!r}")
-        t.send(LEFT, wait=0.2)
-        ok &= check("← dismisses grey text without a list, and stays put", not t.ghost() and t.screen.cursor.x == 8,
+        t.send(ESC, wait=0)
+        t.pump(0.13)
+        ok &= check("Esc dismisses grey text at once", not t.ghost() and t.screen.cursor.x == 8,
                     f"ghost={t.ghost()!r} x={t.screen.cursor.x}")
-        t.send(LEFT, wait=0.2)
-        ok &= check("← again moves", t.screen.cursor.x == 7, f"x={t.screen.cursor.x}")
         t.send("\x15", wait=0.5)
         ok &= check("clearing the line starts afresh", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("git st", wait=0.5)
-        t.send(LEFT, wait=0.2)
+        t.send(ESC, wait=0.2)
         t.send("\x7f" * 6, wait=0.5)
         ok &= check("so does deleting it letter by letter", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
-        t.send(LEFT, wait=0.2)
-        ok &= check("← on an empty line dismisses", not t.ghost(), f"ghost={t.ghost()!r}")
+        t.send(ESC, wait=0.2)
+        ok &= check("Esc on an empty line dismisses", not t.ghost(), f"ghost={t.ghost()!r}")
         t.send("\x03", wait=0.6)
         ok &= check("the next prompt has suggestions again", t.ghost() == "printf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("zzqq", wait=0.4)
@@ -288,8 +288,8 @@ def main():
         ok &= check("always keeps going", len(frames(3)) > 12)
         t.send("a", wait=0.3)
         ok &= check("typing along it keeps the rest", len(shades()) == 3 and t.cursor_line().endswith("$ git status"), str(shades()))
-        t.send(LEFT, wait=0.5)
-        ok &= check("← dismisses it while it flickers", t.cursor_line().endswith("$ git sta"), t.cursor_line())
+        t.send(ESC, wait=0.2)
+        ok &= check("Esc dismisses it while it flickers", t.cursor_line().endswith("$ git sta"), t.cursor_line())
         t.send("\x15", wait=0.5)
         t.send("git st", wait=0.5)
         t.send("\x1b[C", wait=0.5)
@@ -301,6 +301,39 @@ def main():
         t.pump(0.5)
         ok &= check("it isn't left half burnt when the daemon goes", shades() == calm, str(shades()))
         t.send("\x15", wait=0.2)
+        t.send("zz$KEYTIMEOUT", wait=0.2)
+        t.send("\x01echo \r", wait=0.6)
+        ok &= check("Esc gives zsh its waiting time back", "zz40" in t.lines(), str(t.lines()[-3:]))
+
+        def typed(key):  # the state after typing with the suggestion there, and then pressing it
+            t.send("\x03", wait=0.3)
+            t.send("git st", wait=0.5)
+            had = t.ghost() == "atus"
+            for k in key:
+                t.send(k, wait=0.1)
+            t.pump(0.6)
+            return had, t.cursor_line().endswith("$ git status"), t.screen.cursor.x
+
+        for name, key, others in (("esc-esc", [ESC, ESC], [[LEFT]]), ("left", [LEFT], []), ("left-left", [LEFT, LEFT], [[LEFT]])):
+            subprocess.run(fs + ["settings", "dismiss", name], env=env, stdout=subprocess.DEVNULL)
+            t.bells = 0
+            t.send("\r", wait=0.5)
+            ok &= check(f"dismiss {name}", typed(key) == (True, False, 8) and not t.bells, f"{t.cursor_line()} x={t.screen.cursor.x} bells={t.bells}")
+            for o in others:
+                had, _, x = typed(o)
+                t.send("\x1b[C", wait=0.3)
+                ok &= check("  one ← only moves", had and x == 7 and t.ghost() == "atus", f"x={x} ghost={t.ghost()!r}")
+        subprocess.run(fs + ["settings", "dismiss", "esc"], env=env, stdout=subprocess.DEVNULL)
+        subprocess.run(fs + ["settings", "flicker", "always"], env=env, stdout=subprocess.DEVNULL)
+        t.send("\x03", wait=0.3)
+        t.send("bindkey -v\r", wait=0.8)
+        t.send("git st", wait=0.5)
+        t.send(ESC, wait=0.7)
+        t.send("x", wait=0.3)
+        ok &= check("in vi mode, Esc is still for commands", t.cursor_line().endswith("$ git s"), t.cursor_line())
+        t.send("\x03", wait=0.3)
+        t.send("bindkey -e\r", wait=0.5)
+        subprocess.run(fs + ["settings", "flicker", "off"], env=env, stdout=subprocess.DEVNULL)
         subprocess.run(fs + ["stop", "-q"], env=env)
         t.pump(0.3)
         t.send("git st", wait=3.0)                  # finds no daemon -> spawns one in the background

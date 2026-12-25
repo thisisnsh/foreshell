@@ -82,15 +82,22 @@ fn other_copy() -> Option<Row> {
 }
 
 /// How to use it, shown rather than explained.
-pub fn lesson(shell: &str, c: &dyn Fn(&str, &str) -> String) -> Vec<String> {
+pub fn lesson(shell: &str, dismiss: &str, c: &dyn Fn(&str, &str) -> String) -> Vec<String> {
     let line = |s: &str| s.to_owned();
     if shell == "zsh" {
+        let key = match dismiss {
+            "esc-esc" => "esc esc",
+            "left" => "←",
+            "left-left" => "← ←",
+            _ => "esc",
+        };
+        let row = |k: &str, what: &str| format!("{}{:w$}{what}", c("1", k), "", w = key.chars().count().max(3) + 1 - k.chars().count());
         return vec![
             format!("$ git st{}", c("2", "atus")),
             line(""),
-            format!("{}   accept", c("1", "→")),
-            format!("{}   more options", c("1", "↓")),
-            format!("{}   dismiss", c("1", "←")),
+            row("→", "accept"),
+            row("↓", "more options"),
+            row(key, "dismiss"),
         ];
     }
     if shell_version("bash").is_some_and(|v| v < (4, 0)) {
