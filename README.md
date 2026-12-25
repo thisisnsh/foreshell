@@ -97,8 +97,8 @@ the list. In bash, `→` after the last option brings back what you typed.
 In zsh, `⌥→` or `Alt-F` accepts one word at a time. In bash 4 or newer, `→` also completes what you've
 started typing.
 
-`foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. The
-keys are shown at the bottom. `foreshell stats` shows how much typing you've saved.
+`foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. In
+connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how much typing you've saved.
 
 ### Connections
 

@@ -48,15 +48,16 @@ pub struct App {
     trying: Option<Value>,   // AI settings to try out, once the screen says so
     at: usize,               // the selected setting
     learned: Vec<Learned>,
-    options: Vec<Opt>,       // every connection, as one list
-    moved: bool,             // scores changed, so the order may have too
-    sel: usize,
-    filter: Field,
+    groups: Vec<Group>,      // every connection, by the command before it
+    moved: bool,             // scores changed, so what's offered may have too
+    sel: usize,              // the selected line of the list
+    search: Field,
+    open: Option<usize>,     // the group being looked at
+    opt: usize,              // the selected line in there
 }
 
 enum View {
-    List,
-    Filter,
+    Main,
     Pick(usize),
     Form(Form),
     Confirm(Value),
@@ -68,9 +69,36 @@ enum Note {
     Bad(String),
 }
 
+struct Group {
+    when: String,
+    options: Vec<Opt>,
+}
+
+impl Group {
+    fn section(&self) -> &'static str {
+        let has = |k: &str| self.options.iter().any(|o| o.kind == k);
+        if has("yours") { "Yours" } else if has("learned") { "Learned from you" } else { "Built in" }
+    }
+}
+
+/// A line of the list of connections.
+#[derive(Clone, Copy, PartialEq)]
+enum Line {
+    New,
+    Try,
+    Open(usize),
+}
+
+/// A line of the settings screen.
+#[derive(Clone, Copy, PartialEq)]
+enum Row {
+    Set(usize),
+    Links,
+    Ai, // not one simple value
+}
+
 #[derive(Clone)]
 struct Opt {
-    group: String,
     when: String,
     then: String,
     kind: String,
@@ -198,17 +226,21 @@ impl App {
         let mut app = App {
             cfg: home.load(),
             learned: links::learned(&stats::transitions(&events), 2),
-            filter: Field::new("Filter", "", ""),
+            search: Self::no_search(),
             home, ask, reload, tab,
-            view: View::List, note: Note::None, stale: false, trying: None, at: 0, options: vec![], moved: false, sel: 0,
+            view: View::Main, note: Note::None, stale: false, trying: None, at: 0, groups: vec![], moved: false, sel: 0, open: None, opt: 0,
         };
         app.build();
         Ok(app)
     }
 
-    /// Work out every connection with its final score, and stay on the selected one.
+    fn no_search() -> Field {
+        Field::new("Search", "type a command to find it", "")
+    }
+
+    /// Work out every connection with its final score. An open group stays open, in the same
+    /// order, so that nothing jumps away from under the selection.
     fn build(&mut self) {
-        let on = self.selected().map(|o| (o.group.clone(), o.when.clone(), o.then.clone()));
         let mine = Links::open(&self.home.links());
         if let Some(e) = &mine.error {
             self.note = Note::Bad(e.clone());
@@ -216,39 +248,79 @@ impl App {
         let finals = |c: &[String]| (self.ask)(&json!({"after": c}))?["after"].as_array().cloned();
         let groups = board::build(&self.learned, &mine.items, Cfg::of(&self.cfg).starters, &finals);
         let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
-        self.options = groups
+        let option = |o: &Value| Opt {
+            when: text(&o["when"]),
+            then: text(&o["then"]),
+            kind: text(&o["kind"]),
+            id: o["id"].as_i64(),
+            count: o["count"].as_i64().unwrap_or(0),
+            score: o["score"].as_i64().unwrap_or(0),
+            offered: o["offered"] == true,
+        };
+        let mut new: Vec<Group> = groups
             .iter()
-            .flat_map(|g| {
-                g["options"].as_array().into_iter().flatten().map(|o| Opt {
-                    group: text(&g["when"]),
-                    when: text(&o["when"]),
-                    then: text(&o["then"]),
-                    kind: text(&o["kind"]),
-                    id: o["id"].as_i64(),
-                    count: o["count"].as_i64().unwrap_or(0),
-                    score: o["score"].as_i64().unwrap_or(0),
-                    offered: o["offered"] == true,
-                })
+            .map(|g| {
+                let mut options: Vec<Opt> = g["options"].as_array().into_iter().flatten().map(option).collect();
+                // The same command typed with other spaces would look like a mistake here.
+                let mut seen = std::collections::HashSet::new();
+                options.retain(|o| seen.insert(o.then.split_whitespace().collect::<Vec<_>>().join(" ")) || o.kind == "yours");
+                Group { when: text(&g["when"]), options }
             })
             .collect();
+        let order = ["Yours", "Learned from you", "Built in"];
+        new.sort_by_key(|g| order.iter().position(|s| *s == g.section()));
+        let old = std::mem::replace(&mut self.groups, new);
         self.moved = false;
-        if let Some((group, when, then)) = on {
-            let shown = self.shown();
-            let same = |i: &usize| self.options[*i].when == when && self.options[*i].then == then;
-            let found = shown.iter().position(same).or_else(|| shown.iter().position(|i| self.options[*i].group == group));
-            self.sel = found.unwrap_or(self.sel).min(shown.len().saturating_sub(1));
+        if let Some(was) = self.open.and_then(|i| old.get(i)) {
+            let place = |o: &Opt| was.options.iter().position(|w| w.when == o.when && w.then == o.then);
+            let same = |g: &Group| g.when == was.when || g.options.iter().any(|o| place(o).is_some());
+            self.open = self.groups.iter().position(|g| g.when == was.when).or_else(|| self.groups.iter().position(same));
+            if let Some(i) = self.open {
+                self.groups[i].options.sort_by_key(|o| place(o).unwrap_or(usize::MAX));
+                self.opt = self.opt.min(self.groups[i].options.len());
+            }
         }
+        self.sel = self.sel.min(self.lines().len() - 1);
     }
 
-    /// The options that match the filter.
-    fn shown(&self) -> Vec<usize> {
-        let f = self.filter.get().to_lowercase();
-        let fits = |o: &Opt| format!("{} {} {} {}", o.group, o.when, o.then, o.kind).to_lowercase().contains(&f);
-        (0..self.options.len()).filter(|i| fits(&self.options[*i])).collect()
+    /// What the list shows. A search looks for every word, in both commands, and also finds
+    /// what a real command like "mkdir photos" would match. The closest come first.
+    fn lines(&self) -> Vec<Line> {
+        let f = self.search.get();
+        if f.is_empty() {
+            return [Line::New, Line::Try].into_iter().chain((0..self.groups.len()).map(Line::Open)).collect();
+        }
+        let low = f.to_lowercase();
+        let near = |g: &Group| -> Option<u8> {
+            let when = g.when.to_lowercase();
+            let has = |text: &str| low.split_whitespace().all(|w| text.contains(w));
+            if when.starts_with(&low) || g.options.iter().any(|o| links::matches(&o.when, &f, false).is_some()) {
+                Some(0)
+            } else if has(&when) {
+                Some(1)
+            } else {
+                g.options.iter().any(|o| has(&format!("{when} {}", o.then.to_lowercase()))).then_some(2)
+            }
+        };
+        let mut found: Vec<_> = self.groups.iter().enumerate().filter_map(|(i, g)| Some((near(g)?, i))).collect();
+        found.sort();
+        found.into_iter().map(|(_, i)| Line::Open(i)).chain([Line::New]).collect()
     }
 
+    /// The suggestion that was searched for, when it wasn't the command itself.
+    fn hit(&self, g: &Group) -> Option<usize> {
+        let (f, when) = (self.search.get(), g.when.to_lowercase());
+        let low = f.to_lowercase();
+        let has = |text: &str| low.split_whitespace().all(|w| text.contains(w));
+        if has(&when) || g.options.iter().any(|o| links::matches(&o.when, &f, false).is_some()) {
+            return None;
+        }
+        g.options.iter().position(|o| has(&format!("{when} {}", o.then.to_lowercase())))
+    }
+
+    /// The option under the cursor, if a group is open. After the last there's a line to add one.
     fn selected(&self) -> Option<&Opt> {
-        self.shown().get(self.sel).map(|i| &self.options[*i])
+        self.groups.get(self.open?)?.options.get(self.opt)
     }
 
     // ----------------------------------------------------------------- changing
@@ -265,7 +337,7 @@ impl App {
             (self.reload)();
             self.moved = true;
         }
-        if self.moved && self.tab == Tab::Connections && matches!(self.view, View::List) {
+        if self.moved && matches!(self.view, View::Main) {
             self.build();
         }
     }
@@ -277,7 +349,7 @@ impl App {
             Err(e) => self.note = Note::Bad(e.0),
             Ok((answer, took)) => {
                 self.cfg["llm"] = new;
-                self.view = View::List;
+                self.view = View::Main;
                 self.note = Note::Good(match answer {
                     Some(_) => format!("It works, and answered in {} ms", took.as_millis()),
                     None => "Saved. It answered, but not with a usable command, so it may not suit this".into(),
@@ -294,13 +366,16 @@ impl App {
     }
 
     fn rescore(&mut self, score: impl Fn(i64) -> i64) {
-        let Some(&i) = self.shown().get(self.sel) else { return };
-        let o = &self.options[i];
+        let Some(o) = self.selected() else { return };
         let new = score(o.score).clamp(0, 100);
+        if new == o.score && o.kind == "yours" {
+            return;
+        }
         match Links::open(&self.home.links()).put(&json!(o.when), &json!(o.then), &json!(new), o.id) {
             Err(e) => self.note = Note::Bad(e.0),
             Ok(x) => {
-                let o = &mut self.options[i];
+                let (i, n) = (self.open.unwrap_or(0), self.opt);
+                let o = &mut self.groups[i].options[n];
                 (o.score, o.id, o.kind) = (new, Some(x.id), "yours".into());
                 self.moved = true;
             }
@@ -310,13 +385,13 @@ impl App {
     fn undo(&mut self) {
         let Some(o) = self.selected() else { return };
         let Some(id) = o.id else {
-            self.note = Note::Bad("This one isn't yours. Press 0 to never suggest it".into());
+            self.note = Note::Bad("You haven't changed this one. To never see it, press 0".into());
             return;
         };
-        let (when, then) = (o.when.clone(), o.then.clone());
+        let text = format!("Your change to  {}  is gone", o.then);
         self.note = match Links::open(&self.home.links()).remove(id) {
             Err(e) => Note::Bad(e.0),
-            Ok(_) => Note::Good(format!("Removed your  {when}  →  {then}")),
+            Ok(_) => Note::Good(text),
         };
         self.build();
     }
@@ -331,11 +406,12 @@ impl App {
                     Err(e) => self.note = Note::Bad(e.0),
                     Ok(x) => {
                         self.note = Note::Good(format!("Saved  {}  →  {}", x.when, x.then));
-                        self.view = View::List;
-                        self.filter = Field::new("Filter", "", "");
+                        self.view = View::Main;
                         self.build();
-                        let at = self.shown().iter().position(|i| self.options[*i].id == Some(x.id));
-                        self.sel = at.unwrap_or(self.sel);
+                        // Show it, whichever way this was reached.
+                        let at = |g: &Group| g.options.iter().position(|o| o.id == Some(x.id));
+                        self.open = self.groups.iter().position(|g| at(g).is_some());
+                        self.opt = self.open.and_then(|i| at(&self.groups[i])).unwrap_or(0);
                     }
                 }
             }
@@ -398,11 +474,10 @@ impl App {
         self.view = View::Form(Form { what: What::Ai(what), title, fields, on: 0, found: vec![] });
     }
 
-    /// The rows of the settings screen. None is the AI model, which isn't one simple value.
-    fn rows() -> Vec<Option<usize>> {
+    fn rows() -> Vec<Row> {
         let ai = SETTINGS.iter().position(|s| s.group == settings::AI).unwrap_or(0);
-        let mut rows: Vec<_> = (0..SETTINGS.len()).map(Some).collect();
-        rows.insert(ai, None);
+        let mut rows: Vec<_> = (0..SETTINGS.len()).map(Row::Set).collect();
+        rows.splice(ai..ai, [Row::Links, Row::Ai]);
         rows
     }
 
@@ -425,7 +500,7 @@ impl App {
         self.note = Note::None;
         match &mut self.view {
             View::Form(f) => match k {
-                Key::Esc => self.view = View::List,
+                Key::Esc => self.view = View::Main,
                 Key::Enter if f.on == 0 && f.fields.len() > 1 && f.fields[1].text.is_empty() && f.what == What::Link(None) => f.on = 1,
                 Key::Enter => self.submit(),
                 Key::Up | Key::BackTab => f.on = (f.on + f.fields.len() - 1) % f.fields.len(),
@@ -435,25 +510,14 @@ impl App {
                     f.found.clear();
                 }
             },
-            View::Filter => {
-                match k {
-                    Key::Esc => {
-                        self.filter = Field::new("Filter", "", "");
-                        self.view = View::List;
-                    }
-                    Key::Enter | Key::Up | Key::Down | Key::Tab => self.view = View::List,
-                    _ => self.filter.key(k),
-                }
-                self.sel = 0;
-            }
             View::Pick(i) => match k {
-                Key::Esc | Key::Left => self.view = View::List,
+                Key::Esc | Key::Left => self.view = View::Main,
                 Key::Up => *i = i.saturating_sub(1),
                 Key::Down => *i = (*i + 1).min(AI.len() - 1),
                 Key::Enter | Key::Right | Key::Char(' ') => match AI[*i].0 {
                     "off" => {
                         config::set(&mut self.cfg, "llm.enabled", json!(false));
-                        self.view = View::List;
+                        self.view = View::Main;
                         self.save();
                     }
                     "apple" => {
@@ -467,31 +531,39 @@ impl App {
             },
             View::Confirm(new) => {
                 let new = std::mem::take(new);
-                self.view = View::List;
+                self.view = View::Main;
                 if matches!(k, Key::Char('y' | 'Y')) {
                     self.try_ai(new);
                 } else {
                     self.note = Note::Good("Nothing changed".into());
                 }
             }
-            View::List => return self.list_key(k),
+            View::Main => return self.list_key(k),
         }
         true
     }
 
     fn list_key(&mut self, k: Key) -> bool {
-        match k {
-            Key::Char('q') => return false,
-            Key::Esc if self.tab == Tab::Connections && !self.filter.text.is_empty() => {
-                self.filter = Field::new("Filter", "", "");
-                self.sel = 0;
+        if matches!(k, Key::Tab | Key::BackTab) {
+            self.go(if self.tab == Tab::Settings { Tab::Connections } else { Tab::Settings });
+        } else if self.tab == Tab::Settings {
+            if matches!(k, Key::Esc | Key::Char('q')) {
+                return false;
             }
-            Key::Esc => return false,
-            Key::Tab | Key::BackTab => self.tab = if self.tab == Tab::Settings { Tab::Connections } else { Tab::Settings },
-            _ if self.tab == Tab::Settings => self.settings_key(k),
-            _ => self.connections_key(k),
+            self.settings_key(k);
+        } else if let Some(i) = self.open {
+            self.group_key(k, i);
+        } else if k == Key::Esc && self.search.text.is_empty() {
+            return false;
+        } else {
+            self.connections_key(k);
         }
         true
+    }
+
+    fn go(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.open = None;
     }
 
     fn settings_key(&mut self, k: Key) {
@@ -501,8 +573,9 @@ impl App {
             (Key::Down, _) => self.at = (self.at + 1).min(rows.len() - 1),
             (Key::Home | Key::PageUp, _) => self.at = 0,
             (Key::End | Key::PageDown, _) => self.at = rows.len() - 1,
-            (Key::Enter | Key::Right | Key::Char(' '), None) => self.view = View::Pick(self.ai_now()),
-            (Key::Enter | Key::Right | Key::Left | Key::Char(' '), Some(i)) => {
+            (Key::Enter | Key::Right | Key::Char(' '), Row::Ai) => self.view = View::Pick(self.ai_now()),
+            (Key::Enter | Key::Right | Key::Char(' '), Row::Links) => self.go(Tab::Connections),
+            (Key::Enter | Key::Right | Key::Left | Key::Char(' '), Row::Set(i)) => {
                 if settings::turn(&mut self.cfg, &SETTINGS[i], k != Key::Left, k == Key::Enter || k == Key::Char(' ')) {
                     self.save();
                 }
@@ -511,8 +584,10 @@ impl App {
         }
     }
 
+    /// The list: arrows move, Enter opens, and everything else is typed into the search.
     fn connections_key(&mut self, k: Key) {
-        let last = self.shown().len().saturating_sub(1);
+        let lines = self.lines();
+        let last = lines.len() - 1;
         match k {
             Key::Up => self.sel = self.sel.saturating_sub(1),
             Key::Down => self.sel = (self.sel + 1).min(last),
@@ -520,25 +595,48 @@ impl App {
             Key::PageDown => self.sel = (self.sel + 10).min(last),
             Key::Home => self.sel = 0,
             Key::End => self.sel = last,
-            Key::Left => self.rescore(|s| s - 5),
-            Key::Right => self.rescore(|s| s + 5),
-            Key::Char('0') => self.rescore(|_| 0),
-            Key::Char('x') | Key::Back | Key::Delete => self.undo(),
-            Key::Char('/') => self.view = View::Filter,
-            Key::Char('n') => self.link_form("New connection", None, "", "", links::DEFAULT_SCORE),
-            Key::Char('a') => {
-                let when = self.selected().map_or(String::new(), |o| o.when.clone());
-                self.link_form("Another option", None, &when, "", links::DEFAULT_SCORE);
-            }
-            Key::Enter => {
-                if let Some(o) = self.selected().cloned() {
-                    self.link_form("Change connection", o.id, &o.when, &o.then, o.score);
+            Key::Enter | Key::Right => match lines[self.sel] {
+                Line::New => {
+                    let when = self.search.get();
+                    self.link_form("New connection", None, &when, "", links::DEFAULT_SCORE);
                 }
+                Line::Try => {
+                    let fields = vec![Field::new("After I run", "git add README.md", ""), Field::new("And have typed", "nothing yet", "")];
+                    self.view = View::Form(Form { what: What::Try, title: "What would foreshell suggest?", fields, on: 0, found: vec![] });
+                }
+                Line::Open(i) => {
+                    self.opt = self.hit(&self.groups[i]).unwrap_or(0);
+                    self.open = Some(i);
+                }
+            },
+            Key::Left => {}
+            Key::Esc => (self.search, self.sel) = (Self::no_search(), 0),
+            _ => {
+                self.search.key(k);
+                self.sel = 0;
             }
-            Key::Char('t') => {
-                let fields = vec![Field::new("After I run", "git add README.md", ""), Field::new("And have typed", "nothing yet", "")];
-                self.view = View::Form(Form { what: What::Try, title: "What would foreshell suggest?", fields, on: 0, found: vec![] });
-            }
+        }
+    }
+
+    fn group_key(&mut self, k: Key, i: usize) {
+        let last = self.groups[i].options.len(); // the line that adds one
+        match k {
+            Key::Esc => self.open = None,
+            Key::Up => self.opt = self.opt.saturating_sub(1),
+            Key::Down => self.opt = (self.opt + 1).min(last),
+            Key::Home | Key::PageUp => self.opt = 0,
+            Key::End | Key::PageDown => self.opt = last,
+            Key::Left => self.rescore(|s| s - 5),
+            Key::Right if self.opt < last => self.rescore(|s| s + 5),
+            Key::Char('0') => self.rescore(|_| 0),
+            Key::Back | Key::Delete => self.undo(),
+            Key::Enter | Key::Right => match self.selected().cloned() {
+                Some(o) => self.link_form("Change connection", o.id, &o.when, &o.then, o.score),
+                None => {
+                    let when = self.groups[i].options.first().map_or(String::new(), |o| o.when.clone());
+                    self.link_form("Another suggestion", None, &when, "", links::DEFAULT_SCORE);
+                }
+            },
             _ => {}
         }
     }
@@ -562,10 +660,14 @@ impl App {
                 (body, 0, "y yes   any other key no")
             }
             _ if self.tab == Tab::Settings => self.draw_settings(w),
-            _ => self.draw_connections(w),
+            _ => match self.open {
+                Some(i) => self.draw_group(&self.groups[i], w),
+                None => self.draw_connections(w),
+            },
         };
-        if self.tab == Tab::Connections && (matches!(self.view, View::Filter) || (matches!(self.view, View::List) && !self.filter.text.is_empty())) {
-            top.push(format!("{} {}", paint("2", "/"), self.filter.show(matches!(self.view, View::Filter), w - 2)));
+        if self.tab == Tab::Connections && self.open.is_none() && matches!(self.view, View::Main) {
+            top.push(format!("{}  {}", paint("1", "Search"), self.search.show(true, w - 8)));
+            top.push(String::new());
         }
         let mut end = vec![String::new()];
         match &self.note {
@@ -596,8 +698,13 @@ impl App {
         for (n, row) in Self::rows().into_iter().enumerate() {
             let on = n == self.at;
             let (g, label, value) = match row {
-                Some(i) => (SETTINGS[i].group, SETTINGS[i].label, settings::words(&self.cfg, &SETTINGS[i])),
-                None => (settings::AI, "AI model", AI[self.ai_now()].1.to_owned()),
+                Row::Set(i) => (SETTINGS[i].group, SETTINGS[i].label, settings::words(&self.cfg, &SETTINGS[i])),
+                Row::Links => (SETTINGS[0].group, "Connections", {
+                    let mine = self.groups.iter().filter(|g| g.section() == "Yours").count();
+                    let own = if mine > 0 { format!(", {mine} with your changes") } else { String::new() };
+                    format!("{} commands{own}", self.groups.len())
+                }),
+                Row::Ai => (settings::AI, "AI model", AI[self.ai_now()].1.to_owned()),
             };
             if g != group {
                 out.extend((!group.is_empty()).then(String::new));
@@ -607,49 +714,91 @@ impl App {
             let value = fit(&value, w.saturating_sub(name + 8));
             if on {
                 line = out.len();
-                out.push(paint("1", &format!("› {}  ‹ {value} ›", pad(label, name))));
+                let value = if matches!(row, Row::Set(_)) { format!("‹ {value} ›") } else { format!("  {value} →") };
+                out.push(paint("1", &format!("› {}  {value}", pad(label, name))));
             } else {
                 out.push(format!("  {}    {}", pad(label, name), value));
             }
         }
         let about = match Self::rows()[self.at] {
-            Some(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
+            Row::Set(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
                 SETTINGS[i].name, settings::show(&self.cfg, &SETTINGS[i])),
-            None => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
+            Row::Links => "What is suggested after each command. Enter opens them".into(),
+            Row::Ai => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
         };
         out.push(String::new());
         out.push(paint("2", &fit(&about, w)));
         (out, line, "↑↓ move   ←→ change   tab connections   q close")
     }
 
+    /// One line for each command: what it is, and what's offered after it.
     fn draw_connections(&self, w: usize) -> (Vec<String>, usize, &'static str) {
-        const KEYS: &str = "↑↓ move   ←→ score   0 never   enter change   a another option   n new   x undo yours   / filter   t try   tab settings   q close";
-        let (mut out, mut line, mut group) = (vec![], 0, None);
-        for (n, i) in self.shown().into_iter().enumerate() {
-            let (o, on) = (&self.options[i], n == self.sel);
-            if group != Some(&o.group) {
-                out.extend(group.is_some().then(String::new));
-                out.push(format!("{} {}", paint("2", "after"), paint("1", &fit(&o.group, w.saturating_sub(6)))));
-                group = Some(&o.group);
-            }
-            let mut tag = if o.offered { format!("{}, offered", o.kind) } else { o.kind.clone() };
-            if on && o.count > 0 {
-                tag += &format!(", seen {} times", o.count);
-            }
-            let bar = "█".repeat(((o.score + 9) / 10) as usize);
-            let room = w.saturating_sub(20);
-            let then = fit(&o.then, room);
-            let tag = fit(&tag, room.saturating_sub(util::len(&then)));
-            let row = format!("{} {:<10} {:>3}  {then}", if on { "›" } else { " " }, bar, o.score);
+        let lines = self.lines();
+        let searching = !self.search.text.is_empty();
+        let left = self.groups.iter().map(|g| util::len(&g.when)).max().unwrap_or(0).min(w * 2 / 5);
+        let (mut out, mut line, mut section) = (vec![], 0, "");
+        for (n, l) in lines.iter().enumerate() {
+            let on = n == self.sel;
+            let row = match l {
+                Line::New if searching => format!("+ New connection after  {}", self.search.get()),
+                Line::New => "+ New connection".into(),
+                Line::Try => "? Try a command, to see what it would suggest".into(),
+                Line::Open(i) => {
+                    let g = &self.groups[*i];
+                    if !searching && g.section() != section {
+                        section = g.section();
+                        out.extend([String::new(), paint("2", section)]);
+                    }
+                    // What's offered, or the likeliest one if foreshell isn't sure enough to.
+                    // In a search, the one that was found.
+                    let sure = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().find(|o| o.offered));
+                    let then = sure.or(g.options.iter().max_by_key(|o| o.score)).map_or("", |o| &o.then);
+                    let (when, room) = (pad(&g.when, left), w.saturating_sub(left + 7));
+                    let then = if sure.is_some() { fit(then, room) } else { format!("{}  (unsure)", fit(then, room.saturating_sub(10))) };
+                    match (on, sure) {
+                        (true, _) => format!("{when}  →  {then}"),
+                        (_, Some(_)) => format!("{when}  {}  {then}", paint("2", "→")),
+                        _ => format!("{when}  {}", paint("2", &format!("→  {then}"))),
+                    }
+                }
+            };
             if on {
                 line = out.len();
+                out.push(paint("1", &format!("› {}", fit(&row, w - 2))));
+            } else {
+                out.push(format!("  {}", if matches!(l, Line::Open(_)) { row } else { fit(&row, w - 2) }));
             }
-            out.push(format!("{}  {}", if on { paint("1", &row) } else { row }, paint("2", &tag)));
         }
-        if out.is_empty() {
-            out.push(if self.options.is_empty() { "No connections yet. Press n to add one".into() } else { "Nothing matches".into() });
+        (out, line, if searching { "↑↓ move   enter open   esc clear the search" } else { "↑↓ move   enter open   type to search   tab settings   esc close" })
+    }
+
+    /// Everything that can follow one command.
+    fn draw_group(&self, g: &Group, w: usize) -> (Vec<String>, usize, &'static str) {
+        let mut out = vec![format!("After  {}", paint("1", &fit(&g.when, w - 7))), paint("2", &fit("suggest the one with the highest score", w)), String::new()];
+        let left = g.options.iter().map(|o| util::len(&o.then)).max().unwrap_or(0).max(20).min(w.saturating_sub(28).max(10));
+        for (n, o) in g.options.iter().enumerate() {
+            let on = n == self.opt;
+            let bar = "█".repeat(((o.score + 9) / 10) as usize);
+            let mark = if on { "›" } else { " " };
+            let row = fit(&format!("{mark} {}  {bar:<10} {:>3}", pad(&o.then, left), o.score), w);
+            let tag = if o.offered { "suggested" } else if o.score == 0 { "never" } else { "" };
+            let tag = fit(tag, w.saturating_sub(util::len(&row) + 2));
+            out.push(format!("{}  {tag}", if on { paint("1", &row) } else { row }));
         }
-        (out, line, KEYS)
+        let on = self.opt >= g.options.len();
+        out.push(if on { paint("1", "› + Another suggestion") } else { "  + Another suggestion".into() });
+        let about = self.selected().map_or(String::new(), |o| match o.kind.as_str() {
+            "yours" => "You set this score, so it stays as it is".into(),
+            "learned" => format!("Learned: you did this {} times", o.count),
+            _ => "Built in, until foreshell knows what you do".into(),
+        });
+        out.extend([String::new(), paint("2", &fit(&about, w))]);
+        let keys = match self.selected() {
+            None => "↑↓ move   enter add   esc back",
+            Some(o) if o.kind == "yours" => "↑↓ move   ←→ score   0 never   enter edit   backspace undo your change   esc back",
+            Some(_) => "↑↓ move   ←→ score   0 never   enter edit   esc back",
+        };
+        (out, 3 + self.opt, keys)
     }
 
     fn draw_form(&self, f: &Form, w: usize) -> (Vec<String>, usize, &'static str) {
@@ -895,8 +1044,9 @@ mod tests {
         let d = Dir::new();
         let (mut a, _) = app(&d, Tab::Connections);
         let mine = || Links::open(&d.home().links()).items;
-        assert!(plain(&a, 100, 40).contains("after mkdir {a}"));
-        press(&mut a, &[Key::Char('n')]);
+        let text = plain(&a, 100, 60);
+        assert!(text.contains("Learned from you") && text.contains("Built in") && !text.contains("Yours"), "{text}");
+        press(&mut a, &[Key::Enter]); // the first line makes a new one
         write(&mut a, "mkdir {a}");
         press(&mut a, &[Key::Enter]);
         write(&mut a, "ls {b}");
@@ -915,31 +1065,73 @@ mod tests {
         write(&mut a, "85");
         press(&mut a, &[Key::Enter]);
         assert_eq!((mine()[0].then.as_str(), mine()[0].score), ("ls {a}", 85));
-        assert_eq!(a.selected().unwrap().then, "ls {a}"); // it's selected
+        assert_eq!(a.selected().unwrap().then, "ls {a}"); // its command is open, and it's selected
+        assert!(plain(&a, 100, 40).contains("After  mkdir {a}"));
         press(&mut a, &[Key::Right, Key::Right]);
         assert_eq!(mine()[0].score, 95);
+        let place = a.opt;
         a.settle();
-        assert!(a.selected().unwrap().offered && plain(&a, 100, 40).contains("yours, offered"));
+        assert!(a.selected().unwrap().offered && a.opt == place);
         press(&mut a, &[Key::Char('0')]);
         a.settle();
-        assert!(mine()[0].score == 0 && a.selected().unwrap().then == "ls {a}");
-        press(&mut a, &[Key::Char('x')]);
-        assert!(mine().is_empty());
+        assert!(mine()[0].score == 0 && a.selected().unwrap().then == "ls {a}" && a.opt == place); // nothing jumps
+        assert!(plain(&a, 100, 40).contains("never"));
+        press(&mut a, &[Key::Back]);
+        assert!(mine().is_empty() && a.open.is_some());
         // Changing one that was learned makes it yours.
-        press(&mut a, &[Key::Char('/')]);
-        write(&mut a, "mkdir {a}");
-        press(&mut a, &[Key::Enter, Key::Left]);
+        press(&mut a, &[Key::Home, Key::Left]);
         assert_eq!((mine().len(), mine()[0].when.as_str(), mine()[0].then.as_str()), (1, "mkdir {a}", "cd {a}"));
-        press(&mut a, &[Key::Esc]); // clears the filter first
-        assert!(a.filter.text.is_empty());
-        press(&mut a, &[Key::Char('/')]);
-        write(&mut a, "zzz");
-        assert!(plain(&a, 100, 40).contains("Nothing matches"));
-        press(&mut a, &[Key::Enter, Key::Right, Key::Enter, Key::Char('x'), Key::Char('0'), Key::Down]); // nothing selected
-        press(&mut a, &[Key::Esc, Key::Char('t')]);
+        press(&mut a, &[Key::End, Key::Enter]); // the last line adds another
+        assert!(plain(&a, 100, 40).contains("Another suggestion") && matches!(&a.view, View::Form(f) if f.fields[0].get() == "mkdir {a}" && f.on == 1));
+        press(&mut a, &[Key::Esc, Key::Esc]);
+        a.settle();
+        assert!(a.open.is_none() && plain(&a, 100, 40).contains("Yours"));
+    }
+
+    #[test]
+    fn finds_connections() {
+        let d = Dir::new();
+        let (mut a, _) = app(&d, Tab::Connections);
+        let first = |a: &App| match a.lines()[0] {
+            Line::Open(i) => a.groups[i].when.clone(),
+            _ => String::new(),
+        };
+        write(&mut a, "git add");
+        assert_eq!(first(&a), "git add ...");
+        press(&mut a, &[Key::Clear]);
+        write(&mut a, "mkdir photos"); // a real command, not a template
+        assert_eq!(first(&a), "mkdir {a}");
+        press(&mut a, &[Key::Enter]);
+        assert!(a.open.is_some() && plain(&a, 100, 40).contains("cd {a}"));
+        press(&mut a, &[Key::Esc]);
+        assert_eq!(a.search.get(), "mkdir photos"); // back to where you were
+        press(&mut a, &[Key::Clear]);
+        write(&mut a, "commit add"); // the words can be anywhere
+        assert_eq!(first(&a), "git add ...");
+        press(&mut a, &[Key::Clear]);
+        write(&mut a, "add status"); // shows the suggestion that matched, and opens on it
+        assert!(plain(&a, 100, 40).contains("→  git status"));
+        press(&mut a, &[Key::Enter]);
+        assert_eq!(a.selected().unwrap().then, "git status");
+        press(&mut a, &[Key::Esc, Key::Clear]);
+        write(&mut a, "qqq");
+        assert!(a.lines() == [Line::New] && plain(&a, 100, 40).contains("New connection after  qqq"));
+        press(&mut a, &[Key::Enter]);
+        assert!(matches!(&a.view, View::Form(f) if f.fields[0].get() == "qqq" && f.on == 1));
+        press(&mut a, &[Key::Esc, Key::Esc]);
+        assert!(a.search.text.is_empty());
+        press(&mut a, &[Key::Down, Key::Enter]);
         write(&mut a, "mkdir zz");
         press(&mut a, &[Key::Enter]);
         assert!(plain(&a, 100, 40).contains("cd zz"));
+        press(&mut a, &[Key::Esc]);
+        assert!(!a.key(Key::Esc));
+        // From the settings too.
+        a.go(Tab::Settings);
+        a.at = App::rows().iter().position(|r| *r == Row::Links).unwrap();
+        assert!(plain(&a, 100, 40).contains("Connections"));
+        press(&mut a, &[Key::Enter]);
+        assert!(a.tab == Tab::Connections);
     }
 
     #[test]
@@ -948,7 +1140,7 @@ mod tests {
         std::fs::write(d.home().links(), "[oops").unwrap();
         let (mut a, _) = app(&d, Tab::Connections);
         assert!(plain(&a, 100, 40).contains("connections.json"));
-        press(&mut a, &[Key::Right]);
+        press(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Right]);
         assert!(plain(&a, 100, 40).contains("Fix the file first"));
         assert_eq!(std::fs::read_to_string(d.home().links()).unwrap(), "[oops");
     }
@@ -957,7 +1149,7 @@ mod tests {
     fn chooses_the_ai() {
         let (d, srv) = (Dir::new(), fake_server());
         let (mut a, _) = app(&d, Tab::Settings);
-        let ai = App::rows().iter().position(Option::is_none).unwrap();
+        let ai = App::rows().iter().position(|r| *r == Row::Ai).unwrap();
         let llm = || Cfg::of(&d.home().load()).llm;
         let server = |a: &mut App, url: &str| {
             a.at = ai;
@@ -988,14 +1180,14 @@ mod tests {
         let (mut a, _) = app(&d, Tab::Connections);
         Links::open(&d.home().links()).put(&json!("mkdir {a}"), &json!("echo \u{1b}[31m"), &json!(99), None).unwrap();
         a.build();
-        let views: [&[Key]; 6] = [&[], &[Key::End], &[Key::Char('n')], &[Key::Esc, Key::Char('/'), Key::Char('m')], &[Key::Esc, Key::Tab], &[Key::End]];
+        let views: [&[Key]; 8] = [&[], &[Key::End], &[Key::Enter], &[Key::End], &[Key::Esc, Key::Home, Key::Enter], &[Key::Esc, Key::Char('m')], &[Key::Tab], &[Key::End]];
         for keys in views {
             press(&mut a, keys);
             for (w, h) in [(1, 1), (30, 8), (80, 24), (200, 60)] {
                 let text = plain(&a, w, h);
                 assert!(text.lines().count() <= h && !text.contains('\x1b'));
                 assert!(w < 30 || text.lines().all(|l| util::len(l) <= w), "{w}x{h}\n{text}");
-                assert!(h < 24 || matches!(a.view, View::Filter) || text.contains('›'), "{w}x{h}\n{text}");
+                assert!(h < 24 || text.contains('›'), "{w}x{h}\n{text}");
             }
         }
     }
