@@ -64,6 +64,7 @@ enum LinkDo {
     Add,
     Set,
     Hide,
+    /// Remove one, by its id or both commands, or everything after a command
     Remove,
     Export,
     Import,
@@ -553,8 +554,27 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
             step(&format!("never suggesting after  {}  :  {}", x.when, x.then));
         }
         LinkDo::Remove => {
-            let x = mine.remove(id("remove")?)?;
-            step(&format!("removed {}:  {}  →  {}", x.id, x.when, x.then));
+            let (when, then) = match args {
+                [a] if a.parse::<i64>().is_ok() => {
+                    let x = &mine.items[mine.index(id("remove")?)?];
+                    (x.when.clone(), x.then.clone())
+                }
+                [a] => (a.trim().to_owned(), String::new()),
+                [a, b] => (a.trim().to_owned(), b.trim().to_owned()),
+                _ => return Err("Usage: foreshell connections remove 'git add ...' 'git push'   (or just the first, for all that follows it)".into()),
+            };
+            // A name that's spelled another way would remove nothing.
+            let has = |g: &Value| {
+                let same = |v: &Value, s: &str| v.as_str() == Some(s);
+                let any = g["options"].as_array().into_iter().flatten().any(|o| same(&o["then"], &then) && (same(&o["when"], &when) || same(&g["when"], &when)));
+                any || (then.is_empty() && same(&g["when"], &when))
+            };
+            if !know::connections(home)?.table().iter().any(has) {
+                return Err("There is no such connection. Copy it as it's written in: foreshell connections list -n 1000".into());
+            }
+            mine.remove(&when, &then)?;
+            step(&format!("removed  {when}  →  {}", if then.is_empty() { "everything after it" } else { &then }));
+            say!("{}", c("2", "  It can be learned again if you keep running it. To never see it:  foreshell connections hide"));
         }
         LinkDo::Set => {
             let id = id("set")?;

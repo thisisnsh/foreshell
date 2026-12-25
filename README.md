@@ -118,7 +118,7 @@ foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
 foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
 foreshell connections set 2 --score 40
 foreshell connections hide 'git push ...' 'git push --force'
-foreshell connections remove 2
+foreshell connections remove 'git add ...' 'git push'     # or just 'git add ...' for all that follows it
 ```
 
 | Write | To match |
@@ -137,6 +137,14 @@ You can set a score, and the others share the rest. foreshell keeps learning aft
 run once hardly changes the scores, and one you keep running moves to the top. Passing over a
 suggestion once doesn't hurt it either, but doing that again and again does. Each command keeps its 5
 likeliest connections, or 3 to 10 if you change `connections` in the settings.
+
+To get rid of one, press `Backspace` on it in the menu, whether it's yours, learned or from the template.
+It's back if you keep running it, so use 0 for what you never want to see. *Remove all of these* clears
+everything after a command.
+
+A removed connection can still show up as a match for what you type, because your history completes that
+too. `foreshell forget "text"` deletes the commands with that text from foreshell's history, and
+`foreshell predict base` shows where each suggestion for `base` comes from.
 
 Your own connections are in `~/.foreshell/connections.json`, which you can also edit by hand.
 

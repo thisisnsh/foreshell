@@ -126,7 +126,7 @@ fn follow_up(f: &mut Follow, since: f64, prev: &str, ev: &Event, chosen: bool) {
 /// Connections as they are after all of these commands.
 pub fn connections(home: &Home, cfg: &Cfg, links: &Links, events: &[Event], since: f64, chosen: &HashSet<u64>) -> Follow {
     let templates = if cfg.starters { starters::templates(home) } else { vec![] };
-    let mut f = Follow::new(templates, links.items.clone(), cfg.keep);
+    let mut f = Follow::new(templates, links.items.iter().chain(&links.removed).cloned().collect(), cfg.keep);
     let mut last: HashMap<&str, &str> = HashMap::new();
     for e in events {
         if let Some(prev) = last.insert(&e.session, &e.cmd) {
@@ -792,7 +792,7 @@ mod tests {
         run(&e, "s", "/w", &["git add d.py", "git commit -m \"my words\""]);
         put(&d, "git add ...", "git commit -m \"{message}\"", 0); // whatever the message is
         assert!(!after(&e, "git add d.py", "git c").0.iter().any(|c| c.0.starts_with("git commit -m")));
-        Links::open(&d.home().links()).remove(id).unwrap();
+        Links::open(&d.home().links()).remove("git add {f}", "git diff --cached {f}").unwrap();
         assert!(!after(&e, "git add z.py", "").0.iter().any(|c| c.0.contains("--cached")));
     }
 

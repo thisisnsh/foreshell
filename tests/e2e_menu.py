@@ -35,7 +35,7 @@ def main():
         return "\n".join(t.lines())
 
     config = lambda: json.loads((home / "config.json").read_text()).get("suggestions", {})
-    mine = lambda: [(x["when"], x["then"], x["score"]) for x in json.loads((home / "connections.json").read_text())]
+    mine = lambda: [(x["when"], x["then"], x["score"]) for x in json.loads((home / "connections.json").read_text()) if not x.get("removed")]
     t.send(f"{BIN} settings\r", 1.5)
     ok &= check("settings open", "Options to choose from" in screen("settings"))
     t.send(RIGHT + DOWN + RIGHT + DOWN + DOWN + DOWN + RIGHT, 0.3)
@@ -52,8 +52,12 @@ def main():
     t.send(LEFT + LEFT, 1.0)
     ok &= check("arrows change its score", mine()[0][2] == 89 and "99  first" in screen("score"), str(mine()))
     t.send("\x7f", 0.5)
-    # Nothing else follows zip, so that leads back to the list.
-    ok &= check("backspace undoes it", mine() == [] and "+ New connection" in screen("undone"))
+    ok &= check("backspace removes it", mine() == [] and "Press u to undo" in screen("removed"))
+    t.send("u", 0.5)
+    ok &= check("u brings it back", mine() == [("zip {a}", "unzip {a}", 89)] and "It's back" in screen("undone"))
+    t.send("\x7f", 0.5)
+    t.send("\x1b", 0.5)
+    ok &= check("and Esc goes back to the list", mine() == [] and "+ New connection" in screen("list"))
     t.send("mkdir photos", 0.3)
     ok &= check("typing finds the command", t.lines()[2].strip().startswith("› mkdir {dir}"), screen("search").strip().splitlines()[2])
     t.send(ENTER, 0.3)

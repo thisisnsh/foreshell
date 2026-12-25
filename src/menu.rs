@@ -2,7 +2,7 @@
 //! change everything, with Tab between them. Keys go in, lines of text come out, so all of it
 //! can be tested without a terminal.
 use crate::config::{self, Home, Llm};
-use crate::links::{self, Links, Problem};
+use crate::links::{self, Link, Links, Problem};
 use crate::settings::{self, SETTINGS};
 use crate::{know, providers, util};
 use serde_json::{json, Value};
@@ -54,12 +54,14 @@ pub struct App {
     search: Field,
     open: Option<usize>,     // the group being looked at
     opt: usize,              // the selected line in there
+    last: Option<(Vec<Link>, Vec<Link>)>, // what there was before removing one, to undo that
 }
 
 enum View {
     Main,
     Pick(usize),
     Form(Form),
+    RemoveAll(usize),
     Confirm(Value), // AI settings that would send commands elsewhere
 }
 
@@ -240,7 +242,7 @@ impl App {
             cfg: home.load(),
             search: Self::no_search(),
             home, ask, reload, stop, tab, history,
-            view: View::Main, note: Note::None, stale: false, doing: None, at: 0, groups: vec![], moved: false, sel: 0, open: None, opt: 0,
+            view: View::Main, note: Note::None, stale: false, doing: None, at: 0, groups: vec![], moved: false, sel: 0, open: None, opt: 0, last: None,
         };
         app.build();
         Ok(app)
@@ -287,6 +289,11 @@ impl App {
             let place = |o: &Opt| was.options.iter().position(|w| w.when == o.when && w.then == o.then);
             let same = |g: &Group| g.when == was.when || g.options.iter().any(|o| place(o).is_some());
             self.open = self.groups.iter().position(|g| g.when == was.when).or_else(|| self.groups.iter().position(same));
+            if self.open.is_none() && self.last.is_some() {
+                // The last one was removed. Stay, so that it can be undone.
+                self.groups.push(Group { when: was.when.clone(), options: vec![] });
+                self.open = Some(self.groups.len() - 1);
+            }
             if let Some(i) = self.open {
                 self.groups[i].options.sort_by_key(|o| place(o).unwrap_or(usize::MAX));
                 self.opt = self.opt.min(self.groups[i].options.len());
@@ -414,8 +421,9 @@ impl App {
     }
 
     fn rescore(&mut self, score: impl Fn(i64) -> i64) {
-        let Some(o) = self.selected() else { return };
+        let Some(o) = self.selected().cloned() else { return };
         let new = score(o.score).clamp(0, 100);
+        self.last = None;
         if new == o.score && o.kind == "yours" {
             return;
         }
@@ -439,18 +447,48 @@ impl App {
         }
     }
 
+    fn remove(&mut self) {
+        let Some(o) = self.selected().cloned() else { return };
+        let mut mine = Links::open(&self.home.links());
+        let before = (mine.items.clone(), mine.removed.clone());
+        match mine.remove(&o.when, &o.then) {
+            Err(e) => self.note = Note::Bad(e.0),
+            Ok(()) => {
+                self.last = Some(before);
+                self.build();
+                self.note = Note::Good("Removed. Press u to undo. It comes back if you keep running it, so use 0 for never".into());
+            }
+        }
+    }
+
     fn undo(&mut self) {
-        let Some(o) = self.selected() else { return };
-        let Some(id) = o.id else {
-            self.note = Note::Bad("You haven't changed this one. To never see it, press 0".into());
-            return;
-        };
-        let text = format!("Your change to  {}  is gone", o.then);
-        self.note = match Links::open(&self.home.links()).remove(id) {
+        let Some((items, removed)) = self.last.take() else { return };
+        match Links::open(&self.home.links()).restore(items, removed) {
+            Err(e) => self.note = Note::Bad(e.0),
+            Ok(()) => {
+                self.build();
+                self.note = Note::Good("It's back".into());
+            }
+        }
+    }
+
+    /// Everything after one command.
+    fn remove_all(&mut self, i: usize) {
+        let g = &self.groups[i];
+        let mut mine = Links::open(&self.home.links());
+        let own = g.options.iter().filter(|o| o.id.is_some()).try_for_each(|o| mine.remove(&o.when, &o.then));
+        self.note = match own.and_then(|()| mine.remove(&g.when, "")) {
             Err(e) => Note::Bad(e.0),
-            Ok(_) => Note::Good(text),
+            Ok(()) => Note::Good(format!("Removed what followed  {}", g.when)),
         };
+        self.close();
         self.build();
+    }
+
+    fn close(&mut self) {
+        (self.open, self.last) = (None, None);
+        self.groups.retain(|g| !g.options.is_empty());
+        self.sel = self.sel.min(self.lines().len() - 1);
     }
 
     fn submit(&mut self) {
@@ -463,7 +501,7 @@ impl App {
                     Err(e) => self.note = Note::Bad(e.0),
                     Ok(x) => {
                         self.note = Note::Good(format!("Saved  {}  →  {}", x.when, x.then));
-                        self.view = View::Main;
+                        (self.view, self.last) = (View::Main, None);
                         self.build();
                         // Show it, whichever way this was reached.
                         let at = |g: &Group| g.options.iter().position(|o| o.id == Some(x.id));
@@ -608,6 +646,13 @@ impl App {
                 },
                 _ => {}
             },
+            View::RemoveAll(i) => {
+                let i = *i;
+                self.view = View::Main;
+                if matches!(k, Key::Char('y' | 'Y')) {
+                    self.remove_all(i);
+                }
+            }
             View::Confirm(new) => {
                 let new = std::mem::take(new);
                 self.view = View::Main;
@@ -642,7 +687,7 @@ impl App {
 
     fn go(&mut self, tab: Tab) {
         self.tab = tab;
-        self.open = None;
+        self.close();
     }
 
     fn settings_key(&mut self, k: Key) {
@@ -702,21 +747,24 @@ impl App {
     }
 
     fn group_key(&mut self, k: Key, i: usize) {
-        let last = self.groups[i].options.len(); // the line that adds one
+        let add = self.groups[i].options.len(); // the line that adds one, and one to remove them all
+        let last = add + (add > 0) as usize;
         match k {
-            Key::Esc => self.open = None,
+            Key::Esc => self.close(),
             Key::Up => self.opt = self.opt.saturating_sub(1),
             Key::Down => self.opt = (self.opt + 1).min(last),
             Key::Home | Key::PageUp => self.opt = 0,
             Key::End | Key::PageDown => self.opt = last,
             Key::Left => self.rescore(|s| s - 5),
-            Key::Right if self.opt < last => self.rescore(|s| s + 5),
+            Key::Right if self.opt < add => self.rescore(|s| s + 5),
             Key::Char('0') => self.rescore(|_| 0),
-            Key::Back | Key::Delete => self.undo(),
+            Key::Back | Key::Delete => self.remove(),
+            Key::Char('u') => self.undo(),
+            Key::Enter | Key::Right if self.opt > add => self.view = View::RemoveAll(i),
             Key::Enter | Key::Right => match self.selected().cloned() {
                 Some(o) => self.link_form("Change connection", o.id, &o.when, &o.then, o.score),
                 None => {
-                    let when = self.groups[i].options.first().map_or(String::new(), |o| o.when.clone());
+                    let when = self.groups[i].options.first().map_or(self.groups[i].when.clone(), |o| o.when.clone());
                     self.link_form("Another suggestion", None, &when, "", links::DEFAULT_SCORE);
                 }
             },
@@ -736,6 +784,13 @@ impl App {
                 let mut body = vec![paint("1", "AI model"), String::new()];
                 body.extend(AI.iter().enumerate().map(row));
                 (body, i + 2, "↑↓ move   enter choose   esc back")
+            }
+            View::RemoveAll(i) => {
+                let g = &self.groups[*i];
+                let mut body = vec![paint("1", &fit(&format!("Remove everything after  {} ?", g.when), w)), String::new()];
+                body.extend(g.options.iter().map(|o| fit(&format!("  {}", o.then), w)));
+                body.extend([String::new(), paint("2", &fit("What you keep running after it is learned again", w))]);
+                (body, 0, "y yes   any other key no")
             }
             View::Confirm(new) => {
                 let mut body = wrap(&providers::remote_warning(&Llm::of(new)), w);
@@ -810,7 +865,7 @@ impl App {
             Row::Set(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
                 SETTINGS[i].name, settings::show(&self.cfg, &SETTINGS[i])),
             Row::Links => "What is suggested after each command. Enter opens them".into(),
-            Row::From => format!("They keep learning either way.  foreshell connections {}", if self.history { "history" } else { "template" }),
+            Row::From => "What usually comes next. Your history completes what you type either way".into(),
             Row::Export => "Yours and what was learned, for another computer or to share".into(),
             Row::Import => "Adds them to what's here".into(),
             Row::Ai => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
@@ -875,8 +930,9 @@ impl App {
             let tag = if util::len(&row) + 2 + util::len(tag) > w { "" } else { tag };
             out.push(format!("{}{}{tag}", if on { paint("1", &row) } else { row }, if tag.is_empty() { "" } else { "  " }));
         }
-        let on = self.opt >= g.options.len();
-        out.push(if on { paint("1", "› + Another suggestion") } else { "  + Another suggestion".into() });
+        for (n, text) in ["+ Another suggestion", "- Remove all of these"].iter().enumerate().take(1 + !g.options.is_empty() as usize) {
+            out.push(if self.opt == g.options.len() + n { paint("1", &format!("› {text}")) } else { format!("  {text}") });
+        }
         let about = self.selected().map_or(String::new(), |o| match o.kind.as_str() {
             "yours" => "You set this. What you do from now on still moves it".into(),
             "learned" => format!("Learned: you did this {} times", o.count),
@@ -885,9 +941,8 @@ impl App {
         });
         out.extend([String::new(), paint("2", &fit(&about, w))]);
         let keys = match self.selected() {
-            None => "↑↓ move   enter add   esc back",
-            Some(o) if o.kind == "yours" => "↑↓ move   ←→ score   0 never   enter edit   backspace undo your change   esc back",
-            Some(_) => "↑↓ move   ←→ score   0 never   enter edit   esc back",
+            None => "↑↓ move   enter choose   esc back",
+            Some(_) => "↑↓ move   ←→ score   0 never   backspace remove   enter edit   esc back",
         };
         (out, 3 + self.opt, keys)
     }
@@ -1179,15 +1234,45 @@ mod tests {
         assert!(mine()[0].score == 0 && a.selected().unwrap().then == "ls {a}" && a.opt == place); // nothing jumps
         assert!(plain(&a, 100, 40).contains("never"));
         press(&mut a, &[Key::Back]);
-        assert!(mine().is_empty() && a.open.is_some());
+        assert!(mine().is_empty() && a.open.is_some() && !plain(&a, 100, 40).contains("ls {a}  "));
         // Changing one that was learned makes it yours.
         press(&mut a, &[Key::Home, Key::Left]);
         assert_eq!((mine().len(), mine()[0].when.as_str(), mine()[0].then.as_str()), (1, "mkdir {a}", "cd {a}"));
-        press(&mut a, &[Key::End, Key::Enter]); // the last line adds another
+        press(&mut a, &[Key::End, Key::Up, Key::Enter]); // this line adds another
         assert!(plain(&a, 100, 40).contains("Another suggestion") && matches!(&a.view, View::Form(f) if f.fields[0].get() == "mkdir {a}" && f.on == 1));
         press(&mut a, &[Key::Esc, Key::Esc]);
         a.settle();
         assert!(a.open.is_none() && plain(&a, 100, 40).contains("Yours"));
+    }
+
+    #[test]
+    fn removes_connections() {
+        let d = Dir::new();
+        let (mut a, _) = app(&d, Tab::Connections);
+        let open = |a: &mut App, when: &str| {
+            press(a, &[Key::Clear]);
+            write(a, when);
+            press(a, &[Key::Enter]);
+        };
+        // A built-in one, the only one there: it stays open to undo that.
+        open(&mut a, "git init");
+        assert!(plain(&a, 100, 40).contains("git add ."));
+        press(&mut a, &[Key::Back]);
+        let text = plain(&a, 100, 40);
+        assert!(text.contains("Press u to undo") && text.contains("After  git init") && !text.contains("Remove all"), "{text}");
+        a.settle();
+        press(&mut a, &[Key::Char('u')]);
+        assert!(plain(&a, 100, 40).contains("It's back") && a.selected().unwrap().then == "git add .");
+        press(&mut a, &[Key::Back, Key::Esc]);
+        assert!(!a.groups.iter().any(|g| g.when == "git init"));
+        // Everything after a command, learned or not.
+        open(&mut a, "mkdir photos");
+        press(&mut a, &[Key::End, Key::Enter]);
+        assert!(plain(&a, 100, 40).contains("Remove everything after"));
+        press(&mut a, &[Key::Char('n')]);
+        assert!(a.open.is_some());
+        press(&mut a, &[Key::End, Key::Enter, Key::Char('y')]);
+        assert!(a.open.is_none() && !a.groups.iter().any(|g| g.when.starts_with("mkdir")));
     }
 
     #[test]
@@ -1281,7 +1366,7 @@ mod tests {
         fill(&mut a);
         assert!(plain(&a, 100, 40).contains("Exported 1 of your own") && file.exists());
         let mine = || Links::open(&d.home().links());
-        mine().remove(1).unwrap();
+        mine().remove("zip {a}", "unzip {a}").unwrap();
         go(&mut a, Row::Import);
         fill(&mut a);
         assert!(plain(&a, 100, 40).contains("Imported 1 of your own") && mine().items.len() == 1 && reloads.get() == 3);

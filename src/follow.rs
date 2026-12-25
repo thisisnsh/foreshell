@@ -88,9 +88,28 @@ struct Group {
     count: u32,
     templates: HashSet<i64>, // those that have been added
     edits: HashSet<i64>,
+    removed: HashSet<String>, // the first command, and the second after a line break
 }
 
 impl Group {
+    /// Someone removed `then` after `when`, or everything. It has to be learned again from there.
+    /// `seen`: commands of this kind, because some patterns only say the same for one of them.
+    fn remove(&mut self, seen: &[&str], link: &Link) {
+        let words = |s: String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let seen: Vec<_> = seen.iter().filter(|p| links::matches(&link.when, p, false).is_some()).collect();
+        let hit = |o: &Opt| {
+            seen.iter().any(|p| {
+                let Some(cmd) = o.after(p) else { return false };
+                let then = links::suggest(&link.when, &link.then, p, &mut || Some(MESSAGE.into()));
+                link.then.is_empty() || then.is_some_and(|t| words(t) == words(cmd))
+            })
+        };
+        self.options.retain(|o| o.origin != Origin::Learned || !hit(o));
+        for o in self.options.iter_mut().filter(|o| hit(o)) {
+            (o.weight, o.count, o.known, o.never) = (0.0, 0, false, false);
+        }
+    }
+
     /// Those that can follow `prev`, and the commands they stand for. Of two templates that say
     /// the same, like for "…/{repo}.git" and "…/{repo}", the closer one counts.
     fn possible(&self, prev: &str) -> Vec<(usize, String)> {
@@ -198,16 +217,30 @@ impl Follow {
                 continue;
             }
             g.templates.insert(t.id);
-            let new = Opt {
+            let mut new = Opt {
                 origin: Origin::Template, when: t.when.clone(), then: t.then.clone(),
                 weight: t.score as f64 / 100.0 * MEMORY, count: 0, known: true, never: false,
             };
             let cmd = new.after(prev);
+            let gone = |e: &Link| e.score == links::REMOVED && e.then.is_empty() && g.removed.contains(&e.when);
+            if self.edits.iter().any(|e| gone(e) && links::matches(&e.when, prev, false).is_some()) {
+                (new.weight, new.known) = (0.0, false);
+            }
             if cmd.is_some() && !g.options.iter().any(|o| o.after(prev) == cmd) {
                 g.options.push(new);
             }
         }
         for e in self.edits.iter().filter(|e| e.ts <= ts) {
+            if e.score == links::REMOVED {
+                let key = if e.then.is_empty() { e.when.clone() } else { format!("{}\n{}", e.when, e.then) };
+                let last = g.example.clone();
+                let fits = |p: &str| links::matches(&e.when, p, false).is_some();
+                if !g.removed.contains(&key) && (fits(prev) || fits(&last)) {
+                    g.removed.insert(key);
+                    g.remove(&[&last, prev, &example(&e.when)], e);
+                }
+                continue;
+            }
             if !g.edits.contains(&e.id) && links::matches(&e.when, prev, false).is_some() {
                 g.edits.insert(e.id);
                 g.set(prev, e, self.keep);
@@ -285,7 +318,7 @@ impl Follow {
             self.groups.values().filter(|g| g.count > 0).map(|g| (g.count, g.example.clone(), None)).collect();
         seen.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
         let from = |l: &Link| (0, example(&l.when), Some(l.when.clone()));
-        let all: Vec<_> = self.edits.iter().map(from).chain(seen).chain(self.templates.iter().map(from)).collect();
+        let all: Vec<_> = self.edits.iter().filter(|e| e.score != links::REMOVED).map(from).chain(seen).chain(self.templates.iter().map(from)).collect();
         let runs: HashMap<String, u32> = self.groups.iter().map(|(k, g)| (k.clone(), g.count)).collect();
         let keep = self.keep;
         let mut had: HashMap<String, Vec<HashSet<usize>>> = HashMap::new();
@@ -479,6 +512,36 @@ mod tests {
         assert!(!after(&mut f, "git checkout dev").iter().any(|c| c.0 == "git pull"));
         f.observe("tar x", "tar -czf a b", 1.0, true); // the AI's idea, taken once
         assert_eq!(after(&mut f, "tar x"), [("tar -czf a b".into(), 99)]);
+    }
+
+    #[test]
+    fn removed_ones_are_gone_until_learned_again() {
+        let gone = |when: &str, then: &str| Link { score: links::REMOVED, ..link(0, when, then, 0, 50.0) };
+        let make = |gone: Vec<Link>| {
+            let mut f = Follow::new(vec![link(-1, "mkdir {a}", "cd {a}", 80, 0.0)], gone, 5);
+            for t in 0..4 {
+                f.observe("mkdir x1", "ls", t as f64, false);
+                f.observe("git clone https://x.io/me/app.git", "cd app", t as f64, false);
+            }
+            f
+        };
+        let names = |f: &mut Follow, p: &str| after(f, p).into_iter().map(|a| a.0).collect::<Vec<_>>();
+        assert_eq!(names(&mut make(vec![]), "mkdir new").len(), 2);
+        let mut f = make(vec![gone("mkdir {a}", "cd {a}")]);
+        assert_eq!(after(&mut f, "mkdir new"), [("ls".into(), 99)]);
+        f.observe("mkdir x2", "cd x2", 60.0, false); // once isn't enough
+        assert_eq!(names(&mut f, "mkdir new"), ["ls"]);
+        f.observe("mkdir x3", "cd x3", 61.0, false);
+        assert_eq!(names(&mut f, "mkdir new").len(), 2);
+        // Everything after a command, also for the next one of its kind.
+        let mut f = make(vec![gone("mkdir ...", "")]);
+        assert!(names(&mut f, "mkdir new").is_empty() && !f.table().iter().any(|g| g["when"].as_str().unwrap().starts_with("mkdir")));
+        // Shown with the name of the last one, but it means the same for others.
+        let table = make(vec![]).table();
+        let row = table.iter().flat_map(|g| g["options"].as_array().unwrap()).find(|o| o["when"].as_str().unwrap().contains("clone")).unwrap();
+        let mut f = make(vec![gone(row["when"].as_str().unwrap(), row["then"].as_str().unwrap())]);
+        f.observe("git clone https://x.io/me/other.git", "ls", 60.0, false);
+        assert!(names(&mut f, "git clone https://x.io/me/third.git").is_empty());
     }
 
     #[test]

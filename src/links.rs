@@ -23,6 +23,8 @@ use std::path::{Path, PathBuf};
 
 pub const DEFAULT_SCORE: i64 = 90;
 pub const ANY: &str = "...";
+/// The score of one that was removed. It may be learned again after that, unlike with 0.
+pub const REMOVED: i64 = -1;
 
 /// Something a person asked for that can't be done. The text says why.
 #[derive(Debug, Clone, PartialEq)]
@@ -272,17 +274,24 @@ pub fn validate(when: &Value, then: &Value, score: &Value) -> Result<(String, St
     Ok((when, then, score.round_ties_even() as i64))
 }
 
+fn removal(when: &str, then: &str) -> Result<(String, String), Problem> {
+    let (when, checked, _) = validate(&json!(when), &json!(if then.trim().is_empty() { "ls" } else { then }), &json!(0))?;
+    Ok((when, if then.trim().is_empty() { String::new() } else { checked }))
+}
+
 /// Someone's own connections. The file is read again when it changes on disk.
 pub struct Links {
     path: PathBuf,
     pub items: Vec<Link>,
+    /// Learned or built-in ones that someone removed. Without a `then` it's all of them.
+    pub removed: Vec<Link>,
     pub error: Option<String>,
     sig: Option<(i64, i64, u64, u64)>,
 }
 
 impl Links {
     pub fn open(path: &Path) -> Links {
-        let mut l = Links { path: path.into(), items: vec![], error: None, sig: None };
+        let mut l = Links { path: path.into(), items: vec![], removed: vec![], error: None, sig: None };
         l.refresh();
         l
     }
@@ -299,23 +308,28 @@ impl Links {
         }
         self.sig = sig;
         if sig.is_none() {
-            (self.items, self.error) = (vec![], None);
+            (self.items, self.removed, self.error) = (vec![], vec![], None);
             return true;
         }
         match self.read() {
-            Ok(items) => (self.items, self.error) = (items, None),
+            Ok((items, removed)) => (self.items, self.removed, self.error) = (items, removed, None),
             // keep the last good set
             Err(e) => self.error = Some(format!("{}: {e}", self.path.file_name().unwrap_or_default().to_string_lossy())),
         }
         true
     }
 
-    fn read(&self) -> Result<Vec<Link>, String> {
+    fn read(&self) -> Result<(Vec<Link>, Vec<Link>), String> {
         let raw = std::fs::read(&self.path).map_err(|e| e.to_string())?;
         let rows: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
         let saved = self.sig.map_or(0.0, |s| s.0 as f64); // for those written by hand
-        let mut items = Vec::new();
+        let (mut items, mut removed) = (Vec::new(), Vec::new());
         for (n, r) in rows.as_array().ok_or("it should be a list of connections")?.iter().enumerate() {
+            if r["removed"] == true {
+                let (when, then) = removal(r["when"].as_str().unwrap_or(""), r["then"].as_str().unwrap_or("")).map_err(|e| e.0)?;
+                removed.push(Link { id: 0, when, then, score: REMOVED, ts: r["ts"].as_f64().unwrap_or(saved) });
+                continue;
+            }
             let score = r.get("score").cloned().unwrap_or(json!(DEFAULT_SCORE));
             let (when, then, score) = validate(&r["when"], &r["then"], &score).map_err(|e| e.0)?;
             items.push(Link { id: r["id"].as_i64().unwrap_or(n as i64 + 1), when, then, score, ts: r["ts"].as_f64().unwrap_or(saved) });
@@ -325,11 +339,12 @@ impl Links {
                 x.id = n as i64 + 1;
             }
         }
-        Ok(items)
+        Ok((items, removed))
     }
 
     fn save(&mut self) -> Result<(), Problem> {
-        let rows: Vec<_> = self.items.iter().map(Link::json).collect();
+        let gone = |x: &Link| json!({"when": x.when, "then": x.then, "removed": true, "ts": x.ts});
+        let rows: Vec<_> = self.items.iter().map(Link::json).chain(self.removed.iter().map(gone)).collect();
         util::replace_file(&self.path, &(serde_json::to_string_pretty(&rows).unwrap() + "\n"), 0o600)
             .map_err(|e| Problem(format!("Couldn't save {}: {e}", self.path.display())))?;
         self.sig = self.stat();
@@ -368,6 +383,7 @@ impl Links {
                 self.items.len() - 1
             }
         };
+        self.removed.retain(|x| x.when != when || x.then != then);
         self.items[i] = Link { id: self.items[i].id, when, then, score, ts: util::now() };
         self.save()?;
         Ok(self.items[i].clone())
@@ -377,6 +393,7 @@ impl Links {
     pub fn merge(&mut self, rows: &[(String, String, i64)]) -> Result<(), Problem> {
         self.writable()?;
         for (when, then, score) in rows {
+            self.removed.retain(|x| x.when != *when || x.then != *then);
             match self.items.iter_mut().find(|x| x.when == *when && x.then == *then) {
                 Some(x) => (x.score, x.ts) = (*score, util::now()),
                 None => {
@@ -388,12 +405,23 @@ impl Links {
         self.save()
     }
 
-    pub fn remove(&mut self, id: i64) -> Result<Link, Problem> {
+    /// Remove THEN after WHEN, whoever it came from, or everything after WHEN if THEN is empty.
+    /// Built-in and learned ones are worked out again each time, so it's noted that they're gone.
+    pub fn remove(&mut self, when: &str, then: &str) -> Result<(), Problem> {
         self.writable()?;
-        let i = self.index(id)?;
-        let x = self.items.remove(i);
-        self.save()?;
-        Ok(x)
+        let (when, then) = removal(when, then)?;
+        let hit = |x: &Link| x.when == when && (then.is_empty() || x.then == then);
+        self.items.retain(|x| !hit(x));
+        self.removed.retain(|x| !hit(x));
+        self.removed.push(Link { id: 0, when, then, score: REMOVED, ts: util::now() });
+        self.save()
+    }
+
+    /// Back to how it was.
+    pub fn restore(&mut self, items: Vec<Link>, removed: Vec<Link>) -> Result<(), Problem> {
+        self.writable()?;
+        (self.items, self.removed) = (items, removed);
+        self.save()
     }
 }
 
@@ -519,7 +547,7 @@ mod tests {
         assert!(put(&mut a, "mkdir {a}", "cd {a}", 30, None).unwrap().id == x.id && a.items.len() == 1); // same pair: updated
         let y = put(&mut a, "ls", "pwd", 90, None).unwrap();
         put(&mut a, "ls", "pwd -P", 10, Some(y.id)).unwrap();
-        assert!(put(&mut a, "mkdir {a}", "cd {a}", 1, Some(y.id)).is_err() && a.remove(99).is_err());
+        assert!(put(&mut a, "mkdir {a}", "cd {a}", 1, Some(y.id)).is_err());
         let mut b = Links::open(&p);
         assert_eq!(b.items, a.items);
         std::fs::write(&p, "[{oops").unwrap();
