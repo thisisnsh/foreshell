@@ -35,6 +35,8 @@ struct Session {
     first: Option<String>, // the first thing offered
     sources: Vec<(String, &'static str)>,
     accepts: Vec<(usize, String)>,
+    start: String, // the line as we first saw it
+    dismissed: Option<String>,
 }
 
 fn last_n(h: &VecDeque<Event>, n: usize) -> Vec<Event> {
@@ -259,6 +261,9 @@ impl State {
             })
             .collect();
         let st = self.session(sid);
+        if !buffer.is_empty() && (st.start.is_empty() || !buffer.starts_with(&st.start)) {
+            st.start = buffer.to_owned();
+        }
         if st.first.is_none() && !buffer.is_empty() {
             st.first = top.map(str::to_owned);
         }
@@ -359,6 +364,7 @@ impl Engine {
         let s = st.session(sid);
         let (points, shown) = (std::mem::take(&mut s.points), s.first.take());
         let (sources, accepts) = (std::mem::take(&mut s.sources), std::mem::take(&mut s.accepts));
+        let (start, dismissed) = (std::mem::take(&mut s.start), s.dismissed.take());
         if !is_usable(cmd) {
             return; // secret, private (leading space) or several lines: never stored
         }
@@ -385,6 +391,8 @@ impl Engine {
             accepted: !kept.is_empty(),
             saved: filled.saturating_sub(kept.len()) as i64,
             source: source.map(|s| s.1.to_owned()),
+            typed: Some(!start.is_empty() && start != cmd && cmd.starts_with(&start)),
+            dismissed,
         };
         warn("could not store a command", self.store.add_usage(&usage));
         if save {
@@ -405,6 +413,12 @@ impl Engine {
         let s = st.session(sid);
         if s.accepts.len() < 50 {
             s.accepts.push((typed.parse().unwrap_or(0), text.to_owned()));
+        }
+    }
+
+    pub fn dismissed(&self, sid: &str, text: &str) {
+        if is_usable(text) {
+            lock(&self.st).session(sid).dismissed = Some(text.to_owned());
         }
     }
 
@@ -831,7 +845,33 @@ mod tests {
         e.accepted("s", "0", "something else"); // accepted, then changed their mind
         run(&e, "s", "/w", &["ls"]);
         let u = e.store.usage().unwrap().pop().unwrap();
-        assert_eq!((u.accepted, u.saved), (false, 0));
+        assert_eq!((u.accepted, u.saved, u.typed, u.dismissed), (false, 0, Some(false), None));
+        e.predict("s", "3", "/w", "l");
+        e.dismissed("s", "ls -la");
+        run(&e, "s", "/w", &["ls"]);
+        e.predict("s", "4", "/w", "ls"); // ↑ puts all of it on the line at once
+        run(&e, "s", "/w", &["ls"]);
+        let all = e.store.usage().unwrap();
+        let [.., typed, recalled] = &all[..] else { panic!() };
+        assert_eq!((typed.typed, typed.dismissed.as_deref()), (Some(true), Some("ls -la")));
+        assert_eq!((recalled.typed, recalled.dismissed.as_deref()), (Some(false), None));
+        e.store.forget("ls -la").unwrap();
+        assert!(e.store.usage().unwrap().iter().all(|u| u.dismissed.is_none()));
+    }
+
+    #[test]
+    fn usage_from_older_versions_is_kept() {
+        let d = Dir::new();
+        let path = d.home().db();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        rusqlite::Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE usage(id INTEGER PRIMARY KEY, ts REAL NOT NULL, cmd_len INTEGER NOT NULL, shown INTEGER NOT NULL,
+                was_right INTEGER NOT NULL, accepted INTEGER NOT NULL, saved INTEGER NOT NULL, source TEXT);
+             INSERT INTO usage VALUES (1, 5.0, 10, 1, 0, 1, 9, 'history');").unwrap();
+        for _ in 0..2 {
+            let u = Store::open(&path).unwrap().usage().unwrap();
+            assert!(u.len() == 1 && u[0].saved == 9 && u[0].typed.is_none() && u[0].dismissed.is_none());
+        }
     }
 
     #[test]

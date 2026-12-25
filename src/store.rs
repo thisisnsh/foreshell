@@ -98,18 +98,23 @@ CREATE TABLE IF NOT EXISTS events(
 );
 CREATE INDEX IF NOT EXISTS events_ts ON events(ts);
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value REAL);
--- One row per command run while foreshell was active: did it help? No command text.
+-- One row per command run while foreshell was active: did it help? The command itself is only in
+-- events, with the same ts.
 CREATE TABLE IF NOT EXISTS usage(
     id INTEGER PRIMARY KEY,
     ts REAL NOT NULL,
     cmd_len INTEGER NOT NULL,
-    shown INTEGER NOT NULL,     -- a next command was offered on the empty prompt
-    was_right INTEGER NOT NULL, -- ... and it is what ran
+    shown INTEGER NOT NULL,     -- something was offered
+    was_right INTEGER NOT NULL, -- ... and the first of it is what ran
     accepted INTEGER NOT NULL,  -- a suggestion was accepted with a key
     saved INTEGER NOT NULL,     -- characters that didn't have to be typed
-    source TEXT                 -- what the accepted suggestion came from
+    source TEXT,                -- what the accepted suggestion came from
+    typed INTEGER,              -- we saw it being typed, so it isn't from ↑ or pasted. NULL in rows
+                                -- from when `shown` was about the empty prompt
+    dismissed TEXT              -- the suggestion that was dismissed, if any
 );
 ";
+const USAGE_COLS: &str = "ts, cmd_len, shown, was_right, accepted, saved, source, typed, dismissed";
 const COLS: &str = "ts, session, cwd, cmd, exit, duration_ms, source";
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -121,6 +126,8 @@ pub struct Usage {
     pub accepted: bool,
     pub saved: i64,
     pub source: Option<String>,
+    pub typed: Option<bool>,
+    pub dismissed: Option<String>,
 }
 
 pub struct Store {
@@ -139,6 +146,11 @@ impl Store {
         db.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))?;
         db.query_row("PRAGMA secure_delete=ON", [], |_| Ok(()))?; // deleted means gone from the file
         db.execute_batch(SCHEMA)?;
+        if db.prepare("SELECT typed, dismissed FROM usage").is_err() {
+            // From an older version. Another process may be adding them right now, so errors are fine.
+            let _ = db.execute_batch("ALTER TABLE usage ADD COLUMN typed INTEGER");
+            let _ = db.execute_batch("ALTER TABLE usage ADD COLUMN dismissed TEXT");
+        }
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         Ok(Store { db: Mutex::new(db) })
     }
@@ -206,6 +218,7 @@ impl Store {
     /// Delete the commands that contain `text`.
     pub fn forget(&self, text: &str) -> Res<usize> {
         let n = lock(&self.db).execute("DELETE FROM events WHERE instr(cmd, ?) > 0", [text])?;
+        lock(&self.db).execute("UPDATE usage SET dismissed=NULL WHERE instr(dismissed, ?) > 0", [text])?;
         self.flush();
         Ok(n)
     }
@@ -254,8 +267,8 @@ impl Store {
 
     pub fn add_usage(&self, u: &Usage) -> Res<usize> {
         lock(&self.db).execute(
-            "INSERT INTO usage(ts, cmd_len, shown, was_right, accepted, saved, source) VALUES (?,?,?,?,?,?,?)",
-            params![u.ts, u.cmd_len, u.shown, u.right, u.accepted, u.saved, u.source],
+            &format!("INSERT INTO usage({USAGE_COLS}) VALUES (?,?,?,?,?,?,?,?,?)"),
+            params![u.ts, u.cmd_len, u.shown, u.right, u.accepted, u.saved, u.source, u.typed, u.dismissed],
         )
     }
 
@@ -269,10 +282,12 @@ impl Store {
                 accepted: r.get(4)?,
                 saved: r.get(5)?,
                 source: r.get(6)?,
+                typed: r.get(7)?,
+                dismissed: r.get(8)?,
             })
         };
         lock(&self.db)
-            .prepare("SELECT ts, cmd_len, shown, was_right, accepted, saved, source FROM usage ORDER BY ts")?
+            .prepare(&format!("SELECT {USAGE_COLS} FROM usage ORDER BY ts"))?
             .query_map([], row)?
             .collect()
     }

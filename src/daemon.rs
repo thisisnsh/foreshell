@@ -10,6 +10,7 @@
 //!                                        nothing else to offer (bash: the right arrow)
 //!     T <sid> <tmux socket> <pane>       where this shell's screen can be read
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
+//!     D <sid> <text>                     a suggestion was dismissed (zsh)
 //!     C                                  how to behave: "C <key that dismisses> <flicker>" (zsh)
 //!     F <token> <step>                   time the next frame of the flicker: "F <token> <step + 1>
 //!                                        <strength>" when it's due, nothing when it's off (zsh)
@@ -59,6 +60,7 @@ fn handle(eng: &Engine, stream: UnixStream) {
             ("R", 6..) => eng.record(&f[1], &f[2], &f[3], &f[4], &rest(5)),
             ("T", 4..) => eng.tmux(&f[1], &f[2], &f[3]),
             ("A", 4..) => eng.accepted(&f[1], &f[2], &rest(3)),
+            ("D", 3..) => eng.dismissed(&f[1], &rest(2)),
             (kind @ ("P" | "p" | "w"), 5..) => {
                 eng.answer(&shell, &f[1], &f[2], &f[3], &rest(4), kind);
                 if kind != "P" {

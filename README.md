@@ -104,7 +104,7 @@ In zsh, `⌥→` or `Alt-F` accepts one word at a time. bash 3.2 can't tell fore
 shows the next command before you type.
 
 `foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. In
-connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how much typing you've saved.
+connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how much typing you've saved, and what to improve.
 
 ### Connections
 
@@ -213,7 +213,7 @@ variable that you name with `--key-env`.
 |---|---|
 | `foreshell check` | Shows what works here and how to fix the rest |
 | `foreshell settings` | Shows or changes settings |
-| `foreshell stats` | Typing saved, most used commands, what fails |
+| `foreshell stats` | Typing saved, what it misses, what keeps failing |
 | `foreshell connections` | Shows or changes connections |
 | `foreshell connections history` | Connections learn from your shell history too |
 | `foreshell connections template` | Connections start from the template only |
@@ -233,7 +233,7 @@ variable that you name with `--key-env`.
   server gets your recent commands, folder names and git file names, and your tmux screen if you
   turned that on.
 * **Stored for each command:** the text, the folder, when it ran, how long it took and whether it
-  failed. Never what it printed.
+  failed. Never what it printed. Also whether a suggestion helped, and which one you dismissed.
 * **Never stored:** commands that start with a space, commands with more than one line, and commands
   that look like they contain a password, token or key. No filter catches everything, so start a
   private command with a space.

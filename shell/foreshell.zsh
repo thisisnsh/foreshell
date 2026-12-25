@@ -397,6 +397,10 @@ _fs_bring_back() {  # after it was dismissed
 }
 foreshell-dismiss() {
   emulate -L zsh
+  if (( _fs_shown && ! _fs_off )) && [[ -n $_fs_fd ]]; then   # for `foreshell stats`
+    _fs_enc "${_fs_sugg:-$_fs_opts[1]}"
+    _fs_send "D$_fs_US$_fs_sid$_fs_US$REPLY"
+  fi
   _fs_off=1
   _fs_close
 }

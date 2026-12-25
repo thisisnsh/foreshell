@@ -376,6 +376,14 @@ def main():
         t.send("a", wait=0.6)                       # a fresh request now reaches the new daemon
         ok &= check("auto-starts the daemon when it's not running", t.ghost().startswith("tus"),
                     f"ghost={t.ghost()!r}")
+        t.send("\x15", wait=0.3)
+        t.send("git st", wait=0.5)
+        t.send(ESC, wait=0.2)
+        t.send("ash list\r", wait=1.0)
+        db = sqlite3.connect(f"file:{home}/history.db?mode=ro", uri=True)
+        row = db.execute("SELECT typed, accepted, dismissed FROM usage ORDER BY id DESC LIMIT 1").fetchone()
+        db.close()
+        ok &= check("what was typed and dismissed is counted", row == (1, 0, "git status"), str(row))
     else:
         t.send("git add README.md\r", wait=1.5)
         hint = [l for l in t.lines() if "↳" in l]
