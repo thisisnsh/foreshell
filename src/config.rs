@@ -63,7 +63,7 @@ impl Home {
     pub fn load(&self) -> Value {
         let mut cfg = DEFAULTS.clone();
         if let Some(over) = std::fs::read(self.config()).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
-            merge(&mut cfg, over);
+            merge(&mut cfg, today(over));
         }
         cfg
     }
@@ -78,11 +78,9 @@ impl Home {
 static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
     json!({
         "suggestions": {
-            "count": 5,         // options to choose from
-            "list": "key",      // show them: "key" (when asked) or "always"
-            "flicker": "always", // the grey text burns like a flame (zsh): "always", "brief" (when it appears) or "off"
-            "dismiss": "left",  // the key for it (zsh): "left", "left-left", "esc" or "esc-esc"
-            "connections": 5,   // how many to keep for each command, 3 to 10
+            "list": "key",      // show the options: "key" (when asked) or "always"
+            "flicker": true,    // the grey text burns like a flame (zsh)
+            "dismiss": "left",  // the key for it (zsh): "left" or "esc"
             "starters": true,   // built-in connections and commands, adjusted as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell
         },
@@ -96,26 +94,47 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "url": null,
             "key_env": null,    // the NAME of the environment variable with an API key, never the key
             "command": null,
-            "debounce_ms": 120, // wait for a pause in typing before asking
-            "timeout": 8,
-            "wait_ms": 3000,    // bash only: how long the right arrow may wait for it
-            "max_tokens": 48,
-            "threshold": 0.6,   // only ask when less sure than this
-            "context": "session", // everything run in this tab | recent: the last 10 | none
-            "screen": false,    // also what's on screen, where the terminal can tell us (tmux)
+            "timeout": 8,       // seconds
+            "when": "unsure",   // ask it when unsure | often: unless nearly certain
+            // none | recent: the last 10 commands | session: everything run in this tab
+            // screen: that and what's on screen, where the terminal can tell us (tmux)
+            "context": "session",
         },
     })
 });
 
+/// A file from 0.2 or older in today's words: the closest of what there is now. Where that
+/// isn't clear, the AI gets to see less rather than more.
+fn today(mut over: Value) -> Value {
+    if let Some(s) = over.get_mut("suggestions").and_then(Value::as_object_mut) {
+        if let Some(Value::String(how)) = s.get("flicker") {
+            let on = how != "off";
+            s.insert("flicker".into(), json!(on));
+        }
+        match s.get("dismiss").and_then(Value::as_str) {
+            Some("left-left") => s.insert("dismiss".into(), json!("left")),
+            Some("esc-esc") => s.insert("dismiss".into(), json!("esc")),
+            _ => None,
+        };
+    }
+    if let Some(l) = over.get_mut("llm").and_then(Value::as_object_mut) {
+        if l.get("screen") == Some(&json!(true)) && l.get("context").map_or(true, |c| c == "session") {
+            l.insert("context".into(), json!("screen"));
+        }
+        if l.get("threshold").and_then(Value::as_f64).is_some_and(|t| t > UNSURE) {
+            l.insert("when".into(), json!("often"));
+        }
+    }
+    over
+}
+
+/// Settings that no longer exist are left out, so they're gone from the file when it's next saved.
 fn merge(base: &mut Value, over: Value) {
     match (base, over) {
         (Value::Object(b), Value::Object(o)) => {
             for (k, v) in o {
-                match b.get_mut(&k) {
-                    Some(x) => merge(x, v),
-                    None => {
-                        b.insert(k, v);
-                    }
+                if let Some(x) = b.get_mut(&k) {
+                    merge(x, v);
                 }
             }
         }
@@ -161,11 +180,9 @@ pub fn set(cfg: &mut Value, dotted: &str, value: Value) {
 /// The settings the daemon reads all the time.
 #[derive(Clone, Debug)]
 pub struct Cfg {
-    pub count: usize,
     pub always: bool,
-    pub flicker: String,
+    pub flicker: bool,
     pub dismiss: String,
-    pub keep: usize,
     pub starters: bool,
     pub all_tabs: bool,
     pub llm: Llm,
@@ -179,25 +196,21 @@ pub struct Llm {
     pub url: Option<String>,
     pub key_env: Option<String>,
     pub command: Option<String>,
-    pub debounce_ms: u64,
     pub timeout: f64,
-    pub wait_ms: u64,
-    pub max_tokens: u64,
-    pub threshold: f64,
+    pub threshold: f64, // only ask when less sure than this
     pub context: String,
-    pub screen: bool,
 }
+
+const UNSURE: f64 = 0.6;
+const OFTEN: f64 = 0.9;
 
 impl Cfg {
     pub fn of(v: &Value) -> Cfg {
         let on = |k: &str| get(v, k).as_bool() != Some(false);
-        let num = |k: &str| get(v, k).as_f64().or(get(&DEFAULTS, k).as_f64()).unwrap_or(0.0);
         Cfg {
-            count: num("suggestions.count").clamp(1.0, 50.0) as usize,
             always: get(v, "suggestions.list") == "always",
             dismiss: get(v, "suggestions.dismiss").as_str().unwrap_or("left").to_owned(),
-            flicker: get(v, "suggestions.flicker").as_str().unwrap_or("always").to_owned(),
-            keep: num("suggestions.connections").clamp(3.0, 10.0) as usize,
+            flicker: on("suggestions.flicker"),
             starters: on("suggestions.starters"),
             all_tabs: on("suggestions.all_tabs"),
             llm: Llm::of(&v["llm"]),
@@ -208,7 +221,6 @@ impl Cfg {
 impl Llm {
     pub fn of(v: &Value) -> Llm {
         let text = |k: &str| v[k].as_str().filter(|s| !s.is_empty()).map(str::to_owned);
-        let num = |k: &str| v[k].as_f64().or(DEFAULTS["llm"][k].as_f64()).unwrap_or(0.0).max(0.0);
         Llm {
             enabled: v["enabled"].as_bool() != Some(false),
             provider: text("provider").unwrap_or_default(),
@@ -216,13 +228,9 @@ impl Llm {
             url: text("url"),
             key_env: text("key_env"),
             command: text("command"),
-            debounce_ms: num("debounce_ms") as u64,
-            timeout: num("timeout").max(0.1),
-            wait_ms: num("wait_ms") as u64,
-            max_tokens: num("max_tokens") as u64,
-            threshold: num("threshold"),
+            timeout: v["timeout"].as_f64().or(DEFAULTS["llm"]["timeout"].as_f64()).unwrap_or(8.0).max(0.1),
+            threshold: if v["when"] == "often" { OFTEN } else { UNSURE },
             context: text("context").unwrap_or_default(),
-            screen: v["screen"] == true,
         }
     }
 }
@@ -240,9 +248,30 @@ mod tests {
         set(&mut cfg, "llm.enabled", json!(false));
         h.save(&cfg).unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(h.config()).unwrap()).unwrap(), json!({"llm": {"enabled": false}}));
-        assert!(!Cfg::of(&h.load()).llm.enabled && Cfg::of(&h.load()).count == 5);
-        assert!(Cfg::of(&h.load()).dismiss == "left" && Cfg::of(&h.load()).flicker == "always");
-        std::fs::write(h.config(), r#"{"llm": 3, "suggestions": {"count": "x"}}"#).unwrap();
-        assert!(Cfg::of(&h.load()).llm.enabled && Cfg::of(&h.load()).count == 5);
+        assert!(!Cfg::of(&h.load()).llm.enabled);
+        assert!(Cfg::of(&h.load()).dismiss == "left" && Cfg::of(&h.load()).flicker);
+        for odd in [r#"{"llm": 3, "suggestions": {"dismiss": 3}}"#, "3", "[", "[]"] {
+            std::fs::write(h.config(), odd).unwrap();
+            assert!(Cfg::of(&h.load()).llm.enabled && Cfg::of(&h.load()).dismiss == "left", "{odd}");
+        }
+    }
+
+    #[test]
+    fn older_files_keep_their_meaning() {
+        let d = Dir::new();
+        let h = d.home();
+        let saved = |old: &str| {
+            std::fs::write(h.config(), old).unwrap();
+            h.save(&h.load()).unwrap();
+            serde_json::from_slice::<Value>(&std::fs::read(h.config()).unwrap()).unwrap()
+        };
+        assert_eq!(saved(r#"{"suggestions": {"count": 7, "connections": 9, "flicker": "brief", "dismiss": "esc-esc", "list": "always"}}"#),
+            json!({"suggestions": {"dismiss": "esc", "list": "always"}}));
+        assert_eq!(saved(r#"{"suggestions": {"flicker": "off", "dismiss": "left-left"}}"#), json!({"suggestions": {"flicker": false}}));
+        assert_eq!(saved(r#"{"llm": {"screen": true, "threshold": 0.8, "wait_ms": 1, "timeout": 20}}"#),
+            json!({"llm": {"context": "screen", "when": "often", "timeout": 20}}));
+        // It saw the screen but not the commands: now it can't have one without the other.
+        assert_eq!(saved(r#"{"llm": {"screen": true, "context": "none", "threshold": 0.3}}"#), json!({"llm": {"context": "none"}}));
+        assert_eq!(saved(r#"{"suggestions": {"flicker": false}}"#), json!({"suggestions": {"flicker": false}}));
     }
 }

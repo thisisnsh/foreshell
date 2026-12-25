@@ -18,6 +18,10 @@ use std::time::{Duration, Instant};
 pub const US: char = '\x1f';
 pub const RS: char = '\x1e';
 const CTX_LEN: usize = 8;
+const OPTIONS: usize = 5; // to choose from
+const KEEP: usize = 5; // connections, for each command
+const PAUSE: Duration = Duration::from_millis(120); // in typing, before the AI is asked
+const BASH_WAIT: Duration = Duration::from_secs(3); // how long the right arrow may wait for it
 
 /// The candidates shown for one state of the line, to learn from once it runs.
 struct Point {
@@ -128,7 +132,7 @@ fn follow_up(f: &mut Follow, since: f64, prev: &str, ev: &Event, chosen: bool) {
 /// Connections as they are after all of these commands.
 pub fn connections(home: &Home, cfg: &Cfg, links: &Links, events: &[Event], since: f64, chosen: &HashSet<u64>) -> Follow {
     let templates = if cfg.starters { starters::templates(home) } else { vec![] };
-    let mut f = Follow::new(templates, links.items.iter().chain(&links.removed).cloned().collect(), cfg.keep);
+    let mut f = Follow::new(templates, links.items.iter().chain(&links.removed).cloned().collect(), KEEP);
     let mut last: HashMap<&str, &str> = HashMap::new();
     for e in events {
         if let Some(prev) = last.insert(&e.session, &e.cmd) {
@@ -250,10 +254,10 @@ impl State {
     }
 
     /// Remember what's on screen, and where each option came from.
-    fn offered(&mut self, cfg: &Cfg, sid: &str, buffer: &str, top: Option<&str>, cands: &[Cand]) {
+    fn offered(&mut self, sid: &str, buffer: &str, top: Option<&str>, cands: &[Cand]) {
         let names: Vec<_> = cands
             .iter()
-            .take(cfg.count)
+            .take(OPTIONS)
             .rev()
             .map(|c| {
                 let ai = c.v[LLM] != 0.0 && self.model.count.get(&c.cmd) == 0;
@@ -276,13 +280,13 @@ impl State {
 
 fn reply_fields(cfg: &Cfg, rid: &str, d: &Decision, top: Option<&str>) -> Vec<String> {
     // The AI's idea is one of the options, however many others there are.
-    let ai = d.cands.iter().position(|c| c.v[LLM] != 0.0).filter(|&i| i >= cfg.count && cfg.count > 1);
-    let mut opts: Vec<String> = d.cands.iter().take(cfg.count).map(|c| c.cmd.clone()).collect();
+    let ai = d.cands.iter().position(|c| c.v[LLM] != 0.0).filter(|&i| i >= OPTIONS);
+    let mut opts: Vec<String> = d.cands.iter().take(OPTIONS).map(|c| c.cmd.clone()).collect();
     if let Some(i) = ai {
-        opts[cfg.count - 1] = d.cands[i].cmd.clone();
+        opts[OPTIONS - 1] = d.cands[i].cmd.clone();
     }
     if let Some(t) = top.filter(|t| !opts.iter().any(|o| o == t)) {
-        opts.truncate(cfg.count - 1);
+        opts.truncate(OPTIONS - 1);
         opts.insert(0, t.to_owned());
     }
     let list = if cfg.always && d.show { "list" } else { "" };
@@ -454,7 +458,7 @@ impl Engine {
             s.points.insert(buffer.into(), Point::of(&ctx, &cands));
         }
         let d = if buffer.starts_with(' ') { Decision::default() } else { st.decide(&self.cfg, &ctx, cands) };
-        st.offered(&self.cfg, sid, buffer, d.top().as_deref(), &d.cands);
+        st.offered(sid, buffer, d.top().as_deref(), &d.cands);
         (d, ctx)
     }
 
@@ -469,7 +473,7 @@ impl Engine {
         if let (true, None, Some(w)) = (kind == "w", &top, &worker) {
             let (tx, rx) = mpsc::channel();
             w.submit(Job { to: Reply::Waiting(tx), sid: sid.into(), rid: rid.into(), ctx, first: None });
-            let got = rx.recv_timeout(Duration::from_millis(self.cfg.llm.wait_ms)).ok();
+            let got = rx.recv_timeout(BASH_WAIT).ok();
             return to.send(&got.unwrap_or_else(|| vec!["S".into(), rid.into(), String::new(), String::new()]));
         }
         to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref()));
@@ -503,6 +507,7 @@ impl Engine {
             "confidence": d.conf,
             "shown": d.show,
             "ai": self.ai_ready(),
+            "ai_error": lock(&self.worker).as_ref().map(|w| lock(&w.error).clone()).filter(|e| !e.is_empty()),
             "connection": d.link,
             "history": ctx.history.iter().map(|e| &e.cmd).collect::<Vec<_>>(),
             "candidates": cands,
@@ -557,6 +562,7 @@ struct Worker {
     jobs: Mutex<(Vec<Job>, bool)>, // and whether the model turned out not to work
     wake: Condvar,
     ready: AtomicBool,
+    error: Mutex<String>, // why the last question had no answer, if it failed
 }
 
 impl Worker {
@@ -588,17 +594,14 @@ impl Worker {
         }
         self.ready.store(true, Ordering::Relaxed);
         log(&format!("AI ready: {} ({:.1}s)", providers::describe(lc), t.elapsed().as_secs_f64()));
-        let mut last_error = String::new();
         loop {
-            let job = self.next(Duration::from_millis(lc.debounce_ms));
-            match Self::handle(&eng, &mut model, job) {
-                Ok(()) => last_error.clear(),
-                Err(e) if e.0 != last_error => {
-                    log(&format!("AI: {e}")); // a server that's down shouldn't fill the log
-                    last_error = e.0;
-                }
-                Err(_) => {}
+            let job = self.next(PAUSE);
+            let new = Self::handle(&eng, &mut model, job).err().map_or(String::new(), |e| e.0);
+            let mut old = lock(&self.error);
+            if !new.is_empty() && new != *old {
+                log(&format!("AI: {new}")); // a server that's down shouldn't fill the log
             }
+            *old = new;
         }
     }
 
@@ -636,8 +639,8 @@ impl Worker {
             cwd: job.ctx.cwd.clone(),
             git: job.ctx.cwd.as_deref().and_then(msggen::git_summary),
             buffer: buffer.into(),
-            screen: if lc.screen { screen(pane.as_ref()) } else { String::new() },
-            max_tokens: lc.max_tokens,
+            screen: if lc.context == "screen" { screen(pane.as_ref()) } else { String::new() },
+            max_tokens: providers::MAX_TOKENS,
         };
         let Some(cmd) = model.ask(&q)?.filter(|c| is_usable(c) && !providers::is_destructive(c)) else { return Ok(()) };
         let took = t.elapsed().as_millis();
@@ -652,7 +655,7 @@ impl Worker {
         }
         let d = st.decide(&eng.cfg, &job.ctx, cands);
         let top = d.top();
-        st.offered(&eng.cfg, &job.sid, buffer, top.as_deref(), &d.cands);
+        st.offered(&job.sid, buffer, top.as_deref(), &d.cands);
         drop(st);
         let fields = reply_fields(&eng.cfg, &job.rid, &d, top.as_deref());
         let changed = top != job.first;
@@ -813,7 +816,7 @@ mod tests {
     #[test]
     fn options_reach_the_shell_in_order() {
         let d = Dir::new();
-        for (n, s) in [(1, 10), (2, 40), (3, 30), (4, 20)] {
+        for (n, s) in [(1, 10), (2, 30), (3, 20), (4, 15), (5, 15), (6, 10)] {
             put(&d, "make", &format!("echo {n}"), s);
         }
         let reply = |over: Value, buffer: &str| {
@@ -822,9 +825,9 @@ mod tests {
             let p = e.predict("s", "1", "/w", buffer).0;
             reply_fields(&e.cfg, "1", &p, p.top().as_deref())
         };
-        let always = json!({"suggestions.count": 3, "suggestions.list": "always"});
+        let always = json!({"suggestions.list": "always"});
         let r = reply(always.clone(), "e");
-        assert!(r[..4] == ["S", "1", r[4].as_str(), "list"] && r.len() == 7 && r[4..].iter().all(|c| c.starts_with("echo ")), "{r:?}");
+        assert!(r[..4] == ["S", "1", r[4].as_str(), "list"] && r.len() == 4 + OPTIONS && r[4..8].iter().all(|c| c.starts_with("echo ")), "{r:?}");
         assert_eq!(reply(always, "")[2..4], ["", ""]);
         assert_eq!(reply(json!({}), "e")[3], "");
     }
@@ -914,6 +917,7 @@ mod tests {
         assert_eq!(e.for_ai("one").len(), 60);
         assert_eq!(engine(&d, json!({"llm.context": "recent"})).for_ai("one").len(), 10);
         assert!(engine(&d, json!({"llm.context": "none"})).for_ai("one").is_empty());
+        assert_eq!(engine(&d, json!({"llm.context": "screen"})).for_ai("one").len(), 60);
     }
 
     #[test]
@@ -978,8 +982,7 @@ mod tests {
         }
     }
     fn with_ai(d: &Dir, srv: &Fake) -> Arc<Engine> {
-        let e = engine(d, json!({"llm.provider": "server", "llm.url": srv.url, "llm.debounce_ms": 40,
-                                 "suggestions.starters": false}));
+        let e = engine(d, json!({"llm.provider": "server", "llm.url": srv.url, "suggestions.starters": false}));
         wait(|| e.ai_ready());
         e
     }

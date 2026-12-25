@@ -1,11 +1,12 @@
-//! The settings people see, in one list, for `foreshell settings`.
+//! The settings people see, for `foreshell settings`. The simple ones are in one list here.
+//! `history` and `ai` do more than save a value, so the command line and the menu handle those.
 use crate::config;
 use crate::links::Problem;
 use serde_json::{json, Value};
 
 pub enum Kind {
     Switch,
-    Number(i64, i64),
+    Seconds(i64, i64),
     Choice(&'static [(&'static str, &'static str)]),
 }
 use Kind::*;
@@ -24,46 +25,52 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 }
 
 const MAIN: &str = "Suggestions";
+/// These matter only while there is an AI model, so they're only shown then.
 pub const AI: &str = "AI";
-pub static SETTINGS: [Setting; 8] = [
-    s(MAIN, "options", "suggestions.count", "Options to choose from", "How many ↓ (or → again in bash) goes through", Number(1, 9)),
-    s(MAIN, "connections", "suggestions.connections", "Connections for each command", "The likeliest ones to come next. Together they make 100%", Number(3, 10)),
+pub static SETTINGS: [Setting; 7] = [
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
-    s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh",
-        Choice(&[("always", "Always"), ("brief", "When it appears"), ("off", "Off")])),
+    s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh", Switch),
     s(MAIN, "dismiss", "suggestions.dismiss", "Dismiss suggestions", "→ brings them back, in zsh",
-        Choice(&[("left", "When I press ←"), ("left-left", "When I press ← twice"), ("esc", "When I press Esc"), ("esc-esc", "When I press Esc twice")])),
+        Choice(&[("left", "When I press ←"), ("esc", "When I press Esc")])),
     s(MAIN, "all-tabs", "suggestions.all_tabs", "Learn from every tab", "Also from tabs and shells without foreshell, through your history file", Switch),
-    s(AI, "ai-context", "llm.context", "What the AI sees", "More gives better suggestions",
-        Choice(&[("session", "Everything you ran in this tab"), ("recent", "Your last 10 commands"), ("none", "Only what you're typing")])),
-    s(AI, "ai-screen", "llm.screen", "Also show it the screen", "Output and errors, only inside tmux", Switch),
+    s(AI, "ai-context", "llm.context", "What the AI sees", "More gives better suggestions. The screen needs tmux",
+        Choice(&[("none", "Only what you're typing"), ("recent", "Your last 10 commands"), ("session", "Everything you ran in this tab"), ("screen", "That, and what's on the screen")])),
+    s(AI, "ai-when", "llm.when", "Ask the AI", "Often gives more ideas, and uses the model more",
+        Choice(&[("unsure", "When unsure"), ("often", "Often")])),
+    s(AI, "ai-timeout", "llm.timeout", "Wait for the AI", "Slow models need longer", Seconds(1, 60)),
 ];
 
 pub fn by_name(name: &str) -> Result<&'static Setting, Problem> {
-    SETTINGS.iter().find(|s| s.name == name).ok_or_else(|| format!("There is no setting called {name}.").into())
+    SETTINGS.iter().find(|s| s.name == name).ok_or_else(|| match name {
+        "options" | "connections" => format!("{name} is always 5 now.").into(),
+        "ai-screen" => "That's part of ai-context now:  foreshell settings ai-context screen".into(),
+        _ => format!("There is no setting called {name}. See them all:  foreshell settings").into(),
+    })
 }
 
 pub fn get(cfg: &Value, s: &Setting) -> Value {
     config::get(cfg, s.key).clone()
 }
 
-/// Check and set. `value` may be text from the command line.
-pub fn put(cfg: &mut Value, name: &Value, value: &Value) -> Result<&'static Setting, Problem> {
-    let s = by_name(name.as_str().unwrap_or("that"))?;
-    let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
-    let number = |lo: i64, hi: i64| {
-        let n = text.parse().ok().filter(|n| (lo..=hi).contains(n));
-        n.ok_or_else(|| Problem(format!("{} is a number from {lo} to {hi}.", s.name)))
-    };
+pub fn switch(name: &str, text: &str) -> Result<bool, Problem> {
+    match text.to_lowercase().as_str() {
+        "on" | "yes" | "true" => Ok(true),
+        "off" | "no" | "false" => Ok(false),
+        _ => Err(format!("{name} is on or off.").into()),
+    }
+}
+
+/// Check and set. `value` is text, from the command line.
+pub fn put(cfg: &mut Value, name: &str, value: &str) -> Result<&'static Setting, Problem> {
+    let s = by_name(name)?;
     let new = match s.kind {
-        Switch => match text.to_lowercase().as_str() {
-            "on" | "yes" | "true" => json!(true),
-            "off" | "no" | "false" => json!(false),
-            _ => return Err(format!("{} is on or off.", s.name).into()),
+        Switch => json!(switch(name, value)?),
+        Choice(all) if all.iter().any(|c| c.0 == value) => json!(value),
+        Choice(all) => return Err(format!("{name} is one of: {}.", all.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")).into()),
+        Seconds(lo, hi) => match value.parse::<i64>() {
+            Ok(n) if (lo..=hi).contains(&n) => json!(n),
+            _ => return Err(format!("{name} is a number of seconds from {lo} to {hi}.").into()),
         },
-        Choice(all) if all.iter().any(|c| c.0 == text) => json!(text),
-        Choice(all) => return Err(format!("{} is one of: {}.", s.name, all.iter().map(|c| c.0).collect::<Vec<_>>().join(", ")).into()),
-        Number(lo, hi) => json!(number(lo, hi)?),
     };
     config::set(cfg, s.key, new);
     Ok(s)
@@ -72,20 +79,22 @@ pub fn put(cfg: &mut Value, name: &Value, value: &Value) -> Result<&'static Sett
 pub fn show(cfg: &Value, s: &Setting) -> String {
     let v = get(cfg, s);
     match s.kind {
-        Switch => if v == false { "off" } else { "on" }.into(),
+        Switch => on_off(v != false).into(),
         _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
     }
 }
 
+pub fn on_off(on: bool) -> &'static str {
+    if on { "on" } else { "off" }
+}
+
 /// The value as people read it.
 pub fn words(cfg: &Value, s: &Setting) -> String {
+    let v = show(cfg, s);
     match s.kind {
-        Switch => if get(cfg, s) == false { "Off" } else { "On" }.into(),
-        Choice(all) => {
-            let v = show(cfg, s);
-            all.iter().find(|c| c.0 == v).map_or(v.clone(), |c| c.1.into())
-        }
-        _ => show(cfg, s),
+        Switch => if v == "off" { "Off" } else { "On" }.into(),
+        Choice(all) => all.iter().find(|c| c.0 == v).map_or(v.clone(), |c| c.1.into()),
+        Seconds(..) => format!("{v} seconds"),
     }
 }
 
@@ -93,17 +102,42 @@ pub fn words(cfg: &Value, s: &Setting) -> String {
 /// was the last already.
 pub fn turn(cfg: &mut Value, s: &Setting, up: bool, around: bool) -> bool {
     let old = get(cfg, s);
-    let step = |v: i64, by: i64, lo: i64, hi: i64| {
-        let n = v + if up { by } else { -by };
+    let step = |v: i64, lo: i64, hi: i64| {
+        let n = v + if up { 1 } else { -1 };
         if around && n > hi { lo } else { n.clamp(lo, hi) }
     };
     let new = match s.kind {
         Switch => json!(old == false),
-        Number(lo, hi) => json!(step(old.as_i64().unwrap_or(lo), 1, lo, hi)),
+        Seconds(lo, hi) => json!(step(old.as_f64().unwrap_or(0.0) as i64, lo, hi)),
         Choice(all) => {
             let i = all.iter().position(|c| old == c.0).unwrap_or(0) as i64;
-            json!(all[step(i, 1, 0, all.len() as i64 - 1) as usize].0)
+            json!(all[step(i, 0, all.len() as i64 - 1) as usize].0)
         }
     };
-    new != old && put(cfg, &json!(s.name), &new).is_ok()
+    let changed = new != old;
+    config::set(cfg, s.key, new);
+    changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::Dir;
+
+    #[test]
+    fn values_are_checked() {
+        let d = Dir::new();
+        let mut cfg = d.home().load();
+        let mut go = |n: &str, v: &str| put(&mut cfg, n, v).map(|s| show(&cfg, s)).map_err(|e| e.0);
+        for (n, v) in [("list", "always"), ("flicker", "off"), ("dismiss", "esc"), ("all-tabs", "off"), ("ai-context", "screen"), ("ai-when", "often"), ("ai-timeout", "30")] {
+            assert_eq!(go(n, v).unwrap(), v);
+        }
+        for (n, v, why) in [
+            ("flicker", "brief", "on or off"), ("dismiss", "left-left", "left, esc"), ("ai-timeout", "0", "1 to 60"), ("ai-timeout", "x", "1 to 60"),
+            ("options", "7", "always 5"), ("ai-screen", "on", "ai-context screen"), ("nonsense", "1", "no setting"),
+        ] {
+            assert!(go(n, v).unwrap_err().contains(why), "{n} {v}");
+        }
+        assert!(config::Cfg::of(&cfg).llm.threshold > config::Cfg::of(&d.home().load()).llm.threshold);
+    }
 }

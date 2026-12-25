@@ -44,7 +44,11 @@ pub fn read_histories(store: &Store, file: Option<&Path>) -> Result<Vec<Found>, 
         all.extend(evs);
     }
     if !all.is_empty() {
+        let first = store.count(Some("import")).map_err(&oops)? == 0;
         store.replace_import(&all, before.unwrap_or(f64::MAX)).map_err(&oops)?;
+        if first {
+            store.set_read().map_err(&oops)?;
+        }
         if before.is_none() && file.is_none() {
             store.set_mark(util::now()).map_err(&oops)?;
         }
@@ -52,37 +56,34 @@ pub fn read_histories(store: &Store, file: Option<&Path>) -> Result<Vec<Found>, 
     Ok(found)
 }
 
-/// Learn the ranking from every recorded command. None if there are none.
-pub fn rank(home: &Home, store: &Store, passes: u32) -> Result<Option<(usize, u64)>, Problem> {
+/// Learn the ranking from every recorded command, if there are any.
+pub fn rank(home: &Home, store: &Store) -> Result<(), Problem> {
     let events = store.all().map_err(failed("read the history"))?;
     if events.is_empty() {
-        return Ok(None);
+        return Ok(());
     }
-    let model = train::train(&events, passes);
-    model.save_weights(&home.weights()).map_err(|e| Problem(format!("Couldn't save the ranking: {e}")))?;
-    Ok(Some((events.len(), model.updates)))
+    train::train(&events, 2).save_weights(&home.weights()).map_err(|e| Problem(format!("Couldn't save the ranking: {e}")))
 }
 
 pub fn learn(home: &Home, file: Option<&Path>) -> Result<Vec<Found>, Problem> {
     let store = Store::open(&home.db()).map_err(failed("open the history"))?;
     let found = read_histories(&store, file)?;
     if found.iter().any(|f| f.commands > 0) {
-        rank(home, &store, 2)?;
+        rank(home, &store)?;
     }
     Ok(found)
 }
 
 /// Make connections from the template and everything that ran, or from the template alone.
 /// Nothing is deleted, so this can be changed back at any time. Either way they learn from
-/// whatever runs next.
-pub fn use_history(home: &Home, yes: bool) -> Result<(), Problem> {
+/// whatever runs next. Turning it on reads the shell's history again, and returns what was read.
+pub fn use_history(home: &Home, yes: bool) -> Result<Vec<Found>, Problem> {
     let oops = failed("change that");
     let store = Store::open(&home.db()).map_err(&oops)?;
-    if yes && store.count(Some("import")).map_err(&oops)? == 0 {
-        learn(home, None)?;
-    }
+    let read = yes && (store.count(Some("import")).map_err(&oops)? == 0 || store.may_read_again().map_err(&oops)?);
+    let found = if read { learn(home, None)? } else { vec![] };
     store.set_since(if yes { 0.0 } else { util::now() }).map_err(&oops)?;
-    Ok(())
+    Ok(found)
 }
 
 pub fn uses_history(home: &Home) -> bool {
@@ -252,7 +253,12 @@ mod tests {
         assert_eq!(learn(&home, Some(&hist)).unwrap()[0].commands, 0);
         assert_eq!(cmds(&home).len(), 4);
         assert!(learn(&home, Some(&d.path().join("nothing"))).is_err());
-
+        // What was forgotten is still in the shell's file, so that isn't read again by itself.
+        assert!(store.may_read_again().unwrap());
+        store.forget("make one").unwrap();
+        assert!(!store.may_read_again().unwrap());
+        use_history(&home, true).unwrap();
+        assert!(!cmds(&home).contains(&"make one".into()));
     }
 
     #[test]

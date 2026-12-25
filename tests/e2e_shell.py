@@ -132,7 +132,7 @@ def main():
     if (src / "weights.json").exists():
         shutil.copy(src / "weights.json", home)
     llm = "--llm" in sys.argv
-    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": "off", "dismiss": "esc"}}))
+    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": False, "dismiss": "esc"}}))
     Path(home, "connections.json").write_text(json.dumps(
         [         {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 40, "ts": 1},
          {"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 60, "ts": 2}]))
@@ -298,7 +298,7 @@ def main():
                     seen.append(shades())
             return seen
 
-        subprocess.run(fs + ["settings", "flicker", "brief"], env=env, stdout=subprocess.DEVNULL)
+        subprocess.run(fs + ["settings", "flicker", "on"], env=env, stdout=subprocess.DEVNULL)
         t.pump(0.5)
         t.bells = 0
         t.send("git st", wait=0)
@@ -306,7 +306,6 @@ def main():
         calm = ("brightblack",) * 4
         ok &= check("a new suggestion flickers, each character by itself",
                     len(seen) > 8 and any(len(set(f)) > 2 for f in seen), f"{len(seen)} frames, like {seen[len(seen) // 2]}")
-        ok &= check("then it's still", seen[-1] == calm and len(frames(0.5)) == 1, str(seen[-1]))
         t.send("\x15", wait=0.5)
         t.send("git comm", wait=0)  # one that's long enough to watch
         grown = [len(t.ghost_or_flame())]
@@ -317,11 +316,10 @@ def main():
         steps = sorted(set(grown))
         ok &= check("its characters appear one after another", len(steps) >= 5 and grown[-1] == steps[-1]
                     and sorted(grown[grown.index(max(1, min(grown))):]) == grown[grown.index(max(1, min(grown))):], str(steps))
-        t.send("\x15", wait=0.3)
-        subprocess.run(fs + ["settings", "flicker", "always"], env=env, stdout=subprocess.DEVNULL)
         t.send("\x15", wait=0.5)
         t.send("git st", wait=0)
-        ok &= check("always keeps going", len(frames(3)) > 12)
+        frames(2)
+        ok &= check("and it keeps going", len(frames(1)) > 4)
         t.send("a", wait=0.3)
         ok &= check("typing along it keeps the rest", len(shades()) == 3 and t.cursor_line().endswith("$ git status"), str(shades()))
         t.send(ESC, wait=0.2)
@@ -350,7 +348,7 @@ def main():
             t.pump(0.6)
             return had, t.cursor_line().endswith("$ git status"), t.screen.cursor.x
 
-        for name, key, others in (("esc-esc", [ESC, ESC], [[LEFT]]), ("left", [LEFT], []), ("left-left", [LEFT, LEFT], [[LEFT]])):
+        for name, key, others in (("left", [LEFT], []), ("esc", [ESC], [[LEFT]])):
             subprocess.run(fs + ["settings", "dismiss", name], env=env, stdout=subprocess.DEVNULL)
             t.bells = 0
             t.send("\r", wait=0.5)
@@ -359,8 +357,7 @@ def main():
                 had, _, x = typed(o)
                 t.send("\x1b[C", wait=0.3)
                 ok &= check("  one ← only moves", had and x == 7 and t.ghost() == "atus", f"x={x} ghost={t.ghost()!r}")
-        subprocess.run(fs + ["settings", "dismiss", "esc"], env=env, stdout=subprocess.DEVNULL)
-        subprocess.run(fs + ["settings", "flicker", "always"], env=env, stdout=subprocess.DEVNULL)
+        subprocess.run(fs + ["settings", "flicker", "on"], env=env, stdout=subprocess.DEVNULL)
         t.send("\x03", wait=0.3)
         t.send("bindkey -v\r", wait=0.8)
         t.send("git st", wait=0.5)

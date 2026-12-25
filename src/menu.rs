@@ -94,7 +94,6 @@ impl Group {
 enum Line {
     New,
     Try,
-    From,
     Open(usize),
 }
 
@@ -307,7 +306,7 @@ impl App {
     fn lines(&self) -> Vec<Line> {
         let f = self.search.get();
         if f.is_empty() {
-            return [Line::New, Line::Try, Line::From].into_iter().chain((0..self.groups.len()).map(Line::Open)).collect();
+            return [Line::New, Line::Try].into_iter().chain((0..self.groups.len()).map(Line::Open)).collect();
         }
         let low = f.to_lowercase();
         let near = |g: &Group| -> Option<u8> {
@@ -391,10 +390,6 @@ impl App {
         self.doing = Some(Job::Ai(new));
     }
 
-    fn from(&self) -> &'static str {
-        if self.history { "The template and your history" } else { "The template" }
-    }
-
     fn switch(&mut self) {
         self.note = Note::Good("Working it out...".into());
         self.doing = Some(Job::History(!self.history));
@@ -406,8 +401,8 @@ impl App {
         self.know_again();
         self.note = match done {
             Err(e) => Note::Bad(e.0),
-            Ok(()) if yes => Note::Good("Connections are made from the template and your history".into()),
-            Ok(()) => Note::Good("Back to the template, and learning from now on. Your history is kept, so you can add it again".into()),
+            Ok(_) if yes => Note::Good("Connections are made from the template and your history".into()),
+            Ok(_) => Note::Good("Back to the template, and learning from now on. Your history is kept, so you can add it again".into()),
         };
     }
 
@@ -512,7 +507,7 @@ impl App {
             }
             What::Try => {
                 let Some(d) = (self.ask)(&json!({"history": [v[0]], "buffer": v[1], "k": 5})) else {
-                    self.note = Note::Bad("The background process isn't running. Start it with: foreshell start".into());
+                    self.note = Note::Bad("The background process isn't running. To see why, run: foreshell".into());
                     return;
                 };
                 let rows = d["candidates"].as_array().cloned().unwrap_or_default();
@@ -591,21 +586,19 @@ impl App {
         self.view = View::Form(Form { what: What::Ai(what), title, fields, on: 0, found: vec![] });
     }
 
-    fn rows() -> Vec<Row> {
+    fn rows(&self) -> Vec<Row> {
         let ai = SETTINGS.iter().position(|s| s.group == settings::AI).unwrap_or(0);
         let mut rows: Vec<_> = (0..SETTINGS.len()).map(Row::Set).collect();
         rows.splice(ai..ai, [Row::Links, Row::From, Row::Export, Row::Import, Row::Ai]);
+        if !Llm::of(&self.cfg["llm"]).enabled {
+            rows.truncate(ai + 5); // the rest is about the AI
+        }
         rows
     }
 
     fn ai_now(&self) -> usize {
         let lc = Llm::of(&self.cfg["llm"]);
-        let what = match lc.provider.as_str() {
-            _ if !lc.enabled => "off",
-            "server" if lc.url.as_deref().map_or(true, |u| u.contains(":11434")) => "ollama",
-            p => p,
-        };
-        AI.iter().position(|a| a.0 == what).unwrap_or(0)
+        AI.iter().position(|a| a.0 == providers::name(&lc)).unwrap_or(0)
     }
 
     // --------------------------------------------------------------------- keys
@@ -691,7 +684,7 @@ impl App {
     }
 
     fn settings_key(&mut self, k: Key) {
-        let rows = Self::rows();
+        let rows = self.rows();
         match (k, rows[self.at]) {
             (Key::Up, _) => self.at = self.at.saturating_sub(1),
             (Key::Down, _) => self.at = (self.at + 1).min(rows.len() - 1),
@@ -731,7 +724,6 @@ impl App {
                     let fields = vec![Field::new("After I run", "git add README.md", ""), Field::new("And have typed", "nothing yet", "")];
                     self.view = View::Form(Form { what: What::Try, title: "What would foreshell suggest?", fields, on: 0, found: vec![] });
                 }
-                Line::From => self.switch(),
                 Line::Open(i) => {
                     self.opt = self.hit(&self.groups[i]).unwrap_or(0);
                     self.open = Some(i);
@@ -832,8 +824,8 @@ impl App {
 
     fn draw_settings(&self, w: usize) -> (Vec<String>, usize, &'static str) {
         let (mut out, mut line, mut group) = (vec![], 0, "");
-        let name = SETTINGS.iter().map(|s| util::len(s.label)).max().unwrap_or(0).min(w / 2);
-        for (n, row) in Self::rows().into_iter().enumerate() {
+        let name = SETTINGS.iter().map(|s| util::len(s.label)).max().unwrap_or(0).max(util::len(crate::HISTORY)).min(w / 2);
+        for (n, row) in self.rows().into_iter().enumerate() {
             let on = n == self.at;
             let (g, label, value) = match row {
                 Row::Set(i) => (SETTINGS[i].group, SETTINGS[i].label, settings::words(&self.cfg, &SETTINGS[i])),
@@ -842,7 +834,7 @@ impl App {
                     let own = if mine > 0 { format!(", {mine} with your changes") } else { String::new() };
                     format!("{} commands{own}", self.groups.len())
                 }),
-                Row::From => (KNOWS, "Connections are made from", self.from().into()),
+                Row::From => (KNOWS, crate::HISTORY, if self.history { "On" } else { "Off" }.into()),
                 Row::Export => (KNOWS, "Export connections", "to a file".into()),
                 Row::Import => (KNOWS, "Import connections", "from a file".into()),
                 Row::Ai => (settings::AI, "AI model", AI[self.ai_now()].1.to_owned()),
@@ -861,11 +853,11 @@ impl App {
                 out.push(format!("  {}    {}", pad(label, name), value));
             }
         }
-        let about = match Self::rows()[self.at] {
+        let about = match self.rows()[self.at] {
             Row::Set(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
                 SETTINGS[i].name, settings::show(&self.cfg, &SETTINGS[i])),
             Row::Links => "What is suggested after each command. Enter opens them".into(),
-            Row::From => "What usually comes next. Your history completes what you type either way".into(),
+            Row::From => format!("It completes what you type either way.  foreshell settings history {}", settings::on_off(self.history)),
             Row::Export => "Yours and what was learned, for another computer or to share".into(),
             Row::Import => "Adds them to what's here".into(),
             Row::Ai => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
@@ -887,7 +879,6 @@ impl App {
                 Line::New if searching => format!("+ New connection after  {}", self.search.get()),
                 Line::New => "+ New connection".into(),
                 Line::Try => "? Try a command, to see what it would suggest".into(),
-                Line::From => format!("↺ Made from {}. Enter: {}", self.from().to_lowercase(), if self.history { "only the template" } else { "add your history" }),
                 Line::Open(i) => {
                     let g = &self.groups[*i];
                     if !searching && g.section() != section {
@@ -1168,29 +1159,27 @@ mod tests {
     fn changes_settings() {
         let d = Dir::new();
         let (mut a, reloads) = app(&d, Tab::Settings);
-        assert!(plain(&a, 90, 40).contains("› Options to choose from") && plain(&a, 90, 40).contains("‹ 5 ›"));
+        assert!(plain(&a, 90, 40).contains("› Show the options") && plain(&a, 90, 40).contains("‹ When I press ↓ ›"));
         press(&mut a, &[Key::Right, Key::Right]);
         let cfg = || Cfg::of(&d.home().load());
-        assert!(cfg().count == 7 && reloads.get() == 0); // saved at once, the daemon hears later
+        assert!(cfg().always && reloads.get() == 0); // saved at once, the daemon hears later
         a.settle();
         a.settle();
         assert_eq!(reloads.get(), 1);
-        press(&mut a, &[Key::Right; 5]);
-        assert_eq!(cfg().count, 9);
-        press(&mut a, &[Key::Down, Key::Right, Key::Right]);
-        assert_eq!(cfg().keep, 7);
-        press(&mut a, &[Key::Right; 5]);
-        assert_eq!(cfg().keep, 10);
-        press(&mut a, &[Key::Left; 9]);
-        assert_eq!(cfg().keep, 3);
-        press(&mut a, &[Key::Down, Key::Enter]);
-        assert!(cfg().always);
         press(&mut a, &[Key::Enter]); // around
         assert!(!cfg().always);
-        press(&mut a, &[Key::Down, Key::Down, Key::Right]);
-        assert_eq!(cfg().dismiss, "left-left");
+        press(&mut a, &[Key::Down, Key::Right]);
+        assert!(!cfg().flicker);
+        press(&mut a, &[Key::Down, Key::Right]);
+        assert_eq!(cfg().dismiss, "esc");
         press(&mut a, &[Key::Down, Key::Char(' ')]);
         assert!(!cfg().all_tabs);
+        press(&mut a, &[Key::End, Key::Right, Key::Right]);
+        assert!(cfg().llm.timeout == 10.0 && plain(&a, 90, 40).contains("‹ 10 seconds ›"));
+        press(&mut a, &[Key::Left; 12]);
+        assert_eq!(cfg().llm.timeout, 1.0);
+        press(&mut a, &[Key::Up, Key::Right]);
+        assert!(cfg().llm.threshold > 0.6);
         assert!(!a.key(Key::Char('q')) && !a.key(Key::Esc) && !a.key(Key::Quit));
     }
 
@@ -1315,7 +1304,7 @@ mod tests {
         assert!(!a.key(Key::Esc));
         // From the settings too.
         a.go(Tab::Settings);
-        a.at = App::rows().iter().position(|r| *r == Row::Links).unwrap();
+        a.at = a.rows().iter().position(|r| *r == Row::Links).unwrap();
         assert!(plain(&a, 100, 40).contains("Connections"));
         press(&mut a, &[Key::Enter]);
         assert!(a.tab == Tab::Connections);
@@ -1327,7 +1316,7 @@ mod tests {
         std::fs::write(d.home().links(), "[oops").unwrap();
         let (mut a, _) = app(&d, Tab::Connections);
         assert!(plain(&a, 100, 40).contains("connections.json"));
-        press(&mut a, &[Key::Down, Key::Down, Key::Down, Key::Enter, Key::Right]);
+        press(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Right]);
         assert!(plain(&a, 100, 40).contains("Fix the file first"));
         assert_eq!(std::fs::read_to_string(d.home().links()).unwrap(), "[oops");
     }
@@ -1340,19 +1329,15 @@ mod tests {
         let old = Event { ts: 5.0, session: "i".into(), cmd: "ls".into(), source: "import".into(), ..Default::default() };
         Store::open(&d.home().db()).unwrap().add_many(&[old]).unwrap();
         let go = |a: &mut App, r: Row| {
-            a.at = App::rows().iter().position(|x| *x == r).unwrap();
+            a.at = a.rows().iter().position(|x| *x == r).unwrap();
             press(a, &[Key::Enter]);
         };
-        assert!(plain(&a, 100, 40).contains("What it knows") && plain(&a, 100, 40).contains("The template and your history"));
+        assert!(plain(&a, 100, 40).contains("What it knows") && plain(&a, 100, 40).contains("Connections use your history    On"));
         go(&mut a, Row::From);
-        assert!(plain(&a, 100, 40).contains("Working it out") && a.work() && plain(&a, 100, 40).contains("‹ The template ›"));
+        assert!(plain(&a, 100, 40).contains("Working it out") && a.work() && plain(&a, 100, 40).contains("‹ Off ›"));
         assert!(!know::uses_history(&d.home()) && reloads.get() == 1);
-        // And back, from the list of connections.
-        a.go(Tab::Connections);
-        assert!(plain(&a, 100, 40).contains("Made from the template. Enter: add your history"));
-        press(&mut a, &[Key::Down, Key::Down, Key::Enter]);
-        assert!(a.work() && know::uses_history(&d.home()) && plain(&a, 100, 40).contains("Enter: only the template"));
-        a.go(Tab::Settings);
+        press(&mut a, &[Key::Enter]); // and back
+        assert!(a.work() && know::uses_history(&d.home()) && plain(&a, 100, 40).contains("‹ On ›"));
 
         Links::open(&d.home().links()).put(&json!("zip {a}"), &json!("unzip {a}"), &json!(70), None).unwrap();
         let file = d.path().join("c.json");
@@ -1379,7 +1364,7 @@ mod tests {
     fn chooses_the_ai() {
         let (d, srv) = (Dir::new(), fake_server());
         let (mut a, _) = app(&d, Tab::Settings);
-        let ai = App::rows().iter().position(|r| *r == Row::Ai).unwrap();
+        let ai = a.rows().iter().position(|r| *r == Row::Ai).unwrap();
         let llm = || Cfg::of(&d.home().load()).llm;
         let server = |a: &mut App, url: &str| {
             a.at = ai;
@@ -1402,6 +1387,10 @@ mod tests {
         assert!(a.work() && matches!(a.note, Note::Bad(_)) && matches!(a.view, View::Form(_)));
         press(&mut a, &[Key::Esc, Key::Enter, Key::Down, Key::Down, Key::Enter]);
         assert!(!llm().enabled);
+        // What's left is about nothing then.
+        assert!(a.rows().last() == Some(&Row::Ai) && !plain(&a, 90, 40).contains("What the AI sees"));
+        press(&mut a, &[Key::End, Key::Down]);
+        assert!(plain(&a, 90, 40).contains("› AI model"));
     }
 
     #[test]

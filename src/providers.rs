@@ -16,6 +16,7 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+pub const MAX_TOKENS: u64 = 48;
 pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
 const SYSTEM: &str = "You predict the next shell command. You are given a terminal session. Reply with exactly one \
     complete command line and nothing else: no explanation, no markdown, no $ sign. \
@@ -91,9 +92,9 @@ impl Provider {
             }
             "command" => match &lc.command {
                 Some(c) => Ok(Provider::Command(c.clone(), lc.timeout)),
-                None => Err("no command set (foreshell llm use command 'my-model --flag').".into()),
+                None => Err("no command set (foreshell settings ai command 'my-model --flag').".into()),
             },
-            "mlx" => Err("the trainable MLX model needed Python and was removed. Choose another with: foreshell llm use".into()),
+            "mlx" => Err("the trainable MLX model needed Python and was removed. Choose another with: foreshell settings ai".into()),
             other => Err(format!("unknown provider {other:?} (apple, server or command).").into()),
         }
     }
@@ -371,7 +372,7 @@ pub fn choose(lc: &Value, what: &str, arg: Option<&str>, model: Option<&str>, ke
         ("server", Some(a)) => put("url", json!(a)),
         ("command", Some(a)) => put("command", json!(a)),
         ("apple", None) => {}
-        _ => return Err("choose apple, ollama [MODEL], server URL or command 'PROGRAM'.".into()),
+        _ => return Err("ai is one of: apple, ollama [MODEL], server URL, command 'PROGRAM', on, off.".into()),
     }
     Ok(new)
 }
@@ -394,7 +395,7 @@ pub fn try_out(home: &Home, lc: &Llm) -> Result<(Option<String>, Duration), Prob
     let mut m = Provider::load(home, lc)?;
     let t = Instant::now();
     let history = vec![Event { cmd: "mkdir backup".into(), ..Default::default() }];
-    let answer = m.ask(&Question { history, buffer: "tar ".into(), max_tokens: lc.max_tokens, ..Default::default() })?;
+    let answer = m.ask(&Question { history, buffer: "tar ".into(), max_tokens: MAX_TOKENS, ..Default::default() })?;
     Ok((answer, t.elapsed()))
 }
 
@@ -407,6 +408,15 @@ pub fn status(home: &Home, lc: &Llm) -> String {
     match APPLE_STATES.iter().find(|s| s.0 == state) {
         Some(s) => format!("off: {}", s.1),
         None => format!("on: {}", describe(lc)),
+    }
+}
+
+/// What was chosen, as `foreshell settings ai` calls it.
+pub fn name(lc: &Llm) -> &str {
+    match lc.provider.as_str() {
+        _ if !lc.enabled => "off",
+        "server" if lc.url.as_deref().map_or(true, |u| u == OLLAMA_URL) => "ollama",
+        p => p,
     }
 }
 

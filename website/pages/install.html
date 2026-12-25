@@ -6,12 +6,11 @@
 <p>When it finishes, open a new tab and start typing. The end of the output should look something like this:</p>
 <div class="code"><pre class="out">foreshell is ready
 
-✓  zsh       ready
-✓  history   completes from your commands
-✓  connect   from the template, learning as you go
-             see what follows each command  foreshell connections
-             use your shell history too  foreshell connections history
-✓  AI        Apple's model, on this Mac</pre></div>
+✓  zsh          ready
+✓  background   running
+✓  history      completes from your commands
+✓  connections  from the template, learning as you go
+✓  AI           Apple's model, on this Mac</pre></div>
 <p>AI can be off and everything else still works. If a line shows ✗, the step that fixes it is printed next to it.</p></section>
 <section id="install-brew"><h2>With Homebrew</h2>
 <div class="code"><pre>{{brew}}</pre><button type="button">Copy</button></div>
@@ -22,7 +21,7 @@
 <p>It works in any terminal app, including Terminal, iTerm2, Ghostty, Alacritty, kitty and the one in VS Code. To use it over SSH, install it on the machine you connect to.</p></section>
 <section id="install-agent"><h2>Let your coding agent do it</h2>
 <p>Paste this into Claude Code, Codex, Cursor or another agent that can run commands:</p>
-<div class="code"><pre class="wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell check and fix anything it reports.</pre><button type="button">Copy</button></div></section>
+<div class="code"><pre class="wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell and fix anything it reports.</pre><button type="button">Copy</button></div></section>
 <section id="install-changes"><h2>What the installer does</h2>
 <ol><li>Puts the program in <code>~/.foreshell/bin</code>, with a link to it in <code>~/.local/bin</code>. Homebrew keeps it in its own folder instead.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Starts a small background process that answers your shell.</li></ol>
 <p>It reads your shell history to complete what you type, and asks if connections should learn from it too. To leave the history alone, install with Homebrew and run <code>foreshell install --no-import</code>.</p>

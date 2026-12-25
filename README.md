@@ -40,20 +40,24 @@ brew install thisisnsh/foreshell/foreshell
 foreshell install
 ```
 
-When it finishes, open a new tab and start typing. To see what works and how to fix the rest, run
-`foreshell check`:
+When it finishes, open a new tab and start typing. To see what works, how to fix the rest and how to use it,
+run `foreshell`:
 
 ```
 foreshell is ready
 
-✓  zsh       ready
-✓  history   completes from your commands
-✓  connect   from the template, learning as you go
-             see what follows each command  foreshell connections
-             use your shell history too  foreshell connections history
-○  AI        off, Apple Intelligence is off
-             turn it on in System Settings > Apple Intelligence & Siri
-             then run  foreshell check
+✓  zsh          ready
+✓  background   running
+✓  history      completes from your commands
+✓  connections  from the template, learning as you go
+○  AI           off, Apple Intelligence is off
+                turn it on in System Settings > Apple Intelligence & Siri
+                then run  foreshell
+
+How to use it
+  Example: type "git st" and you may see   git st[atus]   (the part in [ ] is grey)
+  → accept     ↓ other options     ← dismiss
+  Nothing runs until you press Enter
 ```
 
 **You need** macOS or Linux, and zsh 5.3 or newer or bash 3.2 or newer. Nothing else: foreshell is a single
@@ -116,8 +120,7 @@ foreshell connections                                      # see and change them
 foreshell connections list                                 # or print them
 foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
 foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
-foreshell connections set 2 --score 40
-foreshell connections hide 'git push ...' 'git push --force'
+foreshell connections add 'git push ...' 'git push --force' --score 0      # never suggest it
 foreshell connections remove 'git add ...' 'git push'     # or just 'git add ...' for all that follows it
 ```
 
@@ -133,10 +136,10 @@ foreshell connections remove 'git add ...' 'git push'     # or just 'git add ...
 The score is how likely that command is to come next, in percent. For each command, the scores of what
 follows it add up to 100. Each stays between 1 and 99, because nothing is certain, and 0 means never.
 
-You can set a score, and the others share the rest. foreshell keeps learning after that: a command you
+Add a connection again to change its score, and the others share the rest. foreshell keeps learning after that: a command you
 run once hardly changes the scores, and one you keep running moves to the top. Passing over a
 suggestion once doesn't hurt it either, but doing that again and again does. Each command keeps its 5
-likeliest connections, or 3 to 10 if you change `connections` in the settings.
+likeliest connections.
 
 To get rid of one, press `Backspace` on it in the menu, whether it's yours, learned or from the template.
 It's back if you keep running it, so use 0 for what you never want to see. *Remove all of these* clears
@@ -152,14 +155,15 @@ Your own connections are in `~/.foreshell/connections.json`, which you can also 
 
 What you type is always completed from common commands and your shell history. Connections start from
 a template of common ones, and learn from every command you run. The installer asks if they should
-learn from your shell history too. You can change that at any time, here or in `foreshell settings`:
+learn from your shell history too. You can change that at any time:
 
 ```sh
-foreshell connections history     # the template and your history
-foreshell connections template    # only the template, and what you run from now on
+foreshell settings history on     # the template and your history
+foreshell settings history off    # only the template, and what you run from now on
 ```
 
-Neither deletes anything, so you can go back and forth. Your own connections are kept.
+Neither deletes anything, so you can go back and forth. Your own connections are kept. Turning it on also
+reads your shell history again, unless you've used `foreshell forget`: what you deleted would come back.
 
 To take your connections to another computer, or share them:
 
@@ -181,14 +185,17 @@ foreshell settings list always      # change one
 
 | Name | Default | What it does |
 |---|---|---|
-| `options` | 5 | How many options to choose from, 1 to 9 |
-| `connections` | 5 | Connections to keep for each command, 3 to 10 |
 | `list` | key | `key` shows the options when you press `↓`, `always` keeps them open |
-| `flicker` | always | `always` makes the grey text flicker like a flame, `brief` lets it burn out after two seconds, `off` keeps it still. zsh only |
-| `dismiss` | left | The key that dismisses suggestions: `left`, `left-left` (twice), `esc` or `esc-esc` (twice). zsh only. In vi mode, `esc` only closes the options |
+| `flicker` | on | Makes the grey text flicker like a flame. zsh only |
+| `dismiss` | left | The key that dismisses suggestions: `left` or `esc`. zsh only. In vi mode, `esc` only closes the options |
 | `all-tabs` | on | Also learns from tabs without foreshell, through your history file |
-| `ai-context` | session | What the AI sees: this session, your `recent` 10 commands, or `none` |
-| `ai-screen` | off | Also shows the AI what's on the screen, only inside tmux |
+| `history` | asked at install | Connections learn from your shell history too |
+| `ai` | apple | The AI model: `apple`, `ollama`, `server`, `command` or `off` |
+| `ai-context` | session | What the AI sees: `none`, your `recent` 10 commands, this `session`, or the `screen` too, only inside tmux |
+| `ai-when` | unsure | Asks the AI only when `unsure`, or `often` |
+| `ai-timeout` | 8 | How many seconds to wait for the AI, 1 to 60. Slow models need longer |
+
+The last three are only shown while AI is on.
 
 ### AI model
 
@@ -196,11 +203,12 @@ On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-dev
 Apple Intelligence turned on. You can use another model instead:
 
 ```sh
-foreshell llm use ollama qwen2.5-coder:1.5b                       # a model in Ollama
-foreshell llm use server http://localhost:1234/v1 --model NAME    # LM Studio, llama.cpp, vLLM, …
-foreshell llm use command 'my-model --quiet'                      # prompt on stdin, command on stdout
-foreshell llm use apple                                           # back to Apple's
-foreshell llm disable                                             # no AI at all
+foreshell settings ai ollama qwen2.5-coder:1.5b                       # a model in Ollama
+foreshell settings ai server http://localhost:1234/v1 --model NAME    # LM Studio, llama.cpp, vLLM, …
+foreshell settings ai command 'my-model --quiet'                      # prompt on stdin, command on stdout
+foreshell settings ai apple                                           # back to Apple's
+foreshell settings ai off                                             # no AI at all
+foreshell settings ai on                                              # what you used before
 ```
 
 A model is saved only if it answers a test question. If you choose a server that isn't on your
@@ -211,19 +219,16 @@ variable that you name with `--key-env`.
 
 | Command | |
 |---|---|
-| `foreshell check` | Shows what works here and how to fix the rest |
-| `foreshell settings` | Shows or changes settings |
-| `foreshell stats` | Typing saved, what it misses, what keeps failing |
-| `foreshell connections` | Shows or changes connections |
-| `foreshell connections history` | Connections learn from your shell history too |
-| `foreshell connections template` | Connections start from the template only |
-| `foreshell import` | Reads your shell history again |
-| `foreshell llm` | Chooses, tests or turns off the AI model |
+| `foreshell` | Shows what works, how to fix the rest and how to use it |
+| `foreshell settings` | Shows or changes everything, including the history and the AI model |
+| `foreshell connections` | Shows or changes what is suggested after each command |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
-| `foreshell eval` | Measures it on your own history |
-| `foreshell train` | Learns the ranking again from the recorded commands |
+| `foreshell stats` | Typing saved, what it misses, what keeps failing |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
+| `foreshell install` | Sets up your shell |
 | `foreshell uninstall` | Removes it from your shell |
+
+`foreshell --help` explains the options of each.
 
 ## Privacy
 
@@ -244,12 +249,12 @@ variable that you name with `--key-env`.
 
 ## Help
 
-Run `foreshell check` first. It finds most problems and prints the fix.
+Run `foreshell` first. It finds most problems and prints the fix.
 
 * **No suggestions?** Open a new tab. Then type a letter: on an empty line it stays quiet.
 * **`→` does nothing in bash on a Mac?** The bash that comes with macOS is 3.2, and there the key is
   `Ctrl-]`.
-* **`foreshell` isn't found?** `~/.foreshell/bin/foreshell check` always works.
+* **`foreshell` isn't found?** `~/.foreshell/bin/foreshell` always works.
 * **Want to keep zsh-autosuggestions?** Put `export FORESHELL_KEEP_AUTOSUGGEST=1` above the foreshell
   block in `~/.zshrc`.
 * **It didn't learn from another tab?** Tabs without foreshell are picked up through the history file

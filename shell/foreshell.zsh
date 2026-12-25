@@ -4,7 +4,7 @@
 #   ⌥→ / Alt-F            accept the next word
 #   ↓ / ↑                 go through the other options
 #   ←                     dismiss: no more suggestions until the line is cleared, or → or ↓
-#                         (or another key: foreshell settings dismiss)
+#                         (or Esc: foreshell settings dismiss esc)
 #                         (↑ on the first option, or typing, closes just the list)
 #
 # Talks to the foreshell daemon over a Unix socket with zsh's built-in zsocket,
@@ -28,7 +28,7 @@ typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_bu
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
 typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_lit=-1 _fs_burning=0 _fs_rest=0 _fs_shown=0 _fs_wait=0
 typeset -g _fs_mode= _fs_first= _fs_flicked=
-typeset -g _fs_key=left _fs_flicker=off _fs_keymap=emacs _fs_held= _fs_was= _fs_left=
+typeset -g _fs_key=left _fs_flicker=off _fs_keymap=emacs _fs_held= _fs_was=
 typeset -ga _fs_opts _fs_heat _fs_flame
 typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
 
@@ -152,10 +152,7 @@ _fs_render() {
 # rest of the line if it did nothing before: otherwise pressing it again would beep.
 _fs_hold_esc() {  # $1 = the list is open
   local seq=
-  case $_fs_key in
-    esc) if (( $1 )) || [[ $_fs_shown == 1 && $_fs_keymap == emacs ]]; then seq='^['; fi ;;
-    esc-esc) (( _fs_shown )) && seq='^[^[' ;;
-  esac
+  [[ $_fs_key == esc ]] && { (( $1 )) || [[ $_fs_shown == 1 && $_fs_keymap == emacs ]] } && seq='^['
   [[ $_fs_off == 1 && $_fs_was == undefined-key ]] && seq=$_fs_held
   _fs_hold "$seq"
 }
@@ -315,7 +312,7 @@ _fs_pre_redraw() {
       _fs_flame[1,typed]=() _fs_heat[1,typed]=()
       (( _fs_lit >= 0 )) && _fs_lit=$(( _fs_lit > typed ? _fs_lit - typed : 0 ))
     fi
-    [[ $_fs_flicker == always ]] && _fs_rest=0
+    _fs_rest=0
     _fs_last_buf=$BUFFER
     _fs_sel=0 _fs_hide=0
     [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
@@ -406,15 +403,9 @@ foreshell-dismiss() {
 }
 foreshell-left() {
   emulate -L zsh
-  local -i here=$(( _fs_shown && CURSOR == $#BUFFER ))
-  if [[ $_fs_key == left ]] && (( here )); then
-    zle foreshell-dismiss
-  elif [[ $_fs_key == left-left && $LASTWIDGET == $WIDGET && -n $_fs_left ]] && (( EPOCHREALTIME - _fs_left < 0.5 )); then
-    _fs_left= CURSOR=$#BUFFER                      # back to where the first one started
+  if [[ $_fs_key == left ]] && (( _fs_shown && CURSOR == $#BUFFER )); then
     zle foreshell-dismiss
   else
-    _fs_left=
-    (( here )) && _fs_left=$EPOCHREALTIME
     zle .backward-char
   fi
 }

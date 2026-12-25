@@ -215,8 +215,19 @@ impl Store {
         lock(&self.db).execute("INSERT OR REPLACE INTO meta VALUES ('connections_since', ?)", [ts])
     }
 
+    /// May the shell's history be read from the start again? Not once something was forgotten:
+    /// it would come back. Before 0.3 that wasn't written down, so then it's no as well.
+    pub fn may_read_again(&self) -> Res<bool> {
+        lock(&self.db).query_row("SELECT COUNT(*) FROM meta WHERE key='nothing_forgotten'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0)
+    }
+
+    pub fn set_read(&self) -> Res<usize> {
+        lock(&self.db).execute("INSERT OR REPLACE INTO meta VALUES ('nothing_forgotten', 1)", [])
+    }
+
     /// Delete the commands that contain `text`.
     pub fn forget(&self, text: &str) -> Res<usize> {
+        lock(&self.db).execute("DELETE FROM meta WHERE key='nothing_forgotten'", [])?;
         let n = lock(&self.db).execute("DELETE FROM events WHERE instr(cmd, ?) > 0", [text])?;
         lock(&self.db).execute("UPDATE usage SET dismissed=NULL WHERE instr(dismissed, ?) > 0", [text])?;
         self.flush();

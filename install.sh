@@ -67,7 +67,7 @@ build() { # CHECKOUT
 main() {
   case "${1:-}" in
     "") ;;
-    --mlx|--llm) die "the trainable model needed Python and was removed. Other models: foreshell llm use" ;;
+    --mlx|--llm) die "the trainable model needed Python and was removed. Other models: foreshell settings ai" ;;
     *) sed -n '2,12p' "$0" 2>/dev/null || true; exit 0 ;;
   esac
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/foreshell-install.XXXXXX")

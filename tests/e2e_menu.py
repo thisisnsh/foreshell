@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 from e2e_shell import BIN, ESC, LEFT, Term, check
@@ -37,12 +38,12 @@ def main():
     config = lambda: json.loads((home / "config.json").read_text()).get("suggestions", {})
     mine = lambda: [(x["when"], x["then"], x["score"]) for x in json.loads((home / "connections.json").read_text()) if not x.get("removed")]
     t.send(f"{BIN} settings\r", 1.5)
-    ok &= check("settings open", "Options to choose from" in screen("settings"))
-    t.send(RIGHT + DOWN + RIGHT + DOWN + DOWN + DOWN + RIGHT, 0.3)
-    ok &= check("arrows change them", config() == {"count": 6, "connections": 6, "dismiss": "left-left"}, str(config()))
+    ok &= check("settings open", "Show the options" in screen("settings") and "What the AI sees" not in screen("settings"))
+    t.send(RIGHT + DOWN + RIGHT + DOWN + RIGHT, 0.3)
+    ok &= check("arrows change them", config() == {"list": "always", "flicker": False, "dismiss": "esc"}, str(config()))
     t.pump(1.2)  # the daemon hears about it
     asked = subprocess.run([BIN, "talk", str(home / "foreshell.sock")], input="C\n", env=env, capture_output=True, text=True).stdout
-    ok &= check("the daemon uses them", asked == "C\x1fleft-left\x1falways\n", repr(asked))
+    ok &= check("the daemon uses them", asked == "C\x1fesc\x1foff\n", repr(asked))
     t.send("\t", 0.5)
     ok &= check("Tab goes to connections", "From the template" in screen("connections") and "+ New connection" in screen("connections"))
     t.send(ENTER + "zip {a}" + ENTER + "unzip {a}" + DOWN + DOWN + "zip my.zip", 0.3)
@@ -79,18 +80,18 @@ def main():
 
     guess = lambda: subprocess.run([BIN, "predict", "--after", "make lint"], env=env, capture_output=True, text=True).stdout
     # Nothing was read from the shell's history yet: choosing it does that first.
-    pick("Connections are made from")
+    pick("Connections use your history")
     t.send("", 1)
-    ok &= check("back to the template", "‹ The template ›" in row("Connections are made from"), row("Connections are"))
+    ok &= check("back to the template", "‹ Off ›" in row("Connections use your history"), row("Connections use"))
     ok &= check("without the history", "make ship" not in guess(), guess())
-    pick("Connections are made from")
+    pick("Connections use your history")
     t.send("", 3)
-    ok &= check("and to the template with the history", "The template and your history" in screen("history") and "make ship" in guess(), guess())
+    ok &= check("and to the template with the history", "‹ On ›" in row("Connections use your history") and "make ship" in guess(), guess())
     pick("Export connections")
     t.send(ENTER, 0.6)
     saved = home / "foreshell-connections.json"
     ok &= check("connections are exported", saved.exists() and "Exported 0 of your own" in screen("exported"))
-    pick("Connections are made from")
+    pick("Connections use your history")
     t.send("", 1)
     ok &= check("the history can be left out again", "make ship" not in guess(), guess())
     data = json.loads(saved.read_text())
@@ -114,6 +115,35 @@ def main():
     t.send("clear\r", 0.2)
     t.send(f"{BIN} settings | cat\r", 0.6)
     ok &= check("a pipe gets plain text", "foreshell settings list always" in "\n".join(t.lines()))
+
+    def fs(*args):
+        r = subprocess.run([BIN, *args], env=env, capture_output=True, text=True)
+        return r.returncode, r.stdout
+
+    start = time.time()
+    code, text = fs("check", "--shell", "zsh")
+    ok &= check("the first screen is quick", time.time() - start < 1.5, f"{time.time() - start:.2f}s")
+    ok &= check("what needs fixing comes first, without the lesson", code == 1 and "✗  zsh" in text.splitlines()[3] and "How to use it" not in text, text)
+    (home / ".zshrc").write_text("# >>> foreshell >>>\n# <<< foreshell <<<\n")
+    code, text = fs("check", "--shell", "zsh")
+    ok &= check("then how to use it, with an example", code == 0 and 'Example: type "git st"' in text and "git st[atus]" in text and "off (optional)" in text, text)
+    ok &= check("and the commands", all(f"foreshell {c}" in text for c in ("settings", "connections", "predict", "stats", "forget TEXT")), text)
+    fs("settings", "history", "on")
+    ok &= check("the history is a setting", fs("settings", "history") == (0, "on\n") and "make ship" in guess(), guess())
+    fs("forget", "make ship")
+    fs("settings", "history", "off")
+    ok &= check("what was forgotten doesn't come back", "read" not in fs("settings", "history", "on")[1] and "make ship\n" not in fs("predict", "make s")[1])
+    program = "cat >/dev/null; echo tar -tf x.tgz"
+    code, text = fs("settings", "ai", "command", program)
+    ok &= check("ai is a setting", code == 0 and fs("settings", "ai")[1].startswith("on: command"), text)
+    ok &= check("its own settings show then", "ai-timeout" in fs("settings")[1])
+    code, text = fs("settings", "ai", "command", "exit 3")
+    ok &= check("one that doesn't work isn't saved", code == 1 and program in fs("settings", "ai")[1], text)
+    fs("settings", "ai", "off")
+    ok &= check("ai can be turned off, and on as it was", "ai-timeout" not in fs("settings")[1] and fs("settings", "ai", "on")[0] == 0 and program in fs("settings", "ai")[1])
+    ok &= check("a server elsewhere needs a yes", fs("settings", "ai", "server", "https://ai.example.com/v1")[0] == 1 and program in fs("settings", "ai")[1])
+    code, text = fs("llm", "use", "ollama", "tiny")
+    ok &= check("old commands say what to use now", code == 2 and "foreshell settings ai ollama tiny" in text, text)
     t.close()
     subprocess.run([BIN, "stop", "-q"], env=env)
     shutil.rmtree(home, ignore_errors=True)

@@ -25,11 +25,12 @@ use check::Level;
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Cfg, Home, Llm};
 use indexmap::IndexMap;
+use know::Found;
 use links::{Links, Problem};
 use serde_json::{json, Value};
 use std::error::Error;
 use std::io::{IsTerminal, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use store::{Event, Store};
 
 type Done = Result<i32, Box<dyn Error>>;
@@ -37,10 +38,10 @@ type Done = Result<i32, Box<dyn Error>>;
 impl Error for Problem {}
 
 #[derive(Parser)]
-#[command(name = "foreshell", version, about = "AI next-command suggestions for zsh and bash", arg_required_else_help = true)]
+#[command(name = "foreshell", version, about = "AI next-command suggestions for zsh and bash.\nWithout a command: what works, how to fix the rest, and how to use it")]
 struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(ValueEnum, Clone, Copy, PartialEq)]
@@ -51,28 +52,14 @@ enum Shells {
 }
 
 #[derive(ValueEnum, Clone, Copy)]
-enum LlmDo {
-    Status,
-    Use,
-    Test,
-    Enable,
-    Disable,
-}
-
-#[derive(ValueEnum, Clone, Copy)]
 enum LinkDo {
     List,
+    /// Add one, or change its score: add 'mkdir {a}' 'cd {a}' --score 90
     Add,
-    Set,
-    Hide,
     /// Remove one, by its id or both commands, or everything after a command
     Remove,
     Export,
     Import,
-    /// Make connections from the template and your history
-    History,
-    /// Make them from the template only
-    Template,
 }
 
 #[derive(Subcommand)]
@@ -93,48 +80,43 @@ enum Cmd {
         /// Ask about the history, even with --yes, if there's someone to ask
         #[arg(long, hide = true)]
         ask: bool,
-        #[arg(long)]
-        no_train: bool,
     },
     /// Remove foreshell from your shell, and with --purge delete all its data
     Uninstall {
         #[arg(long)]
         purge: bool,
     },
-    /// Check your shell, the AI model and the rest, with what to do about each
+    /// The same as foreshell alone
+    #[command(hide = true)]
     Check {
         #[arg(long)]
         shell: Option<Shells>,
     },
-    /// See and change settings
-    Settings { name: Option<String>, value: Option<String> },
+    /// See and change everything, including the history and the AI model
+    Settings {
+        name: Option<String>,
+        /// For ai: apple, ollama [MODEL], server URL, command 'PROGRAM', on or off
+        value: Vec<String>,
+        /// For ai: the server's model
+        #[arg(long)]
+        model: Option<String>,
+        /// For ai: the environment variable that holds the server's API key
+        #[arg(long, value_name = "VAR")]
+        key_env: Option<String>,
+        /// For ai: allow a server that isn't on this computer
+        #[arg(long)]
+        allow_remote: bool,
+    },
     /// See, add and change "after X, suggest Y"
-    #[command(visible_alias = "conn")]
+    #[command(alias = "conn")]
     Connections {
         action: Option<LinkDo>,
         args: Vec<String>,
         /// How likely it is in percent. The others share the rest, and 0 is never
         #[arg(long)]
         score: Option<i64>,
-        #[arg(long)]
-        when: Option<String>,
-        #[arg(long)]
-        then: Option<String>,
         #[arg(short, default_value_t = 25)]
         n: usize,
-    },
-    /// Choose the AI model: Apple's, Ollama, any server or program
-    Llm {
-        action: LlmDo,
-        args: Vec<String>,
-        #[arg(long)]
-        model: Option<String>,
-        /// Environment variable that holds the server's API key
-        #[arg(long, value_name = "VAR")]
-        key_env: Option<String>,
-        /// Allow a server that isn't on this computer
-        #[arg(long)]
-        allow_remote: bool,
     },
     /// Whether foreshell helps, and what to improve
     Stats {
@@ -158,42 +140,32 @@ enum Cmd {
     },
     /// Delete every recorded command that contains TEXT
     Forget { text: String },
-    /// Read your shell history again
-    Import {
-        /// Read this history file, instead of your shell's
-        #[arg(long)]
-        file: Option<PathBuf>,
-    },
-    /// Learn the ranking again from your history
-    Train {
-        #[arg(long, default_value_t = 2)]
-        epochs: u32,
-    },
-    /// Measure how often it's right, on your own recent history
+    /// Measure how often it's right, on your own recent history. For working on foreshell
+    #[command(hide = true)]
     Eval {
         #[arg(long, default_value_t = 0.2)]
         holdout: f64,
     },
-    /// Show what's running and where things are
-    Status,
-    /// Start the background process
+    /// Start the background process. The shell does this by itself
+    #[command(hide = true)]
     Start {
         #[arg(short, long)]
         quiet: bool,
     },
     /// Stop the background process
+    #[command(hide = true)]
     Stop {
         #[arg(short, long)]
         quiet: bool,
     },
     /// Stop and start it
+    #[command(hide = true)]
     Restart {
         #[arg(short, long)]
         quiet: bool,
     },
-    /// Get or set any setting, like: foreshell config llm.timeout 10
-    Config { key: Option<String>, value: Option<String> },
     /// Print the shell plugin, for setups that use eval
+    #[command(hide = true)]
     Init { shell: Shells },
     #[command(hide = true)]
     Daemon,
@@ -257,7 +229,7 @@ fn detect(arg: Option<Shells>) -> Vec<&'static str> {
     }
 }
 
-fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut history: Option<bool>, ask_anyway: bool, learn: bool) -> Done {
+fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut history: Option<bool>, ask_anyway: bool) -> Done {
     let shells = detect(shell);
     if shells.is_empty() {
         say!("\n  {}  foreshell works in zsh and bash, and your shell is {}", c("31", "✗"), login_shell());
@@ -293,9 +265,7 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut hist
         if new || history.is_some() {
             store.set_since(if history == Some(true) { 0.0 } else { util::now() })?;
         }
-        if learn {
-            know::rank(home, &store, 2)?;
-        }
+        know::rank(home, &store)?;
         daemon::start(home);
         Ok(())
     };
@@ -336,24 +306,39 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
             Level::Off => c("33", "○"),
             Level::Bad => c("31", "✗"),
         };
-        say!("  {mark}  {:<10}{}", r.name, r.text);
+        say!("  {mark}  {:<13}{}", r.name, r.text);
         for (text, cmd) in &r.steps {
             let gap = if text.is_empty() || cmd.is_empty() { "" } else { "  " };
-            say!("{:15}{}{gap}{}", "", c("2", text), if cmd.is_empty() { String::new() } else { c("1", cmd) });
+            say!("{:18}{}{gap}{}", "", c("2", text), if cmd.is_empty() { String::new() } else { c("1", cmd) });
         }
     }
     say!();
     if bad {
         return Ok(1);
     }
+    say!("  {}", c("1", "How to use it"));
     for line in check::lesson(shell.unwrap_or("zsh"), &Cfg::of(&home.load()).dismiss, &c) {
-        say!("  {line}");
+        say!("    {line}");
+    }
+    say!("\n  {}", c("1", "Commands"));
+    for (cmd, what) in [
+        ("settings", "change anything, including AI"),
+        ("connections", "what is suggested after each command"),
+        ("predict", "what it would suggest, and why"),
+        ("stats", "whether it helps, and what to improve"),
+        ("forget TEXT", "delete recorded commands with that text"),
+        ("uninstall", "remove it"),
+    ] {
+        say!("    foreshell {cmd:<14}{}", c("2", what));
+    }
+    let me = check::me(home);
+    if me != "foreshell" {
+        say!("\n  If your shell can't find foreshell, use  {me}");
     }
     say!();
     if util::env("FORESHELL_BIN").is_none() {
-        say!("  {}", c("1", "Open a new tab to start"));
+        say!("  {}\n", c("1", "Open a new tab to start"));
     }
-    say!("  {}{} settings\n", c("2", "Change anything  "), check::me(home));
     Ok(0)
 }
 
@@ -385,7 +370,6 @@ fn uninstall(home: &Home, purge: bool) -> Done {
 }
 
 // ------------------------------------------------------------------ learning
-/// Returns a line about each file that was read.
 /// The background process has to be stopped while this changes what it knows.
 fn paused<T>(home: &Home, work: impl FnOnce() -> T) -> T {
     let running = daemon::pid(home).is_some();
@@ -397,34 +381,24 @@ fn paused<T>(home: &Home, work: impl FnOnce() -> T) -> T {
     done
 }
 
-fn learn(home: &Home, file: Option<&Path>) -> Done {
-    if tty() {
+fn use_history(home: &Home, yes: bool) -> Done {
+    if yes && tty() {
         out(&c("2", "Learning from your history..."));
     }
-    let found = paused(home, || know::learn(home, file));
-    if tty() {
+    let found = paused(home, || know::use_history(home, yes));
+    if yes && tty() {
         out("\r\x1b[K");
     }
-    let found = found?;
-    for f in &found {
-        let skipped = c("2", &format!("({} skipped: secrets, multi-line, private)", f.skipped));
-        step(&format!("learned from {} commands in {} {skipped}", util::commas(f.commands as i64), setup::tilde(&f.path)));
+    for Found { path, commands, skipped } in found? {
+        let skipped = c("2", &format!("({skipped} skipped: secrets, multi-line, private)"));
+        step(&format!("read {} commands in {} {skipped}", util::commas(commands as i64), setup::tilde(&path)));
     }
-    if found.is_empty() {
-        say!("no shell history found");
-    }
-    Ok(0)
-}
-
-fn use_history(home: &Home, yes: bool) -> Done {
-    paused(home, || know::use_history(home, yes))?;
-    if yes {
-        step("connections are made from the template and your history");
-        say!("{}", c("2", "  Only the template:  foreshell connections template"));
+    step(&format!("history is {}", settings::on_off(yes)));
+    say!("{}", c("2", if yes {
+        "  Connections are made from the template and your history"
     } else {
-        step("connections are back to the template, and learn from what you do from now on");
-        say!("{}", c("2", "  Your history still completes what you type. Add it again:  foreshell connections history"));
-    }
+        "  Connections are back to the template, and learn from what you do from now on. Your history still completes what you type"
+    }));
     Ok(0)
 }
 
@@ -555,48 +529,27 @@ fn show_stats(home: &Home, top: usize, raw: bool) -> Done {
     Ok(0)
 }
 
-fn status(home: &Home) -> Done {
-    let (store, mine) = (Store::open(&home.db())?, Links::open(&home.links()));
-    say!("daemon       {}", daemon::pid(home).map_or_else(|| c("31", "stopped"), |p| c("32", &format!("running (pid {p})"))));
-    say!("data         {}", home.dir().display());
-    say!("history      {} imported + {} recorded live", store.count(Some("import"))?, store.count(Some("live"))?);
-    say!("ranking      {}", if home.weights().exists() { "learned from you" } else { "not trained yet" });
-    say!("ai model     {}", providers::status(home, &Cfg::of(&home.load()).llm));
-    say!("connections  {} of yours{}", mine.items.len(), mine.error.map_or(String::new(), |e| format!("  ({e})")));
-    let hooks: Vec<_> = ["zsh", "bash"].iter().flat_map(|s| setup::rc_files(s)).filter(|f| setup::is_hooked(f)).map(|f| setup::tilde(&f)).collect();
-    say!("set up in    {}", if hooks.is_empty() { "no shell yet (run foreshell install)".into() } else { hooks.join(", ") });
-    Ok(0)
-}
-
 // ------------------------------------------------------------------ changing
-fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>, when: Option<String>, then: Option<String>, n: usize) -> Done {
+fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>, n: usize) -> Done {
     let mut mine = Links::open(&home.links());
-    let pair = |usage: &str| match args {
-        [a, b] => Ok((json!(a), json!(b))),
-        _ => Err(Problem(format!("Usage: foreshell connections {usage}"))),
-    };
-    let id = |what: &str| match args {
-        [a] if a.parse::<i64>().is_ok() => Ok(a.parse::<i64>().unwrap()),
-        _ => Err(Problem(format!("Usage: foreshell connections {what} ID"))),
-    };
     match action {
         LinkDo::Add => {
-            let (a, b) = pair("add 'mkdir {a}' 'cd {a}' --score 90")?;
-            let x = mine.put(&a, &b, &json!(score.unwrap_or(links::DEFAULT_SCORE)), None)?;
-            step(&format!("saved {}:  {}  →  {}  (score {})", x.id, x.when, x.then, x.score));
-        }
-        LinkDo::Hide => {
-            let (a, b) = pair("hide 'git add ...' 'git push'")?;
-            let x = mine.put(&a, &b, &json!(0), None)?;
-            step(&format!("never suggesting after  {}  :  {}", x.when, x.then));
+            let [a, b] = args else { return Err("Usage: foreshell connections add 'mkdir {a}' 'cd {a}' --score 90   (0 is never)".into()) };
+            let x = mine.put(&json!(a), &json!(b), &json!(score.unwrap_or(links::DEFAULT_SCORE)), None)?;
+            step(&match x.score {
+                0 => format!("never suggesting after  {}  :  {}", x.when, x.then),
+                n => format!("saved {}:  {}  →  {}  (score {n})", x.id, x.when, x.then),
+            });
         }
         LinkDo::Remove => {
             let (when, then) = match args {
-                [a] if a.parse::<i64>().is_ok() => {
-                    let x = &mine.items[mine.index(id("remove")?)?];
-                    (x.when.clone(), x.then.clone())
-                }
-                [a] => (a.trim().to_owned(), String::new()),
+                [a] => match a.parse::<i64>() {
+                    Ok(id) => {
+                        let x = &mine.items[mine.index(id)?];
+                        (x.when.clone(), x.then.clone())
+                    }
+                    Err(_) => (a.trim().to_owned(), String::new()),
+                },
                 [a, b] => (a.trim().to_owned(), b.trim().to_owned()),
                 _ => return Err("Usage: foreshell connections remove 'git add ...' 'git push'   (or just the first, for all that follows it)".into()),
             };
@@ -611,16 +564,8 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
             }
             mine.remove(&when, &then)?;
             step(&format!("removed  {when}  →  {}", if then.is_empty() { "everything after it" } else { &then }));
-            say!("{}", c("2", "  It can be learned again if you keep running it. To never see it:  foreshell connections hide"));
+            say!("{}", c("2", "  It can be learned again if you keep running it. To never see it, add it with --score 0"));
         }
-        LinkDo::Set => {
-            let id = id("set")?;
-            let x = mine.items[mine.index(id)?].clone();
-            let x = mine.put(&json!(when.unwrap_or(x.when)), &json!(then.unwrap_or(x.then)), &json!(score.unwrap_or(x.score)), Some(id))?;
-            step(&format!("saved {}:  {}  →  {}  (score {})", x.id, x.when, x.then, x.score));
-        }
-        LinkDo::History => return use_history(home, true),
-        LinkDo::Template => return use_history(home, false),
         LinkDo::Export => match args {
             [] => say!("{}", pretty(&know::export(home)?)),
             [f] => {
@@ -670,6 +615,9 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
     Ok(0)
 }
 
+/// The setting that decides whether connections learn from the shell's history too.
+const HISTORY: &str = "Connections use your history";
+
 /// Save the settings and have the background process use them, if it's running.
 fn apply(home: &Home, cfg: &Value) -> std::io::Result<()> {
     home.save(cfg)?;
@@ -683,45 +631,39 @@ fn refresh(home: &Home) {
     }
 }
 
-fn change_settings(home: &Home, name: Option<String>, value: Option<String>) -> Done {
+fn show_settings(home: &Home) {
+    let cfg = home.load();
+    let ai = Llm::of(&cfg["llm"]);
+    let line = |name: &str, value: &str, label: &str| say!("  {name:<12}{}  {label}", c("36", &format!("{value:<8}")));
+    let group = |ai: bool| settings::SETTINGS.iter().filter(move |s| (s.group == settings::AI) == ai);
+    for s in group(false) {
+        line(s.name, &settings::show(&cfg, s), s.label);
+    }
+    line("history", settings::on_off(know::uses_history(home)), HISTORY);
+    line("ai", providers::name(&ai), "The AI model");
+    for s in group(true).filter(|_| ai.enabled) {
+        line(s.name, &settings::show(&cfg, s), s.label);
+    }
+    say!("\n{}foreshell settings list always", c("2", "Change one:  "));
+}
+
+fn change_settings(home: &Home, name: &str, value: &[String]) -> Done {
     let mut cfg = home.load();
-    let Some(name) = name else {
-        let mut group = "";
-        for s in &settings::SETTINGS {
-            if s.group != group {
-                group = s.group;
-                say!("\n{}", c("1", group));
-            }
-            say!("  {:<12}{}  {}", s.name, c("36", &format!("{:<8}", settings::show(&cfg, s))), s.label);
-        }
-        say!("\n{}foreshell settings list always\n", c("2", "Change one:  "));
-        return Ok(0);
-    };
-    match value {
-        None => say!("{}", settings::show(&cfg, settings::by_name(&name)?)),
-        Some(v) => {
-            let s = settings::put(&mut cfg, &json!(name), &json!(v))?;
+    match (name, value) {
+        ("history", []) => say!("{}", settings::on_off(know::uses_history(home))),
+        ("history", [v]) => return use_history(home, settings::switch(name, v)?),
+        (_, []) => say!("{}", settings::show(&cfg, settings::by_name(name)?)),
+        (_, [v]) => {
+            let s = settings::put(&mut cfg, name, v)?;
             apply(home, &cfg)?;
             step(&format!("{} is {}", s.name, settings::show(&cfg, s)));
         }
+        _ => return oops("too many words. One value for each setting."),
     }
     Ok(0)
 }
 
-fn change_config(home: &Home, key: Option<String>, value: Option<String>) -> Done {
-    let mut cfg = home.load();
-    match (key, value) {
-        (None, _) => say!("{}", pretty(&cfg)),
-        (Some(k), None) => say!("{}", config::get(&cfg, &k)),
-        (Some(k), Some(v)) => {
-            config::set(&mut cfg, &k, serde_json::from_str(&v).unwrap_or(json!(v)));
-            apply(home, &cfg)?;
-        }
-    }
-    Ok(0)
-}
-
-/// Ask the model one question and show the answer.
+/// Ask the model one question and show the answer. False if it doesn't work.
 fn try_llm(home: &Home, lc: &Llm) -> bool {
     step(&format!("trying {}", providers::describe(lc)));
     match providers::try_out(home, lc) {
@@ -732,52 +674,48 @@ fn try_llm(home: &Home, lc: &Llm) -> bool {
             }
             true
         }
-        Err(e) => oops(&e.0).is_err(),
+        Err(e) => {
+            let _ = oops(&e.0);
+            false
+        }
     }
 }
 
-fn llm(home: &Home, action: LlmDo, args: &[String], model: Option<&str>, key_env: Option<&str>, allow_remote: bool) -> Done {
+fn choose_ai(home: &Home, args: &[String], model: Option<&str>, key_env: Option<&str>, allow_remote: bool) -> Done {
     let mut cfg = home.load();
-    match action {
-        LlmDo::Status => {
-            say!("{}\n{}", providers::status(home, &Llm::of(&cfg["llm"])), pretty(&cfg["llm"]));
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    match args[..] {
+        [] if model.or(key_env).is_none() => {
+            say!("{}", providers::status(home, &Llm::of(&cfg["llm"])));
             return Ok(0);
         }
-        LlmDo::Test => return Ok(!try_llm(home, &Llm::of(&cfg["llm"])) as i32),
-        LlmDo::Disable => cfg["llm"]["enabled"] = json!(false),
-        LlmDo::Enable => {
-            cfg["llm"]["enabled"] = json!(true);
-            if let Some(m) = model {
-                cfg["llm"]["model"] = json!(m);
-            }
-            if !try_llm(home, &Llm::of(&cfg["llm"])) {
-                return Ok(1);
-            }
+        ["off"] => {
+            cfg["llm"]["enabled"] = json!(false);
+            apply(home, &cfg)?;
+            step("ai is off");
+            return Ok(0);
         }
-        LlmDo::Use => {
-            if args.len() > 2 {
-                return oops("too many words. Put the program in quotes.");
-            }
-            let what = args.first().map_or("", String::as_str);
-            cfg["llm"] = providers::choose(&cfg["llm"], what, args.get(1).map(String::as_str), model, key_env)?;
-            let lc = Llm::of(&cfg["llm"]);
-            if providers::is_remote(&lc) {
-                say!("{}{}", c("33", "! "), providers::remote_warning(&lc));
-                let yes = || std::io::stdin().is_terminal() && ["y", "yes"].contains(&ask("Send them there? [y/N] ").as_str());
-                if !allow_remote && !yes() {
-                    say!("Nothing changed. (Without a prompt: --allow-remote)");
-                    return Ok(1);
-                }
-            }
-            if !try_llm(home, &lc) {
-                say!("Nothing changed.");
-                return Ok(1);
-            }
+        ["on"] => cfg["llm"]["enabled"] = json!(true), // what it was before
+        [what] => cfg["llm"] = providers::choose(&cfg["llm"], what, None, model, key_env)?,
+        [what, arg] => cfg["llm"] = providers::choose(&cfg["llm"], what, Some(arg), model, key_env)?,
+        [] => return oops("say which model too, like:  foreshell settings ai ollama"),
+        _ => return oops("too many words. Put the program in quotes."),
+    }
+    let lc = Llm::of(&cfg["llm"]);
+    if providers::is_remote(&lc) {
+        say!("{}{}", c("33", "! "), providers::remote_warning(&lc));
+        let yes = || std::io::stdin().is_terminal() && ["y", "yes"].contains(&ask("Send them there? [y/N] ").as_str());
+        if !allow_remote && !yes() {
+            say!("Nothing changed. (Without a prompt: --allow-remote)");
+            return Ok(1);
         }
     }
+    if !try_llm(home, &lc) {
+        say!("Nothing changed.");
+        return Ok(1);
+    }
     apply(home, &cfg)?;
-    let on = format!("on: {}", providers::describe(&Llm::of(&cfg["llm"])));
-    step(&format!("AI model {}", if matches!(action, LlmDo::Disable) { "off" } else { &on }));
+    step(&format!("ai is {}", providers::describe(&lc)));
     Ok(0)
 }
 
@@ -820,36 +758,28 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Ok(!ok as i32)
     };
     match cmd {
-        Cmd::Install { shell, yes, history, no_import, ask, no_train } => install(home, shell, yes, !no_import, history.then_some(true), ask, !no_train),
+        Cmd::Install { shell, yes, history, no_import, ask } => install(home, shell, yes, !no_import, history.then_some(true), ask),
         Cmd::Uninstall { purge } => uninstall(home, purge),
         Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
         Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings),
         Cmd::Connections { action: None, .. } if menus() => menu(home, menu::Tab::Connections),
-        Cmd::Settings { name, value } => change_settings(home, name, value),
-        Cmd::Connections { action, args, score, when, then, n } => connections(home, action.unwrap_or(LinkDo::List), &args, score, when, then, n),
-        Cmd::Llm { action, args, model, key_env, allow_remote } => llm(home, action, &args, model.as_deref(), key_env.as_deref(), allow_remote),
+        Cmd::Settings { name: None, .. } => {
+            show_settings(home);
+            Ok(0)
+        }
+        Cmd::Settings { name: Some(name), value, model, key_env, allow_remote } => match name.as_str() {
+            "ai" => choose_ai(home, &value, model.as_deref(), key_env.as_deref(), allow_remote),
+            _ if model.is_some() || key_env.is_some() || allow_remote => oops("--model, --key-env and --allow-remote are for:  foreshell settings ai"),
+            _ => change_settings(home, &name, &value),
+        },
+        Cmd::Connections { action, args, score, n } => connections(home, action.unwrap_or(LinkDo::List), &args, score, n),
         Cmd::Stats { n, json } => show_stats(home, n, json),
         Cmd::Predict { buffer, after, cwd, k } => {
             let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
             predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after}))
         }
         Cmd::Forget { text } => forget(home, &text),
-        Cmd::Import { file } => learn(home, file.as_deref()),
-        Cmd::Train { epochs } => {
-            let t = std::time::Instant::now();
-            let store = Store::open(&home.db())?;
-            let learned = paused(home, || know::rank(home, &store, epochs));
-            match learned? {
-                None => say!("nothing to learn from yet"),
-                Some((n, updates)) => {
-                    let (n, updates) = (util::commas(n as i64), util::commas(updates as i64));
-                    step(&format!("learned from {n} commands: {updates} updates in {:.1}s", t.elapsed().as_secs_f64()));
-                }
-            }
-            Ok(0)
-        }
         Cmd::Eval { holdout } => eval(home, holdout),
-        Cmd::Status => status(home),
         Cmd::Start { quiet } => started(quiet),
         Cmd::Stop { quiet } => {
             daemon::stop(home);
@@ -862,7 +792,6 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             daemon::stop(home);
             started(quiet)
         }
-        Cmd::Config { key, value } => change_config(home, key, value),
         Cmd::Init { shell } => {
             let entry = setup::write_entry(home)?;
             let plugin = daemon::PLUGINS.iter().find(|p| p.0 == shell_name(shell)).unwrap().1;
@@ -875,8 +804,72 @@ fn run(home: &Home, cmd: Cmd) -> Done {
     }
 }
 
+/// What to use instead of a command from 0.2 or older. Can go after 0.3.
+fn moved(args: &[&str]) -> Option<String> {
+    let words = |rest: &[&str]| rest.iter().map(|a| util::quote(a)).collect::<Vec<_>>().join(" ");
+    let to = |s: &str| Some(format!("foreshell {s}"));
+    match args {
+        ["status", ..] => Some("foreshell".into()),
+        ["llm", "use", rest @ ..] => to(&format!("settings ai {}", words(rest))),
+        ["llm", "enable", ..] => to("settings ai on"),
+        ["llm", "disable", ..] => to("settings ai off"),
+        ["llm", ..] => to("settings ai"),
+        ["import", ..] => to("settings history on"),
+        ["config", ..] => to("settings"),
+        ["connections" | "conn", "history", ..] => to("settings history on"),
+        ["connections" | "conn", "template", ..] => to("settings history off"),
+        ["connections" | "conn", "hide", rest @ ..] => to(&format!("connections add {} --score 0", if rest.is_empty() { "'git add ...' 'git push'".into() } else { words(rest) })),
+        ["connections" | "conn", "set", ..] => to("connections add 'git add ...' 'git push' --score 40"),
+        _ => None,
+    }
+}
+
 fn main() {
-    let cmd = Cli::parse().cmd;
-    let code = run(&Home::from_env(), cmd).or_else(|e| oops(&e.to_string())).unwrap_or(1);
-    std::process::exit(code);
+    let args: Vec<String> = std::env::args_os().skip(1).map(|a| a.to_string_lossy().into_owned()).collect();
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    if args.first() == Some(&"train") {
+        say!("There's nothing to run: foreshell learns by itself.");
+        return;
+    }
+    if let Some(new) = moved(&args) {
+        say!("{}that's now  {}", c("33", "! "), c("1", &new));
+        std::process::exit(2);
+    }
+    let home = Home::from_env();
+    let done = match Cli::parse().cmd {
+        Some(cmd) => run(&home, cmd),
+        None => checkup(&home, None),
+    };
+    std::process::exit(done.or_else(|e| oops(&e.to_string())).unwrap_or(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[test]
+    fn commands_that_moved_lead_to_ones_that_exist() {
+        for (old, new) in [
+            ("status", "foreshell"),
+            ("llm use ollama tiny", "foreshell settings ai ollama tiny"),
+            ("llm test", "foreshell settings ai"),
+            ("connections hide a b", "foreshell connections add a b --score 0"),
+            ("conn template", "foreshell settings history off"),
+            ("import --file x", "foreshell settings history on"),
+        ] {
+            assert_eq!(moved(&old.split(' ').collect::<Vec<_>>()).unwrap(), new);
+            assert!(Cli::try_parse_from(new.split(' ')).is_ok(), "{new}");
+            assert!(Cli::try_parse_from(["foreshell"].into_iter().chain(old.split(' '))).is_err(), "{old}");
+        }
+        for now in ["", "settings", "connections", "connections add a b", "forget status"] {
+            assert!(moved(&now.split(' ').collect::<Vec<_>>()).is_none(), "{now}");
+        }
+    }
+
+    #[test]
+    fn the_help_has_what_people_need_and_no_more() {
+        let shown: Vec<_> = Cli::command().get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name().to_owned()).collect();
+        assert_eq!(shown, ["install", "uninstall", "settings", "connections", "stats", "predict", "forget"]);
+    }
 }

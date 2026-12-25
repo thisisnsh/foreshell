@@ -1,7 +1,8 @@
-//! `foreshell check`: what works on this machine, and what to run for what doesn't.
-//! Also the last step of `foreshell install`. Every problem comes with its next step.
+//! What `foreshell` alone shows: what works on this machine, what to run for what doesn't, and
+//! how to use it. Also the last step of `foreshell install`.
 use crate::config::{Cfg, Home};
 use crate::providers::{self, Apple, Server, OLLAMA_URL};
+use crate::links::Links;
 use crate::store::Store;
 use crate::{daemon, know, setup, util};
 use serde_json::json;
@@ -81,41 +82,28 @@ fn other_copy() -> Option<Row> {
     Some(row("program", Level::Off, format!("another copy comes first: {}", setup::tilde(&found)), &[("remove it", &fix)]))
 }
 
-/// How to use it, shown rather than explained.
+/// How to use it, with an example that says it's one.
 pub fn lesson(shell: &str, dismiss: &str, c: &dyn Fn(&str, &str) -> String) -> Vec<String> {
-    let line = |s: &str| s.to_owned();
-    if shell == "zsh" {
-        let key = match dismiss {
-            "left-left" => "← ←",
-            "esc" => "esc",
-            "esc-esc" => "esc esc",
-            _ => "←",
-        };
-        let row = |k: &str, what: &str| format!("{}{:w$}{what}", c("1", k), "", w = key.chars().count().max(3) + 1 - k.chars().count());
-        return vec![
-            format!("$ git st{}", c("2", "atus")),
-            line(""),
-            row("→", "accept"),
-            row("↓", "more options"),
-            row(key, "dismiss"),
-        ];
-    }
-    if shell_version("bash").is_some_and(|v| v < (4, 0)) {
-        return vec![c("2", "↳ git status   Ctrl-]"), line("$"), line(""), format!("{}   accept", c("1", "Ctrl-]"))];
-    }
-    vec![
-        c("2", "↳ git status   →"),
-        line("$"),
-        line(""),
-        format!("{}         accept", c("1", "→")),
-        format!("{}   more options", c("1", "→ again")),
-    ]
+    let key = |k: &str| c("1", k);
+    let (example, keys) = if shell == "zsh" {
+        let grey = c("2", "atus");
+        let grey = if grey == "atus" { "[atus]   (the part in [ ] is grey)".into() } else { grey };
+        (
+            format!("Example: type \"git st\" and you may see   git st{grey}"),
+            format!("{} accept     {} other options     {} dismiss", key("→"), key("↓"), key(if dismiss == "esc" { "Esc" } else { "←" })),
+        )
+    } else if shell_version("bash").is_some_and(|v| v < (4, 0)) {
+        (format!("Example: run \"git add .\" and you may see   {}   above the next line", c("2", "↳ git commit")), format!("{} accept", key("Ctrl-]")))
+    } else {
+        (format!("Example: type \"git st\", press {}, and you may get   git status", key("→")), format!("{} accept     {} other options", key("→"), key("→ again")))
+    };
+    vec![example, keys, c("2", "Nothing runs until you press Enter")]
 }
 
 /// Other models this machine could run, the easiest first.
 fn alternatives(me: &str) -> Vec<(String, String)> {
     let own = |a: &str, b: String| (a.to_owned(), b);
-    let run = format!("{me} llm use ollama");
+    let run = format!("{me} settings ai ollama");
     let pull = format!("ollama pull qwen2.5-coder:1.5b && {run}");
     if util::which("ollama").is_none() {
         return vec![own("use Ollama instead", "https://ollama.com".into()), own("then run", pull)];
@@ -145,7 +133,16 @@ fn apple(state: &str) -> (&'static str, Option<(&'static str, &'static str)>) {
 fn check_ai(home: &Home) -> Row {
     let (lc, me) = (Cfg::of(&home.load()).llm, me(home));
     if !lc.enabled {
-        return row("AI", Level::Off, "off, the rest works without it", &[("turn it on", &format!("{me} llm enable"))]);
+        return row("AI", Level::Off, "off (optional)", &[]);
+    }
+    let text = match lc.provider.as_str() {
+        "apple" => "Apple's model, on this Mac".into(),
+        _ => providers::describe(&lc) + if providers::is_remote(&lc) { ", not on this computer" } else { "" },
+    };
+    // The background process knows if it works. Asking a model takes a while, so only do that
+    // when it isn't ready, or didn't answer the last time.
+    if daemon::query(home, &json!({"k": 0}), 3.0).is_some_and(|r| r["ai"] == true && r["ai_error"].is_null()) {
+        return row("AI", Level::Ok, text, &[]);
     }
     if lc.provider == "apple" {
         let state = Apple::state(home);
@@ -154,13 +151,13 @@ fn check_ai(home: &Home) -> Row {
             let mut r = row("AI", Level::Off, format!("off, {why}"), &[]);
             r.steps = match step {
                 None => alternatives(&me),
-                Some((a, b)) => vec![(a.into(), b.into()), ("then run".into(), format!("{me} check"))],
+                Some((a, b)) => vec![(a.into(), b.into()), ("then run".into(), me.clone())],
             };
             return r;
         }
     }
     if let Err(e) = providers::try_out(home, &lc) {
-        return row("AI", Level::Off, format!("off, {}", e.0.trim_end_matches('.')), &[("try again", &format!("{me} llm test"))]);
+        return row("AI", Level::Off, format!("off, {}", e.0.trim_end_matches('.')), &[("try again", &me)]);
     }
     // It works now. If the daemon gave up on it earlier, have it try again.
     let without = || daemon::query(home, &json!({"k": 0}), 3.0).is_some_and(|r| r["ai"] == false);
@@ -170,10 +167,6 @@ fn check_ai(home: &Home) -> Row {
             daemon::restart(home);
         }
     }
-    let text = match lc.provider.as_str() {
-        "apple" => "Apple's model, on this Mac".into(),
-        _ => providers::describe(&lc) + if providers::is_remote(&lc) { ", not on this computer" } else { "" },
-    };
     row("AI", Level::Ok, text, &[])
 }
 
@@ -187,17 +180,18 @@ pub fn run(home: &Home, shell: Option<&str>, actual: &str) -> Vec<Row> {
             1 => "completes from 1 command".into(),
             _ => format!("completes from {} commands", util::commas(n)),
         };
+        rows.push(row("background", Level::Ok, "running", &[]));
         rows.push(row("history", Level::Ok, text, &[]));
-        let (see, add) = (format!("{} connections", me(home)), format!("{} connections history", me(home)));
-        rows.push(if know::uses_history(home) {
-            row("connect", Level::Ok, "learned from your history and the template", &[("see what follows each command", &see)])
-        } else {
-            row("connect", Level::Ok, "from the template, learning as you go", &[("see what follows each command", &see), ("use your shell history too", &add)])
+        let text = if know::uses_history(home) { "learned from your history and the template" } else { "from the template, learning as you go" };
+        rows.push(match Links::open(&home.links()).error {
+            Some(e) => row("connections", Level::Off, format!("yours are off. {e}"), &[]),
+            None => row("connections", Level::Ok, text, &[]),
         });
     } else {
-        rows.push(row("daemon", Level::Bad, "didn't start", &[("see why", &format!("cat {}", home.log().display()))]));
+        rows.push(row("background", Level::Bad, "didn't start", &[("see why", &format!("cat {}", home.log().display()))]));
     }
     rows.push(check_ai(home));
+    rows.sort_by_key(|r| r.level != Level::Bad); // what needs fixing comes first
     rows
 }
 
@@ -210,5 +204,12 @@ mod tests {
         for (state, _) in providers::APPLE_STATES {
             assert!(state == "unknown" || apple(state).0 != apple("unknown").0, "{state}");
         }
+    }
+
+    #[test]
+    fn the_example_says_so_without_colors_too() {
+        let text = lesson("zsh", "esc", &|_, s| s.into()).join("\n");
+        assert!(text.contains("Example") && text.contains("git st[atus]") && text.contains("Esc dismiss"), "{text}");
+        assert!(lesson("zsh", "left", &|n, s| format!("<{n}>{s}")).join("\n").contains("git st<2>atus\n<1>→ accept"));
     }
 }

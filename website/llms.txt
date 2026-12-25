@@ -25,7 +25,7 @@ What it changes:
 - Stores its data in `~/.foreshell` and starts a background process for this user.
 - If zsh-autosuggestions is installed, it is paused while foreshell runs.
 
-Then run `foreshell check`. If the command isn't found, use `~/.foreshell/bin/foreshell check`. A ✗ needs fixing and the next step is printed with it. A ○ is optional, usually AI, and the rest works without it. The user must open a new tab to start using it.
+Then run `foreshell`. If the command isn't found, use `~/.foreshell/bin/foreshell`. A ✗ needs fixing and the next step is printed with it. A ○ is optional, usually AI, and the rest works without it. The user must open a new tab to start using it.
 
 ## Use
 
@@ -34,10 +34,10 @@ Then run `foreshell check`. If the command isn't found, use `~/.foreshell/bin/fo
 - bash 3.2, the one in macOS: a dim line above the prompt shows the likeliest next command, and Ctrl-] accepts it.
 - Nothing is suggested on an empty line, except in bash 3.2.
 - `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
-- `foreshell connections add 'mkdir {a}' 'cd {a}' --score 95` adds a suggestion.
-- `foreshell connections history` makes connections from the shell history too, and `foreshell connections template` goes back to the built-in ones. Neither deletes anything. Ask the user which they want.
+- `foreshell connections add 'mkdir {a}' 'cd {a}' --score 95` adds a suggestion, or changes its score. 0 means never.
+- `foreshell settings history on` makes connections from the shell history too, and `foreshell settings history off` goes back to the built-in ones. Neither deletes anything. Ask the user which they want.
 - `foreshell connections export FILE` and `foreshell connections import FILE` move connections between computers.
-- `foreshell llm use ollama MODEL` chooses an AI model. `foreshell llm disable` turns AI off.
+- `foreshell settings ai ollama MODEL` chooses an AI model. `foreshell settings ai off` turns AI off.
 - `foreshell uninstall` removes it from the shell. Adding `--purge` also deletes everything it learned, so ask the user first.
 
 ## Privacy

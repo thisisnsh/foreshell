@@ -34,17 +34,13 @@ use std::time::Duration;
 
 /// When to draw the next frame of the flicker, and how strong it is then, 0 to 100. At 0 it's over.
 /// The characters light up one after another during the first steps, see LIGHTING in the plugin.
-fn flicker(how: &str, step: u32) -> Option<(Duration, u32)> {
+fn flicker(step: u32) -> (Duration, u32) {
     const LIGHTING: u32 = 16;
-    const BRIEF: u32 = 22; // about two seconds: burns for half of it, then dies down
     const REST: u32 = 5 * 60 * 1000 / 120; // nobody is looking after five minutes without a key
-    let burning = step.saturating_sub(LIGHTING);
-    match how {
-        "always" | "brief" if step < LIGHTING => Some((Duration::from_millis(30), 100)),
-        "always" => Some((Duration::from_millis(120), if burning < REST { 100 } else { 0 })),
-        "brief" => Some((Duration::from_millis(90), (BRIEF.saturating_sub(burning + 1) * 200 / BRIEF).min(100))),
-        _ => None,
+    if step < LIGHTING {
+        return (Duration::from_millis(30), 100);
     }
+    (Duration::from_millis(120), if step - LIGHTING < REST { 100 } else { 0 })
 }
 
 fn handle(eng: &Engine, stream: UnixStream) {
@@ -67,16 +63,14 @@ fn handle(eng: &Engine, stream: UnixStream) {
                     return;
                 }
             }
-            ("C", _) => shell.send(&["C".into(), eng.cfg.dismiss.clone(), eng.cfg.flicker.clone()]),
-            ("F", 3..) => {
+            ("C", _) => shell.send(&["C".into(), eng.cfg.dismiss.clone(), if eng.cfg.flicker { "always" } else { "off" }.into()]),
+            ("F", 3..) if eng.cfg.flicker => {
                 let step = f[2].parse().unwrap_or(0).min(1_000_000);
-                if let Some((wait, strength)) = flicker(&eng.cfg.flicker, step) {
-                    let (shell, token) = (shell.clone(), f[1].clone());
-                    std::thread::spawn(move || {
-                        std::thread::sleep(wait);
-                        shell.send(&["F".into(), token, (step + 1).to_string(), strength.to_string()]);
-                    });
-                }
+                let ((wait, strength), shell, token) = (flicker(step), shell.clone(), f[1].clone());
+                std::thread::spawn(move || {
+                    std::thread::sleep(wait);
+                    shell.send(&["F".into(), token, (step + 1).to_string(), strength.to_string()]);
+                });
             }
             ("Q", 2..) => {
                 let q: Value = serde_json::from_str(&rest(1)).unwrap_or_default();
@@ -295,11 +289,8 @@ mod tests {
 
     #[test]
     fn flickers_then_stops() {
-        let frames = |how: &str, n: u32| (0..n).map_while(|n| flicker(how, n)).map(|f| f.1).collect::<Vec<_>>();
-        let brief = frames("brief", 38);
-        assert!(brief[..17] == [100; 17] && brief[37] == 0 && brief[36] > 0 && brief.windows(2).all(|w| w[0] >= w[1]));
-        assert!(frames("always", 2000) == [100; 2000] && flicker("always", 3000).unwrap().1 == 0);
-        assert!(frames("off", 9).is_empty());
+        assert!((0..2000).all(|n| flicker(n).1 == 100) && flicker(3000).1 == 0);
+        assert!(flicker(0).0 < flicker(16).0);
     }
 
     #[test]
