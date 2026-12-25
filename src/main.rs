@@ -24,14 +24,13 @@ mod util;
 use check::Level;
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Cfg, Home, Llm};
-use indexmap::IndexMap;
 use know::Found;
 use links::{Links, Problem};
 use serde_json::{json, Value};
 use std::error::Error;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
-use store::{Event, Store};
+use store::Store;
 
 type Done = Result<i32, Box<dyn Error>>;
 
@@ -118,11 +117,12 @@ enum Cmd {
         #[arg(short, default_value_t = 25)]
         n: usize,
     },
-    /// Whether foreshell helps, and what to improve
+    /// Keystrokes saved, and what to teach it
     Stats {
         /// How many rows to show in each list
-        #[arg(short, default_value_t = 5)]
+        #[arg(short, default_value_t = 3)]
         n: usize,
+        /// All numbers, for scripts
         #[arg(long)]
         json: bool,
     },
@@ -325,7 +325,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
         ("settings", "change anything, including AI"),
         ("connections", "what is suggested after each command"),
         ("predict", "what it would suggest, and why"),
-        ("stats", "whether it helps, and what to improve"),
+        ("stats", "keystrokes saved, and what to teach it"),
         ("forget TEXT", "delete recorded commands with that text"),
         ("uninstall", "remove it"),
     ] {
@@ -402,11 +402,6 @@ fn use_history(home: &Home, yes: bool) -> Done {
     Ok(0)
 }
 
-fn replay(home: &Home, events: &[Event], holdout: f64) -> IndexMap<String, f64> {
-    let follow = engine::connections(home, &Cfg::of(&home.load()), &Links::open(&home.templates().with_extension("none")), &[], 0.0, &Default::default());
-    train::evaluate(events, holdout, follow)
-}
-
 fn eval(home: &Home, holdout: f64) -> Done {
     let events = Store::open(&home.db())?.all()?;
     if events.len() < 50 {
@@ -416,7 +411,8 @@ fn eval(home: &Home, holdout: f64) -> Done {
         return oops("--holdout is a share from 0.01 to 0.9");
     }
     step(&format!("replaying {} commands, scoring the newest {:.0}% as unseen", util::commas(events.len() as i64), holdout * 100.0));
-    for (k, v) in replay(home, &events, holdout) {
+    let follow = engine::connections(home, &Cfg::of(&home.load()), &Links::open(&home.templates().with_extension("none")), &[], 0.0, &Default::default());
+    for (k, v) in train::evaluate(&events, holdout, follow) {
         let v = if k.ends_with('%') { format!("{v:.1}") } else { v.to_string() };
         say!("  {k:<50} {v:>6}");
     }
@@ -446,86 +442,8 @@ fn predict(home: &Home, q: Value) -> Done {
 
 fn show_stats(home: &Home, top: usize, raw: bool) -> Done {
     let store = Store::open(&home.db())?;
-    let events = store.all()?;
-    let mut d = stats::compute(&events, &store.usage()?, util::now(), top);
-    // Only the newest, so that it takes about a second however long the history is.
-    let newest = &events[events.len().saturating_sub(5000)..];
-    let best = || {
-        let r = replay(home, newest, 0.2);
-        json!({"commands": r["commands scored"], "saved_pct": r["typing saved, %"], "plain_pct": r["typing saved by plain history completion, %"]})
-    };
-    let enough = newest.len() >= 50;
-    if raw {
-        d["best_case"] = if enough { best() } else { Value::Null };
-        say!("{}", pretty(&d));
-        return Ok(0);
-    }
-    let int = |v: &Value| v.as_i64().unwrap_or(0);
-    let num = |v: &Value| util::commas(int(v));
-    let pct = |v: &Value| format!("{:.1}%", v.as_f64().unwrap_or(0.0));
-    let text = |v: &Value, n: usize| util::head(v.as_str().unwrap_or(""), n).to_owned();
-    let rows = |v: &Value| v.as_array().cloned().unwrap_or_default();
-    let line = |label: &str, value: &str, more: &str| say!("  {label:<24}{value:>6}  {}", c("2", more));
-    let h = &d["help"];
-    say!("{}", c("1", "Is foreshell helping?"));
-    if int(&h["commands"]) > 0 {
-        say!("  {:<24}{}  {}", "typing saved", c("1;32", &format!("{:>6}", pct(&h["saved_pct"]))),
-            c("2", &format!("{} of {} characters since {}", num(&h["chars_saved"]), num(&h["chars_total"]), text(&h["since"], 10))));
-        if !h["saved_pct_week"].is_null() && !h["saved_pct_week_before"].is_null() {
-            line("  last 7 days", &pct(&h["saved_pct_week"]), &format!("{} in the 7 days before", pct(&h["saved_pct_week_before"])));
-        }
-        line("suggestions used", &pct(&h["accepted_pct"]), &format!("{} of {} commands", num(&h["accepted"]), num(&h["commands"])));
-        if int(&h["offered"]) > 0 {
-            line("first one was right", &pct(&h["offered_right_pct"]), &format!("{} of {} commands you typed", num(&h["offered_right"]), num(&h["offered"])));
-        }
-        if int(&h["right_but_typed"]) > 0 {
-            line("  but you typed it", &num(&h["right_but_typed"]), &format!("of those {}", num(&h["offered_right"])));
-        }
-        if int(&h["dismissed"]) > 0 {
-            line("dismissed", &num(&h["dismissed"]), &format!("most often  {}", text(&h["most_dismissed"][0][0], 60)));
-        }
-    } else {
-        say!("{}", c("2", "  Nothing measured yet. Use a new terminal tab for a while, then look again."));
-    }
-    if enough {
-        let b = best();
-        say!("\n{}", c("1", "Best case, if you took every right suggestion"));
-        line("foreshell", &pct(&b["saved_pct"]), &format!("typing saved, replaying your newest {} commands", util::commas(b["commands"].as_f64().unwrap_or(0.0) as i64)));
-        line("plain history completion", &pct(&b["plain_pct"]), "completing with the newest command that matches");
-    }
-    let missed = rows(&h["missed"]);
-    if !missed.is_empty() {
-        say!("\n{}", c("1", "Typed in full, because the first suggestion wasn't it"));
-    }
-    for r in &missed {
-        say!("  {:>5}×  {}", int(&r[1]), text(&r[0], 80));
-        let (cmd, prev) = (r[0].as_str().unwrap_or(""), r[2].as_str().unwrap_or(""));
-        // Braces and dots mean something else in a connection.
-        if !prev.is_empty() && ![cmd, prev].iter().any(|x| x.contains(['{', '}']) || x.contains(links::ANY)) {
-            say!("          {}", c("2", &format!("foreshell connections add {} {}", util::quote(prev), util::quote(cmd))));
-        }
-    }
-    let failing = rows(&d["failing"]);
-    if !failing.is_empty() {
-        say!("\n{}", c("1", "Keeps failing"));
-    }
-    let user = util::home_dir().to_string_lossy().into_owned();
-    for r in &failing {
-        let dir = r[3].as_str().unwrap_or("");
-        let dir = match dir.strip_prefix(&user) {
-            Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("~{rest}"),
-            _ => dir.to_owned(),
-        };
-        say!("  {:>2} of {:<3} {}  {}", int(&r[1]), int(&r[2]), text(&r[0], 60), c("2", &format!("in {dir}")));
-    }
-    let used = rows(&d["top_commands"]);
-    if !used.is_empty() {
-        say!("\n{}  {}", c("1", "Most used"), c("2", &format!("of {} commands since {}", num(&d["commands"]), text(&d["since"], 10))));
-    }
-    for r in &used {
-        let saved = if int(&r[2]) > 0 { format!("{} characters saved", num(&r[2])) } else { String::new() };
-        say!("  {:>5}×  {}  {}", num(&r[1]), text(&r[0], 60), c("2", &saved));
-    }
+    let d = stats::compute(&store.all()?, &store.usage()?, util::now(), top);
+    out(&if raw { pretty(&d) + "\n" } else { stats::page(&d, &c) });
     Ok(0)
 }
 

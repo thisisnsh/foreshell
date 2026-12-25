@@ -108,7 +108,7 @@ In zsh, `⌥→` or `Alt-F` accepts one word at a time. bash 3.2 can't tell fore
 shows the next command before you type.
 
 `foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. In
-connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how much typing you've saved, and what to improve.
+connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how many keystrokes you've saved, and what to teach it.
 
 ### Connections
 
@@ -223,7 +223,7 @@ variable that you name with `--key-env`.
 | `foreshell settings` | Shows or changes everything, including the history and the AI model |
 | `foreshell connections` | Shows or changes what is suggested after each command |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
-| `foreshell stats` | Typing saved, what it misses, what keeps failing |
+| `foreshell stats` | Keystrokes saved, and what to teach it |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
 | `foreshell install` | Sets up your shell |
 | `foreshell uninstall` | Removes it from your shell |
