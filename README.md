@@ -121,7 +121,7 @@ foreshell connections remove 2
 | `{user}/{repo}` | Parts of one argument |
 | `{files...}` | One or more arguments |
 | `...` | Anything or nothing, in the first command only |
-| `{message}` | A commit message written from your staged files, in the second command only |
+| `{message}` | A commit message written from your staged files, in the second command only. With nothing staged, you get the command up to there |
 | `{{a}}` | A literal `{a}` |
 
 Scores go from 0 to 100. The highest is suggested first, and 0 means never. A score you set stays

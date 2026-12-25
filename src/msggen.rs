@@ -35,6 +35,11 @@ fn staged_files(cwd: &str) -> Files {
     files
 }
 
+/// A command ran, so what's staged may be different now.
+pub fn forget_staged() {
+    util::lock(&CACHE).clear();
+}
+
 /// The repository in one line, for the AI: branch, staged and changed files.
 pub fn git_summary(cwd: &str) -> Option<String> {
     let out = git(cwd, &["status", "--porcelain=v1", "--branch"])?;

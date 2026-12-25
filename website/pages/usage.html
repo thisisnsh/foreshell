@@ -21,7 +21,7 @@ foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
 foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
 foreshell connections hide 'git push ...' 'git push --force'</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Write</th><th>To match</th></tr></thead><tbody>
-<tr><td class="m">{a}</td><td>One argument. Use any name you like.</td></tr><tr><td class="m">{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td class="m">{files...}</td><td>One or more arguments</td></tr><tr><td class="m">...</td><td>Anything or nothing, in the first command only</td></tr><tr><td class="m">{message}</td><td>A commit message written from your staged files, in the second command only</td></tr></tbody></table>
+<tr><td class="m">{a}</td><td>One argument. Use any name you like.</td></tr><tr><td class="m">{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td class="m">{files...}</td><td>One or more arguments</td></tr><tr><td class="m">...</td><td>Anything or nothing, in the first command only</td></tr><tr><td class="m">{message}</td><td>A commit message written from your staged files, in the second command only. With nothing staged, you get the command up to there.</td></tr></tbody></table>
 <p>Scores go from 0 to 100. The highest is suggested first, and 0 means never. A score you set stays exactly as you set it.</p></section>
 <section id="usage-settings"><h2>Settings</h2>
 <div class="code"><pre>foreshell settings

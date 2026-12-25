@@ -208,7 +208,13 @@ impl State {
         let mut best: IndexMap<String, (i64, i64)> = IndexMap::new(); // command: score, connection
         for link in &self.links.items {
             let Some(env) = prev.as_ref().and_then(|p| links::matches(&link.when, p, false)) else { continue };
-            if let Some(cmd) = links::usable(links::fill(&link.then, &env, &mut msg)) {
+            // Without staged files there's no message to write. Someone who asked for this command
+            // still gets it, up to the message.
+            let filled = links::fill(&link.then, &env, &mut msg).or_else(|| {
+                let cut = links::fill(&link.then, &env, &mut || Some("\u{1}".into())).filter(|_| link.score > 0)?;
+                cut.split_once('\u{1}').map(|(start, _)| start.to_owned())
+            });
+            if let Some(cmd) = links::usable(filled) {
                 let b = best.entry(cmd).or_insert((link.score, link.id));
                 if b.0 < link.score {
                     *b = (link.score, link.id);
@@ -327,6 +333,7 @@ impl Engine {
             duration_ms: int(ms),
             source: "live".into(),
         };
+        msggen::forget_staged();
         let mut st = lock(&self.st);
         let s = st.session(sid);
         let (points, shown) = (std::mem::take(&mut s.points), s.shown_next.take());
@@ -713,6 +720,30 @@ mod tests {
     }
 
     // -------------------------------------------------------- final scores
+    #[test]
+    fn your_commit_is_offered_with_or_without_staged_files() {
+        let (d, repo) = (Dir::new(), Dir::new());
+        let e = engine(&d, json!({}));
+        run(&e, "s", "/w", &["git add .", "git status", "git add .", "git status", "git add .", "git status"]);
+        put(&d, "git add ...", "git commit -m \"{message}\"", 100);
+        let cwd = repo.path().to_str().unwrap();
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(cwd).args(args).output().unwrap().status.success());
+        let offered = || {
+            e.record("t", "0", "1", cwd, "git add .");
+            let r = e.query(&json!({"sid": "t", "cwd": cwd}));
+            assert!(r["shown"] == true && r["candidates"][0]["score"] == 100);
+            r["candidates"][0]["cmd"].as_str().unwrap().to_owned()
+        };
+        git(&["init", "-q"]);
+        assert_eq!(offered(), "git commit -m \""); // nothing to write about, so that part is yours
+        std::fs::write(repo.path().join("a.py"), "").unwrap();
+        git(&["add", "."]);
+        assert_eq!(offered().to_lowercase(), "git commit -m \"add a.py\"");
+        std::fs::write(repo.path().join("b.py"), "").unwrap();
+        git(&["add", "."]); // right after, so not from what was remembered
+        assert_eq!(offered().to_lowercase(), "git commit -m \"add a.py and b.py\"");
+    }
+
     #[test]
     fn the_number_you_set_is_the_number_that_counts() {
         let d = Dir::new();
