@@ -1,69 +1,121 @@
-90 | mkdir {dir} | cd {dir}
-90 | git clone https://{host}/{user}/{repo}.git | cd {repo}
-90 | git clone https://{host}/{user}/{repo} | cd {repo}
-90 | git clone {login}:{user}/{repo}.git | cd {repo}
-90 | git clone {url} {dir} | cd {dir}
-85 | git init | git add .
-90 | git add ... | git commit -m "{message}"
-20 | git add ... | git status
-40 | git commit ... | git push
+85 | mkdir {dir} | cd {dir}
+80 | git clone https://{host}/{user}/{repo}.git | cd {repo}
+80 | git clone https://{host}/{user}/{repo} | cd {repo}
+80 | git clone {login}:{user}/{repo}.git | cd {repo}
+80 | git clone {url} {dir} | cd {dir}
+45 | git init | git add .
+85 | git add ... | git commit -m "{message}"
+10 | git add ... | git status
+35 | git commit ... | git push
 20 | git commit ... | git status
-85 | git checkout -b {branch} | git push -u origin {branch}
-85 | git switch -c {branch} | git push -u origin {branch}
-20 | git checkout {branch} | git pull
-20 | git switch {branch} | git pull
-35 | git fetch ... | git pull
 20 | git status | git add .
 20 | git status | git diff
 20 | git diff ... | git add .
+15 | git checkout -b {branch} | git push -u origin {branch}
+15 | git switch -c {branch} | git push -u origin {branch}
+45 | git checkout main | git pull
+45 | git checkout master | git pull
+45 | git switch main | git pull
+45 | git switch master | git pull
+15 | git checkout {branch} | git status
+15 | git switch {branch} | git status
+25 | git fetch ... | git pull
 25 | git stash | git pull
-40 | git merge ... | git push
-15 | git push ... | gh pr create
+25 | git merge ... | git push
+25 | git reset ... | git status
+70 | git remote add {name} {url} | git push -u {name} main
+75 | git tag {tag} | git push origin {tag}
+75 | git tag -a {tag} ... | git push origin {tag}
+10 | git push ... | gh pr create
 80 | gh repo clone {user}/{repo} | cd {repo}
-70 | gh pr create ... | gh pr view --web
-80 | npm init ... | npm install
-80 | npm install | npm run dev
-20 | npm install {pkg...} | npm run dev
+70 | gh repo create {repo} ... --clone | cd {repo}
+50 | gh pr create ... | gh pr view --web
+40 | gh auth login ... | gh auth status
+25 | npm init ... | npm install
+45 | npm install | npm run dev
+10 | npm install {pkg...} | npm run dev
 25 | npm run build | npm start
-15 | npm test | git add .
-80 | pnpm install | pnpm dev
-80 | yarn install | yarn dev
-80 | yarn | yarn dev
-80 | bun install | bun run dev
-80 | npx create-next-app@latest {app} | cd {app}
-80 | npx create-next-app {app} | cd {app}
-90 | python -m venv {env} | source {env}/bin/activate
-90 | python3 -m venv {env} | source {env}/bin/activate
-90 | uv venv | source .venv/bin/activate
+10 | npm test | git add .
+45 | pnpm install | pnpm dev
+45 | yarn install | yarn dev
+45 | yarn | yarn dev
+45 | bun install | bun run dev
+80 | npx create-next-app@latest {app} ... | cd {app}
+80 | npx create-next-app {app} ... | cd {app}
+80 | npm create {kit} {app} ... | cd {app}
+80 | pnpm create {kit} {app} ... | cd {app}
+85 | python -m venv {env} | source {env}/bin/activate
+85 | python3 -m venv {env} | source {env}/bin/activate
+85 | virtualenv {env} | source {env}/bin/activate
+85 | uv venv | source .venv/bin/activate
+85 | uv venv {env} | source {env}/bin/activate
 80 | uv init {app} | cd {app}
-80 | source {env}/bin/activate | pip install -r requirements.txt
+50 | source {env}/bin/activate | pip install -r requirements.txt
+85 | conda create -n {env} ... | conda activate {env}
+85 | conda create --name {env} ... | conda activate {env}
+80 | django-admin startproject {app} | cd {app}
+80 | rails new {app} ... | cd {app}
+80 | flutter create {app} | cd {app}
 80 | cargo new {app} | cd {app}
-80 | cargo build | cargo run
+50 | cargo build | cargo run
 25 | cargo check | cargo test
-70 | go mod init ... | go mod tidy
+35 | go mod init ... | go mod tidy
 25 | go build ... | go test ./...
 25 | make | make test
 80 | cmake -B {dir} ... | cmake --build {dir}
+65 | cmake .. | make
 80 | ./configure ... | make
-90 | docker build -t {tag} ... | docker run --rm -it {tag}
-80 | docker compose up -d ... | docker compose logs -f
-75 | docker compose up -d ... | docker compose ps
-70 | docker pull {image} | docker run --rm -it {image}
+75 | docker build -t {tag} ... | docker run --rm -it {tag}
+60 | docker build {dir} -t {tag} | docker run --rm -it {tag}
+50 | docker compose up -d ... | docker compose logs -f
+40 | docker compose up -d ... | docker compose ps
+65 | docker compose build ... | docker compose up -d
+70 | docker compose pull ... | docker compose up -d
+35 | docker compose down | docker compose up -d
+60 | docker pull {image} | docker run --rm -it {image}
+65 | docker run -d --name {name} ... | docker logs -f {name}
 25 | docker ps ... | docker logs -f
-70 | kubectl apply ... | kubectl get pods
+65 | kubectl apply ... | kubectl get pods
+80 | kubectl rollout restart {what} | kubectl rollout status {what}
+80 | kubectl rollout restart {kind} {name} | kubectl rollout status {kind} {name}
+40 | kubectl config use-context ... | kubectl get pods
 25 | kubectl get pods | kubectl logs -f
-80 | terraform init | terraform plan
-80 | terraform plan | terraform apply
-80 | brew update | brew upgrade
+80 | helm repo add ... | helm repo update
+75 | terraform init | terraform plan
+55 | terraform validate | terraform plan
+40 | terraform plan | terraform apply
+75 | sudo systemctl restart {service} | sudo systemctl status {service}
+75 | sudo systemctl start {service} | sudo systemctl status {service}
+60 | sudo systemctl enable {service} | sudo systemctl start {service}
+60 | sudo nginx -t | sudo systemctl reload nginx
+75 | brew update | brew upgrade
 60 | brew search {name} | brew install {name}
-80 | sudo apt update | sudo apt upgrade
-80 | sudo apt-get update | sudo apt-get upgrade
-80 | tar -xzf {name}.tar.gz | cd {name}
-80 | tar -xf {name}.tar.gz | cd {name}
-70 | unzip {name}.zip | cd {name}
-40 | touch {file} | code {file}
-70 | chmod +x {file} | ./{file}
-80 | ssh-keygen ... | cat ~/.ssh/id_ed25519.pub
-60 | ollama pull {model} | ollama run {model}
+75 | sudo apt update | sudo apt upgrade
+75 | sudo apt-get update | sudo apt-get upgrade
+65 | tar -xzf {name}.tar.gz | cd {name}
+65 | tar -xf {name}.tar.gz | cd {name}
+65 | tar -xvf {name}.tar.gz | cd {name}
+65 | tar -xzvf {name}.tar.gz | cd {name}
+65 | tar xzf {name}.tar.gz | cd {name}
+65 | tar xf {name}.tar.gz | cd {name}
+65 | tar xvf {name}.tar.gz | cd {name}
+65 | tar xzvf {name}.tar.gz | cd {name}
+65 | unzip {name}.zip | cd {name}
+35 | touch {file} | code {file}
+80 | chmod +x ./{file} | ./{file}
+75 | chmod +x {name}.{type} | ./{name}.{type}
+80 | vim ~/.zshrc | source ~/.zshrc
+80 | nvim ~/.zshrc | source ~/.zshrc
+80 | nano ~/.zshrc | source ~/.zshrc
+80 | vim ~/.bashrc | source ~/.bashrc
+80 | nvim ~/.bashrc | source ~/.bashrc
+80 | nano ~/.bashrc | source ~/.bashrc
+45 | code ~/.zshrc | source ~/.zshrc
+80 | ssh-copy-id {host} | ssh {host}
+55 | ssh-keygen ... | cat ~/.ssh/id_ed25519.pub
+50 | aws configure | aws sts get-caller-identity
+45 | tmux ls | tmux attach
+45 | crontab -e | crontab -l
+75 | ollama pull {model} | ollama run {model}
 15 | cd ... | ls
 10 | ls | cd ..

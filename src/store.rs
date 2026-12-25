@@ -186,8 +186,19 @@ impl Store {
         lock(&self.db).query_row("SELECT MIN(ts) FROM events WHERE source='live'", [], |r| r.get(0))
     }
 
-    pub fn delete_source(&self, source: &str) -> Res<usize> {
-        lock(&self.db).execute("DELETE FROM events WHERE source=?", [source])
+    /// Swap what was read from the shell's history for `evs`. Before `ts` they also cover what
+    /// was picked up from that file later.
+    pub fn replace_import(&self, evs: &[Event], ts: f64) -> Res<()> {
+        lock(&self.db).execute("DELETE FROM events WHERE source='import' OR (source='file' AND ts < ?)", [ts])?;
+        self.add_many(evs)
+    }
+
+    /// Forget every command, and don't pick older ones up from the shell's history file.
+    pub fn start_over(&self, now: f64) -> Res<()> {
+        lock(&self.db).execute("DELETE FROM events", [])?;
+        self.set_mark(now)?;
+        self.flush();
+        Ok(())
     }
 
     /// Delete the commands that contain `text`.

@@ -15,7 +15,7 @@ Website: [foreshell.dev](https://foreshell.dev)
 
 * **Suggests the next step.** Make a folder and it offers to enter it. Stage files and it writes the
   commit message.
-* **Learns from every tab.** It starts from the history you already have, then learns from each
+* **Learns from every tab.** It starts with common connections, then learns from each
   command in every tab. New to the terminal? Common commands are built in until it knows yours.
 * **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
   `←` to dismiss them all. In bash, press `→` again.
@@ -47,7 +47,8 @@ When it finishes, open a new tab and start typing. To see what works and how to 
 foreshell is ready
 
 ✓  zsh       ready
-✓  history   learned from your commands
+✓  history   starts with common commands, learns as you go
+             to use your shell history too  foreshell learn
 ○  AI        off, Apple Intelligence is off
              turn it on in System Settings > Apple Intelligence & Siri
              then run  foreshell check
@@ -61,8 +62,10 @@ program.
 1. Puts the program in `~/.foreshell/bin`, with a link to it in `~/.local/bin`. Homebrew keeps it in its
    own folder instead.
 2. Adds a short, marked block to `~/.zshrc`, or to your bash startup files.
-3. Learns from your existing shell history, skipping anything that looks like a secret.
-4. Starts a small background process that answers your shell.
+3. Starts a small background process that answers your shell.
+
+It reads your existing shell history only if you ask it to, with `foreshell learn` or in
+`foreshell settings`.
 
 If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps
 working as before.
@@ -128,6 +131,31 @@ Scores go from 0 to 100. The highest is suggested first, and 0 means never. A sc
 exactly as you set it. Your own connections are in `~/.foreshell/connections.json`, which you can also
 edit by hand.
 
+### Where it starts from
+
+foreshell starts with built-in connections for common commands. It learns from every command you run,
+and their scores follow what you really do. You can change what it starts from at any time, here or in
+`foreshell settings`:
+
+```sh
+foreshell learn     # learn from your shell history too, or read it again
+foreshell reset     # forget what it learned and start over with the built-in connections
+```
+
+`learn` skips anything that looks like a secret. `reset` keeps your own connections, your settings and
+your shell's history file.
+
+To take your connections to another computer, or share them:
+
+```sh
+foreshell connections export my-connections.json
+foreshell connections import my-connections.json
+```
+
+The file has your own connections and the ones foreshell learned. It leaves out web addresses, ids and
+your folders in the learned ones, but look through it before you share it. Importing adds to what's
+there. Where both have the same connection, the score in the file counts.
+
 ### Settings
 
 ```sh
@@ -143,7 +171,7 @@ foreshell settings list always      # change one
 | `dismiss` | left | The key that dismisses suggestions: `left`, `left-left` (twice), `esc` or `esc-esc` (twice). zsh only. In vi mode, `esc` only closes the options |
 | `next` | on | Suggests the next command before you type |
 | `cutoff` | 30% | How sure it has to be to do that |
-| `starters` | on | Built-in suggestions, until it knows yours |
+| `starters` | on | Built-in connections and commands |
 | `all-tabs` | on | Also learns from tabs without foreshell, through your history file |
 | `ai-context` | session | What the AI sees: this session, your `recent` 10 commands, or `none` |
 | `ai-screen` | off | Also shows the AI what's on the screen, only inside tmux |
@@ -174,10 +202,12 @@ variable that you name with `--key-env`.
 | `foreshell settings` | Shows or changes settings |
 | `foreshell stats` | Typing saved, most used commands, what fails |
 | `foreshell connections` | Shows or changes connections |
+| `foreshell learn` | Learns from your shell history too |
+| `foreshell reset` | Forgets what it learned and starts over |
 | `foreshell llm` | Chooses, tests or turns off the AI model |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
 | `foreshell eval` | Measures it on your own history |
-| `foreshell train` | Learns the ranking again from your history |
+| `foreshell train` | Learns the ranking again from the recorded commands |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
 | `foreshell uninstall` | Removes it from your shell |
 
@@ -193,7 +223,9 @@ variable that you name with `--key-env`.
 * **Never stored:** commands that start with a space, commands with more than one line, and commands
   that look like they contain a password, token or key. No filter catches everything, so start a
   private command with a space.
-* **Delete:** `foreshell forget "text"` deletes matching commands, and `foreshell uninstall --purge`
+* **Your shell history** is read only when you ask, with `foreshell learn`. `all-tabs` also picks up new
+  commands from that file.
+* **Delete:** `foreshell forget "text"` deletes matching commands, `foreshell reset` all of them, and `foreshell uninstall --purge`
   deletes everything. Your shell keeps its own history file.
 
 ## Help
@@ -266,7 +298,7 @@ Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
 In `src/`: `shellparse.rs` (lexer, templates), `model.rs` (ranker), `train.rs` (replay, eval),
 `links.rs` (connections), `starters.rs` (built-in ones), `board.rs` (all options with their scores),
-`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history),
+`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history), `know.rs` (learning from history, starting over, export and import),
 `stats.rs`, `menu.rs` (settings and connections in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 

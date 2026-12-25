@@ -370,6 +370,21 @@ impl Links {
         Ok(self.items[i].clone())
     }
 
+    /// Add many at once. One that's there already gets the new score.
+    pub fn merge(&mut self, rows: &[(String, String, i64)]) -> Result<(), Problem> {
+        self.writable()?;
+        for (when, then, score) in rows {
+            match self.items.iter_mut().find(|x| x.when == *when && x.then == *then) {
+                Some(x) => x.score = *score,
+                None => {
+                    let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
+                    self.items.push(Link { id, when: when.clone(), then: then.clone(), score: *score });
+                }
+            }
+        }
+        self.save()
+    }
+
     pub fn remove(&mut self, id: i64) -> Result<Link, Problem> {
         self.writable()?;
         let i = self.index(id)?;
@@ -442,6 +457,16 @@ pub struct Learned {
     pub example: String,
 }
 
+/// Is one a single slip of the finger away from the other?
+fn slip(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let (x, y) = (&a[same..], &b[same..]);
+    a != b && a.len().min(b.len()) > 3
+        && (x.get(1..) == y.get(1..) && !x.is_empty() || x.get(1..) == Some(y) || Some(x) == y.get(1..)
+            || (x.len() > 1 && y.len() > 1 && x[0] == y[1] && x[1] == y[0] && x[2..] == y[2..]))
+}
+
 pub fn learned(transitions: &[(String, String, u32)], min_count: u32) -> Vec<Learned> {
     let mut pairs: IndexMap<(String, String), (u32, String, String)> = IndexMap::new();
     let mut totals: HashMap<String, u32> = HashMap::new();
@@ -454,8 +479,14 @@ pub fn learned(transitions: &[(String, String, u32)], min_count: u32) -> Vec<Lea
         *p = (p.0 + k, hd.clone(), prev.clone());
         *totals.entry(hd).or_default() += k;
     }
+    // "git sttaus", then "git status": worth suggesting, but not a habit to show.
+    let typo = |p: &str, cmd: &str| {
+        let (hd, seen) = (sp::head(cmd), |h: &str| totals.get(h).copied().unwrap_or(0));
+        slip(p, &hd) && seen(p) <= 5 && seen(&hd) >= 10 * seen(p)
+    };
     let mut out: Vec<Learned> = pairs
         .into_iter()
+        .filter(|((_, then), p)| !typo(&p.1, then))
         .filter(|(_, p)| p.0 >= min_count)
         .map(|((when, then), (count, hd, example))| {
             let score = (100.0 * count as f64 / totals[&hd] as f64).round_ties_even() as i64;
@@ -473,6 +504,19 @@ pub fn usable(cmd: Option<String>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typos_are_not_habits() {
+        for (a, b) in [("git sttaus", "git status"), ("git statys", "git status"), ("git statu", "git status"), ("bfdl", "bdfl"), ("git status", "git statuss")] {
+            assert!(slip(a, b), "{a} {b}");
+        }
+        for (a, b) in [("cd", "cp"), ("git push", "git pull"), ("git status", "git status"), ("status", "git status"), ("mkdir", "rmdir")] {
+            assert!(!slip(a, b), "{a} {b}");
+        }
+        let t = |a: &str, b: &str, n| (a.to_string(), b.to_string(), n);
+        let l = learned(&[t("git sttaus", "git status", 2), t("git status", "git diff", 40)], 2);
+        assert_eq!(l.iter().map(|l| l.when.as_str()).collect::<Vec<_>>(), ["git status"]);
+    }
 
     fn try_it(when: &str, then: &str, prev: &str) -> Option<String> {
         suggest(when, then, prev, &mut || Some("update readme".into()))

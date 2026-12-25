@@ -22,6 +22,9 @@ def main():
     (home / "config.json").write_text(json.dumps({"llm": {"enabled": False}}))
     env = dict(os.environ, TERM="xterm-256color", FORESHELL_HOME=str(home), LANG="en_US.UTF-8", PS1="$ ")
     env.pop("ENV", None)
+    env.pop("HISTFILE", None)
+    env["HOME"] = str(home)  # its shell history is read below
+    (home / ".zsh_history").write_text("".join(f": {1700000000 + i}:0;{c}\n" for i, c in enumerate(["make lint", "make ship"] * 6)))
     t = Term(["/bin/sh"], env, str(home))
     t.pump(0.5)
     ok = True
@@ -60,6 +63,38 @@ def main():
     t.send(DOWN + ENTER + "mkdir photos" + ENTER, 0.6)
     ok &= check("trying a command", "cd photos" in screen("try"))
     t.send(ESC, 0.2)
+    t.send("\t", 0.3)
+    row = lambda name: next((l for l in t.lines() if name in l), "")
+    ok &= check("history isn't read without asking", "not read yet" in row("Learn from your history"), row("Learn from"))
+
+    def pick(name):
+        t.send("\x1b[H", 0.1)
+        for _ in range(20):
+            if row(name).strip().startswith("›"):
+                break
+            t.send(DOWN, 0.05)
+        t.send(ENTER, 0.3)
+
+    pick("Learn from your history")
+    t.send("y", 3)
+    ok &= check("it learns from history when asked", "Learned from 12 commands" in screen("learned") and "12 commands read" in row("Learn from your"))
+    guess = lambda: subprocess.run([BIN, "predict", "--after", "make lint"], env=env, capture_output=True, text=True).stdout
+    ok &= check("and suggests from it", "make ship" in guess(), guess())
+    pick("Export connections")
+    t.send(ENTER, 0.6)
+    saved = home / "foreshell-connections.json"
+    ok &= check("connections are exported", saved.exists() and "Exported 0 of your own" in screen("exported"))
+    pick("Start over")
+    t.send("y", 2)
+    ok &= check("starting over forgets it", "Started over" in screen("started over") and "make ship" not in guess(), guess())
+    data = json.loads(saved.read_text())
+    data["yours"].append({"when": "zip {a}", "then": "unzip {a}", "score": 60})
+    data["learned"].append({"when": "make lint", "then": "make ship", "score": 88})
+    saved.write_text(json.dumps(data))
+    pick("Import connections")
+    t.send(ENTER, 2)
+    ok &= check("connections are imported", "Imported 1 of your own" in screen("imported") and mine() == [("zip {a}", "unzip {a}", 60)])
+    ok &= check("and used at once", "make ship" in guess(), guess())
     t.send(ESC, 0.5)
     # pyte has no second page, so look at what was asked of the terminal
     left = lambda: t.raw.count(b"\x1b[?1049h") == t.raw.count(b"\x1b[?1049l") == t.raw.count(b"\x1b[?7h\x1b[?25h")

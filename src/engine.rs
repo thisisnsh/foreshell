@@ -5,7 +5,8 @@ use crate::model::{Cand, Context, Mode, Model, Weights, LLM};
 use crate::providers::{self, Provider, Question};
 use crate::store::{self, is_sensitive, is_usable, Event, Store, Usage};
 use crate::util::{self, lock, log, now};
-use crate::{msggen, shellparse, starters};
+use crate::starters::Templates;
+use crate::{msggen, starters};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
@@ -61,6 +62,7 @@ struct State {
     model: Model,
     sessions: HashMap<String, Session>,
     links: Links,
+    templates: Templates,
     timeline: VecDeque<Event>, // every tab, in order
     dirty: u32,
 }
@@ -122,6 +124,9 @@ impl State {
 
     fn learn(&mut self, ev: Event) {
         let st = self.sessions.entry(ev.session.clone()).or_default();
+        if let Some(prev) = st.history.back() {
+            self.templates.observe(&prev.cmd, &ev.cmd);
+        }
         self.model.observe(&ev, &last_n(&st.history, CTX_LEN));
         st.history.push_back(ev.clone());
         if st.history.len() > 64 {
@@ -160,7 +165,7 @@ impl State {
     /// Give every option its final score (0-100) and put the highest first.
     ///
     /// * learned: foreshell's confidence in its best idea, and proportionally less for the rest
-    /// * starters: their score, fading with experience
+    /// * starters: how often they are right, from a first guess to what this person does
     /// * the person's connections: exactly the score they set; 0 removes the option
     fn decide(&mut self, cfg: &Cfg, ctx: &Context, cands: Vec<Cand>) -> Decision {
         let buf = ctx.buffer.as_str();
@@ -186,10 +191,8 @@ impl State {
         };
         if cfg.starters {
             if let Some(prev) = &prev {
-                let seen = self.model.rules.get(&shellparse::head(prev)).map_or(0, |r| r.total);
-                for (cmd, link) in starters::after(prev, &mut msg) {
+                for (cmd, score) in self.templates.after(prev, &mut msg) {
                     if fits(&cmd) {
-                        let score = link.score as f64 * starters::strength(seen);
                         let c = all.entry(cmd).or_insert_with_key(|k| new(k, "starter"));
                         if score > c.last {
                             (c.last, c.source) = (score, "starter");
@@ -293,6 +296,7 @@ impl Engine {
             model: Model::new(Weights::load(&home.weights())),
             sessions: HashMap::new(),
             links: Links::open(&home.links()),
+            templates: Templates::open(&home),
             timeline: VecDeque::new(),
             dirty: 0,
         };
@@ -712,7 +716,7 @@ mod tests {
     fn starters_fade_as_habits_form() {
         let d = Dir::new();
         let e = engine(&d, json!({}));
-        assert_eq!(after(&e, "mkdir x", "").0[0], ("cd x".into(), 90));
+        assert_eq!(after(&e, "mkdir x", "").0[0], ("cd x".into(), 85));
         for i in 0..40 {
             run(&e, "s", "/w", &[&format!("mkdir d{i}"), "code ."]);
         }
@@ -849,7 +853,7 @@ mod tests {
         let t = |a: &str, b: &str, k| (a.to_owned(), b.to_owned(), k);
         let rows = links::learned(&[t("git add a.py", "git commit -m \"x\"", 1), t("git add b.py", "git push", 2)], 1);
         let finals = |c: &[String]| e.query(&json!({"after": c}))["after"].as_array().cloned();
-        let groups = board::build(&rows, &Links::open(&d.home().links()).items, true, &finals);
+        let groups = board::build(&rows, &Links::open(&d.home().links()).items, &Templates::open(&d.home()).all, &finals);
         // `git add {f}` and `git add ...` are the same kind of command
         let add: Vec<_> = groups.iter().filter(|g| g["when"].as_str().unwrap().starts_with("git add")).collect();
         assert_eq!(add.len(), 1);

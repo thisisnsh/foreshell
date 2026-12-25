@@ -35,7 +35,7 @@ pub static SETTINGS: [Setting; 11] = [
         Choice(&[("left", "When I press ←"), ("left-left", "When I press ← twice"), ("esc", "When I press Esc"), ("esc-esc", "When I press Esc twice")])),
     s(MAIN, "next", "suggestions.next", "Suggest the next command", "Before you type anything", Switch),
     s(MAIN, "cutoff", "min_confidence_next", "Only when at least this sure", "Applies before you type anything", Percent),
-    s(MAIN, "starters", "suggestions.starters", "Starter suggestions", "Common commands, until foreshell knows yours", Switch),
+    s(MAIN, "starters", "suggestions.starters", "Starter suggestions", "Built-in connections and commands", Switch),
     s(MAIN, "all-tabs", "suggestions.all_tabs", "Learn from every tab", "Also from tabs and shells without foreshell, through your history file", Switch),
     s(AI, "ai-context", "llm.context", "What the AI sees", "More gives better suggestions",
         Choice(&[("session", "Everything you ran in this tab"), ("recent", "Your last 10 commands"), ("none", "Only what you're typing")])),

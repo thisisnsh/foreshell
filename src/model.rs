@@ -199,8 +199,8 @@ impl Model {
     // ---------------------------------------------------------------- learn
     pub fn observe(&mut self, ev: &Event, prev: &[Event]) {
         let cmd = ev.cmd.as_str();
-        if !is_usable(cmd) {
-            return;
+        if !is_usable(cmd) || ev.exit == Some(127) {
+            return; // 127: there's no such command, so it's a typo or something not installed
         }
         self.n += 1;
         self.sorted.insert(cmd.to_owned());

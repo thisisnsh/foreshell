@@ -3,7 +3,7 @@
 //! One group per kind of command. Its options come from the person, from what was learned and
 //! from the starters. Each has the score that really decides, and the highest is offered.
 use crate::links::{self, Learned, Link};
-use crate::{shellparse, starters};
+use crate::shellparse;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -44,7 +44,7 @@ struct Group {
     options: Vec<Row>,
 }
 
-pub fn build(learned: &[Learned], mine: &[Link], use_starters: bool, finals: Finals) -> Vec<Value> {
+pub fn build(learned: &[Learned], mine: &[Link], templates: &[Link], finals: Finals) -> Vec<Value> {
     let own = |x: &Link, kind, id| Row {
         when: x.when.clone(),
         then: x.then.clone(),
@@ -62,9 +62,7 @@ pub fn build(learned: &[Learned], mine: &[Link], use_starters: bool, finals: Fin
             rows.push(Row { when, then, kind: "learned", id: None, count: l.count, score: l.score, example });
         }
     }
-    if use_starters {
-        rows.extend(starters::CONNECTIONS.iter().filter(|x| !have.contains(&(x.when.clone(), x.then.clone()))).map(|x| own(x, "starter", None)));
-    }
+    rows.extend(templates.iter().filter(|x| !have.contains(&(x.when.clone(), x.then.clone()))).map(|x| own(x, "starter", None)));
     // Two templates that match each other's example describe the same kind of command.
     let mut groups: Vec<Group> = vec![];
     let mut by_head: HashMap<String, Vec<usize>> = HashMap::new();

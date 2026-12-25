@@ -5,8 +5,8 @@
 #   ./install.sh                                         from a checkout: builds it with Rust
 #
 # Puts the program in ~/.foreshell/bin, links it into ~/.local/bin, then runs
-# `foreshell install`, which adds a block to your shell's startup file, learns from your
-# shell history and starts the background process. Undo with `foreshell uninstall`.
+# `foreshell install`, which adds a block to your shell's startup file and starts
+# the background process. Undo with `foreshell uninstall`.
 #
 #   FORESHELL_VERSION=0.2.0   install that release instead of the latest
 #   FORESHELL_URL=...         get the archive from another address (a folder of them)

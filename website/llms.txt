@@ -1,6 +1,6 @@
 # foreshell
 
-> foreshell predicts the user's next terminal command and shows it as grey text in zsh, or as a dim line above the prompt in bash. It learns from their shell history, on their computer. Open source, MIT license.
+> foreshell predicts the user's next terminal command and shows it as grey text in zsh, or as a dim line above the prompt in bash. It learns from the commands they run, on their computer. Open source, MIT license.
 
 ## Install
 
@@ -21,7 +21,6 @@ Or, if the user prefers Homebrew:
 What it changes:
 - Puts the program in `~/.foreshell/bin` and links it into `~/.local/bin`. Homebrew keeps it in its own folder.
 - Adds a marked block to `~/.zshrc`, or to the bash startup files.
-- Reads the existing shell history, skipping commands that look like they contain secrets.
 - Stores its data in `~/.foreshell` and starts a background process for this user.
 - If zsh-autosuggestions is installed, it is paused while foreshell runs.
 
@@ -34,6 +33,9 @@ Then run `foreshell check`. If the command isn't found, use `~/.foreshell/bin/fo
 - bash 3.2, the one in macOS: Ctrl-] accepts.
 - `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
 - `foreshell connections add 'mkdir {a}' 'cd {a}' --score 95` adds a suggestion.
+- `foreshell learn` also learns from the existing shell history, skipping commands that look like they contain secrets. It isn't read otherwise, so ask the user first.
+- `foreshell reset` forgets what was learned and starts over with the built-in connections. Ask the user first.
+- `foreshell connections export FILE` and `foreshell connections import FILE` move connections between computers.
 - `foreshell llm use ollama MODEL` chooses an AI model. `foreshell llm disable` turns AI off.
 - `foreshell uninstall` removes it from the shell. Adding `--purge` also deletes everything it learned, so ask the user first.
 

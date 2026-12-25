@@ -181,13 +181,17 @@ pub fn run(home: &Home, shell: Option<&str>, actual: &str) -> Vec<Row> {
     let mut rows = vec![check_shell(home, shell, actual)];
     rows.extend(other_copy());
     if daemon::start(home) {
-        let n = Store::open(&home.db()).and_then(|s| s.count(None)).unwrap_or(0);
+        let store = Store::open(&home.db());
+        let n = store.as_ref().map_or(0, |s| s.count(None).unwrap_or(0));
+        let read = store.as_ref().map_or(0, |s| s.count(Some("import")).unwrap_or(0)) > 0;
+        let learn = format!("{} learn", me(home));
+        let more: &[(&str, &str)] = if read { &[] } else { &[("to use your shell history too", &learn)] };
         let text = match n {
-            0 => "starting fresh, learns as you go".into(),
+            0 => "starts with common commands, learns as you go".into(),
             1 => "learned from 1 command".into(),
             _ => format!("learned from {} commands", util::commas(n)),
         };
-        rows.push(row("history", Level::Ok, text, &[]));
+        rows.push(row("history", Level::Ok, text, more));
     } else {
         rows.push(row("daemon", Level::Bad, "didn't start", &[("see why", &format!("cat {}", home.log().display()))]));
     }

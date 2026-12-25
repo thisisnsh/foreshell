@@ -4,6 +4,7 @@ mod check;
 mod config;
 mod daemon;
 mod engine;
+mod know;
 mod links;
 mod menu;
 mod model;
@@ -64,21 +65,24 @@ enum LinkDo {
     Set,
     Hide,
     Remove,
+    Export,
+    Import,
 }
 
 #[derive(Subcommand)]
 enum Cmd {
-    /// Set up your shell, learn from your history and start
+    /// Set up your shell and start
     Install {
         #[arg(long)]
         shell: Option<Shells>,
         /// Don't ask before changing startup files
         #[arg(short, long)]
         yes: bool,
-        #[arg(long)]
-        no_import: bool,
-        #[arg(long)]
-        reimport: bool,
+        /// Learn from your shell history too, or read it again
+        #[arg(long, alias = "reimport")]
+        history: bool,
+        #[arg(long, hide = true)]
+        no_import: bool, // from when it was read without asking
         #[arg(long)]
         no_train: bool,
     },
@@ -145,10 +149,17 @@ enum Cmd {
     },
     /// Delete every recorded command that contains TEXT
     Forget { text: String },
-    /// Read your shell history again
-    Import {
+    /// Learn from your shell history too, or read it again
+    #[command(alias = "import")]
+    Learn {
+        /// Read this history file, instead of your shell's
         #[arg(long)]
         file: Option<PathBuf>,
+    },
+    /// Forget what was learned, and start over with the built-in connections
+    Reset {
+        #[arg(short, long)]
+        yes: bool,
     },
     /// Learn the ranking again from your history
     Train {
@@ -243,7 +254,7 @@ fn detect(arg: Option<Shells>) -> Vec<&'static str> {
     }
 }
 
-fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, reimport: bool, learn: bool) -> Done {
+fn install(home: &Home, shell: Option<Shells>, yes: bool, history: bool, learn: bool) -> Done {
     let shells = detect(shell);
     if shells.is_empty() {
         say!("\n  {}  foreshell works in zsh and bash, and your shell is {}", c("31", "✗"), login_shell());
@@ -257,7 +268,7 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, reimport
         }
     }
     if tty() {
-        out(&c("2", "\n  Learning from your history..."));
+        out(&c("2", "\n  Setting up..."));
     }
     let work = || -> Result<(), Box<dyn Error>> {
         home.ensure();
@@ -268,11 +279,11 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, reimport
         }
         daemon::stop(home); // it may be an older version, with the database open
         let store = Store::open(&home.db())?;
-        if import && (store.count(Some("import"))? == 0 || reimport) {
-            read_histories(&store, None)?;
+        if history {
+            know::read_histories(&store, None)?;
         }
         if learn {
-            learn_ranking(home, &store, 2)?;
+            know::rank(home, &store, 2)?;
         }
         daemon::start(home);
         Ok(())
@@ -346,41 +357,50 @@ fn uninstall(home: &Home, purge: bool) -> Done {
 
 // ------------------------------------------------------------------ learning
 /// Returns a line about each file that was read.
-fn read_histories(store: &Store, file: Option<&Path>) -> Result<Vec<String>, Box<dyn Error>> {
-    let files = match file {
-        Some(f) if !f.is_file() => return Err(format!("there is no file {}", f.display()).into()),
-        Some(f) => vec![(if f.to_string_lossy().contains("bash") { "bash" } else { "zsh" }, f.to_owned())],
-        None => store::default_history_files(),
-    };
-    if files.is_empty() {
-        return Ok(vec![]);
+/// The background process has to be stopped while this changes what it knows.
+fn paused<T>(home: &Home, work: impl FnOnce() -> T) -> T {
+    let running = daemon::pid(home).is_some();
+    daemon::stop(home);
+    let done = work();
+    if running {
+        daemon::restart(home); // another tab may have started it meanwhile, with the old data
     }
-    store.delete_source("import")?;
-    let before = store.first_live_ts()?;
-    if before.is_none() && file.is_none() {
-        store.delete_source("file")?; // the whole history is read again below
-        store.set_mark(util::now())?;
-    }
-    let mut said = vec![];
-    for (kind, path) in files {
-        let entries = store::read_history(kind, &path);
-        let end = path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        let evs = store::history_to_events(&entries, before, end.map_or_else(util::now, |d| d.as_secs_f64()), "import", "import");
-        store.add_many(&evs)?;
-        let skipped = c("2", &format!("({} skipped: secrets, multi-line, private)", entries.len() - evs.len()));
-        said.push(format!("imported {} commands from {} {skipped}", evs.len(), setup::tilde(&path)));
-    }
-    Ok(said)
+    done
 }
 
-fn learn_ranking(home: &Home, store: &Store, passes: u32) -> Result<Option<(usize, u64)>, Box<dyn Error>> {
-    let events = store.all()?;
-    if events.is_empty() {
-        return Ok(None);
+fn learn(home: &Home, file: Option<&Path>) -> Done {
+    if tty() {
+        out(&c("2", "Learning from your history..."));
     }
-    let model = train::train(&events, passes);
-    model.save_weights(&home.weights())?;
-    Ok(Some((events.len(), model.updates)))
+    let found = paused(home, || know::learn(home, file));
+    if tty() {
+        out("\r\x1b[K");
+    }
+    let found = found?;
+    for f in &found {
+        let skipped = c("2", &format!("({} skipped: secrets, multi-line, private)", f.skipped));
+        step(&format!("learned from {} commands in {} {skipped}", util::commas(f.commands as i64), setup::tilde(&f.path)));
+    }
+    if found.is_empty() {
+        say!("no shell history found");
+    }
+    Ok(0)
+}
+
+fn reset(home: &Home, yes: bool) -> Done {
+    if !yes {
+        if !std::io::stdin().is_terminal() {
+            return oops("this forgets what foreshell learned. Without a prompt: foreshell reset --yes");
+        }
+        if !["y", "yes"].contains(&ask(&format!("{} Start over? [y/N] ", menu::START_OVER)).as_str()) {
+            say!("Nothing changed.");
+            return Ok(1);
+        }
+    }
+    paused(home, || know::start_over(home))?;
+    step("started over with the built-in connections");
+    say!("{}", c("2", "  It learns from every command you run. To use your shell history too:  foreshell learn"));
+    Ok(0)
 }
 
 fn eval(home: &Home, holdout: f64) -> Done {
@@ -517,6 +537,24 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
             let x = mine.put(&json!(when.unwrap_or(x.when)), &json!(then.unwrap_or(x.then)), &json!(score.unwrap_or(x.score)), Some(id))?;
             step(&format!("saved {}:  {}  →  {}  (score {})", x.id, x.when, x.then, x.score));
         }
+        LinkDo::Export => match args {
+            [] => say!("{}", pretty(&know::export(home)?)),
+            [f] => {
+                let (yours, learned) = know::export_to(home, &know::expand(f))?;
+                step(&format!("exported {yours} of your own connections and {learned} learned ones to {f}"));
+                say!("{}", c("2", "  They're made from commands you ran, so look through them before you share the file."));
+            }
+            _ => return Err("Usage: foreshell connections export FILE".into()),
+        },
+        LinkDo::Import => {
+            let [f] = args else { return Err("Usage: foreshell connections import FILE".into()) };
+            let got = know::import(home, &know::expand(f))?;
+            step(&got.words());
+            for (when, then, score) in &got.yours {
+                say!("  {}  →  {}  (score {score})", when, then);
+            }
+            refresh(home);
+        }
         LinkDo::List => {
             if let Some(e) = &mine.error {
                 say!("{}", c("31", e));
@@ -524,7 +562,7 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
             daemon::start(home);
             let rows = links::learned(&stats::transitions(&Store::open(&home.db())?.all()?), 2);
             let finals = |cmds: &[String]| daemon::query(home, &json!({"after": cmds}), 10.0)?["after"].as_array().cloned();
-            for g in board::build(&rows, &mine.items, Cfg::of(&home.load()).starters, &finals).iter().take(n) {
+            for g in board::build(&rows, &mine.items, &starters::shown(home, &home.load()), &finals).iter().take(n) {
                 say!("\n{}  {}", c("2", "after"), c("1", g["when"].as_str().unwrap_or("")));
                 for o in g["options"].as_array().into_iter().flatten().take(6) {
                     let (top, score) = (o["offered"] == true, o["score"].as_i64().unwrap_or(0));
@@ -674,8 +712,8 @@ fn menus() -> bool {
 
 fn menu(home: &Home, tab: menu::Tab) -> Done {
     daemon::start(home);
-    let (a, b) = (home.clone(), home.clone());
-    menu::run(menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)))?)?;
+    let (a, b, d) = (home.clone(), home.clone(), home.clone());
+    menu::run(menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)), Box::new(move || daemon::stop(&d)))?)?;
     Ok(0)
 }
 
@@ -690,7 +728,7 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Ok(!ok as i32)
     };
     match cmd {
-        Cmd::Install { shell, yes, no_import, reimport, no_train } => install(home, shell, yes, !no_import, reimport, !no_train),
+        Cmd::Install { shell, yes, history, no_import, no_train } => install(home, shell, yes, history && !no_import, !no_train),
         Cmd::Uninstall { purge } => uninstall(home, purge),
         Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
         Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings),
@@ -704,26 +742,12 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after}))
         }
         Cmd::Forget { text } => forget(home, &text),
-        Cmd::Import { file } => {
-            let said = read_histories(&Store::open(&home.db())?, file.as_deref())?;
-            said.iter().for_each(|s| step(s));
-            if said.is_empty() {
-                say!("no shell history found");
-            }
-            refresh(home);
-            Ok(0)
-        }
+        Cmd::Learn { file } => learn(home, file.as_deref()),
+        Cmd::Reset { yes } => reset(home, yes),
         Cmd::Train { epochs } => {
             let t = std::time::Instant::now();
             let store = Store::open(&home.db())?;
-            let running = daemon::pid(home).is_some();
-            if running {
-                daemon::stop(home); // first: it saves its own ranking when it stops
-            }
-            let learned = learn_ranking(home, &store, epochs);
-            if running {
-                daemon::start(home);
-            }
+            let learned = paused(home, || know::rank(home, &store, epochs));
             match learned? {
                 None => say!("nothing to learn from yet"),
                 Some((n, updates)) => {

@@ -1,11 +1,11 @@
 //! `foreshell settings` and `foreshell connections` in a terminal: two screens to see and
 //! change everything, with Tab between them. Keys go in, lines of text come out, so all of it
 //! can be tested without a terminal.
-use crate::config::{self, Cfg, Home, Llm};
+use crate::config::{self, Home, Llm};
 use crate::links::{self, Learned, Links, Problem};
 use crate::settings::{self, SETTINGS};
 use crate::store::Store;
-use crate::{board, providers, stats, util};
+use crate::{board, know, providers, starters, stats, util};
 use serde_json::{json, Value};
 use std::io::{Read, Write};
 
@@ -45,8 +45,10 @@ pub struct App {
     view: View,
     note: Note,
     stale: bool,             // settings were changed and the daemon doesn't know yet
-    trying: Option<Value>,   // AI settings to try out, once the screen says so
+    stop: Box<dyn Fn()>,                       // stop it, before changing what it knows
+    doing: Option<Job>,      // something slow to do, once the screen says so
     at: usize,               // the selected setting
+    read: usize,             // how many commands came from the shell's history
     learned: Vec<Learned>,
     groups: Vec<Group>,      // every connection, by the command before it
     moved: bool,             // scores changed, so what's offered may have too
@@ -60,8 +62,18 @@ enum View {
     Main,
     Pick(usize),
     Form(Form),
-    Confirm(Value),
+    Confirm(Job),
 }
+
+#[derive(Clone)]
+enum Job {
+    Ai(Value), // try these settings
+    Learn,
+    StartOver,
+}
+
+pub const START_OVER: &str = "This forgets every command foreshell has learned from, and goes back to the built-in connections. Your own connections and settings stay, and so does your shell's history.";
+const LEARN: &str = "This reads your shell's history file, on this computer. Passwords and tokens are skipped. Commands you told foreshell to forget come back if they are still in that file.";
 
 enum Note {
     None,
@@ -89,11 +101,17 @@ enum Line {
     Open(usize),
 }
 
+const KNOWS: &str = "What it knows";
+
 /// A line of the settings screen.
 #[derive(Clone, Copy, PartialEq)]
 enum Row {
     Set(usize),
     Links,
+    Learn,
+    Export,
+    Import,
+    StartOver,
     Ai, // not one simple value
 }
 
@@ -112,6 +130,8 @@ struct Opt {
 enum What {
     Link(Option<i64>),
     Try,
+    Export,
+    Import,
     Ai(&'static str),
 }
 
@@ -220,15 +240,16 @@ fn window(lines: Vec<String>, at: usize, room: usize) -> Vec<String> {
 }
 
 impl App {
-    pub fn new(home: Home, tab: Tab, ask: Box<dyn Fn(&Value) -> Option<Value>>, reload: Box<dyn Fn()>) -> Result<App, Problem> {
+    pub fn new(home: Home, tab: Tab, ask: Box<dyn Fn(&Value) -> Option<Value>>, reload: Box<dyn Fn()>, stop: Box<dyn Fn()>) -> Result<App, Problem> {
         let failed = |e: rusqlite::Error| Problem(format!("Couldn't read the history: {e}"));
         let events = Store::open(&home.db()).and_then(|s| s.all()).map_err(failed)?;
+        let read = events.iter().filter(|e| e.source == "import").count();
         let mut app = App {
             cfg: home.load(),
             learned: links::learned(&stats::transitions(&events), 2),
             search: Self::no_search(),
-            home, ask, reload, tab,
-            view: View::Main, note: Note::None, stale: false, trying: None, at: 0, groups: vec![], moved: false, sel: 0, open: None, opt: 0,
+            home, ask, reload, stop, tab, read,
+            view: View::Main, note: Note::None, stale: false, doing: None, at: 0, groups: vec![], moved: false, sel: 0, open: None, opt: 0,
         };
         app.build();
         Ok(app)
@@ -246,7 +267,7 @@ impl App {
             self.note = Note::Bad(e.clone());
         }
         let finals = |c: &[String]| (self.ask)(&json!({"after": c}))?["after"].as_array().cloned();
-        let groups = board::build(&self.learned, &mine.items, Cfg::of(&self.cfg).starters, &finals);
+        let groups = board::build(&self.learned, &mine.items, &starters::shown(&self.home, &self.cfg), &finals);
         let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
         let option = |o: &Value| Opt {
             when: text(&o["when"]),
@@ -344,7 +365,14 @@ impl App {
 
     /// Something slow that the screen has announced. True if there was.
     pub fn work(&mut self) -> bool {
-        let Some(new) = self.trying.take() else { return false };
+        let new = match self.doing.take() {
+            None => return false,
+            Some(Job::Ai(new)) => new,
+            Some(job) => {
+                self.change_start(job);
+                return true;
+            }
+        };
         match providers::try_out(&self.home, &Llm::of(&new)) {
             Err(e) => self.note = Note::Bad(e.0),
             Ok((answer, took)) => {
@@ -362,7 +390,35 @@ impl App {
 
     fn try_ai(&mut self, new: Value) {
         self.note = Note::Good("Trying it...".into());
-        self.trying = Some(new);
+        self.doing = Some(Job::Ai(new));
+    }
+
+    fn change_start(&mut self, job: Job) {
+        (self.stop)();
+        let done = match job {
+            Job::Learn => know::learn(&self.home, None).map(|found| match found.iter().map(|f| f.commands).sum::<usize>() {
+                0 => "There's nothing in your shell's history yet".into(),
+                n => format!("Learned from {} commands", util::commas(n as i64)),
+            }),
+            _ => know::start_over(&self.home).map(|_| "Started over. foreshell learns from every command you run".into()),
+        };
+        self.note = match done {
+            Ok(s) => Note::Good(s),
+            Err(e) => Note::Bad(e.0),
+        };
+        self.know_again();
+    }
+
+    /// What's known has changed under the background process.
+    fn know_again(&mut self) {
+        (self.reload)();
+        self.stale = false;
+        if let Ok(events) = Store::open(&self.home.db()).and_then(|s| s.all()) {
+            self.read = events.iter().filter(|e| e.source == "import").count();
+            self.learned = links::learned(&stats::transitions(&events), 2);
+        }
+        (self.open, self.sel) = (None, 0);
+        self.build();
     }
 
     fn rescore(&mut self, score: impl Fn(i64) -> i64) {
@@ -428,6 +484,24 @@ impl App {
                     _ => "Not sure enough to offer one. ↓ would still show these".into(),
                 });
             }
+            What::Export | What::Import if v[0].is_empty() => self.note = Note::Bad("Which file?".into()),
+            What::Export => {
+                self.note = match know::export_to(&self.home, &know::expand(&v[0])) {
+                    Err(e) => Note::Bad(e.0),
+                    Ok((yours, learned)) => {
+                        self.view = View::Main;
+                        Note::Good(format!("Exported {yours} of your own connections and {learned} learned ones to {}. They're made from commands you ran, so look through them before you share the file", v[0]))
+                    }
+                }
+            }
+            What::Import => match know::import(&self.home, &know::expand(&v[0])) {
+                Err(e) => self.note = Note::Bad(e.0),
+                Ok(got) => {
+                    self.view = View::Main;
+                    self.know_again();
+                    self.note = Note::Good(got.words());
+                }
+            },
             What::Ai(what) => {
                 let some = |i: usize| v.get(i).map(String::as_str).filter(|s| !s.is_empty());
                 let new = match what {
@@ -439,7 +513,7 @@ impl App {
                     Err(_) => self.note = Note::Bad(format!("{} is needed", f.fields[0].label)),
                     Ok(new) if providers::is_remote(&Llm::of(&new)) => {
                         self.note = Note::None;
-                        self.view = View::Confirm(new);
+                        self.view = View::Confirm(Job::Ai(new));
                     }
                     Ok(new) => self.try_ai(new),
                 }
@@ -456,6 +530,10 @@ impl App {
         ];
         let on = if when.is_empty() { 0 } else { 1 };
         self.view = View::Form(Form { what: What::Link(id), title, fields, on, found: vec![] });
+    }
+
+    fn file_form(&mut self, what: What, title: &'static str) {
+        self.view = View::Form(Form { what, title, fields: vec![Field::new("File", know::FILE, know::FILE)], on: 0, found: vec![] });
     }
 
     fn ai_form(&mut self, what: &'static str) {
@@ -477,7 +555,7 @@ impl App {
     fn rows() -> Vec<Row> {
         let ai = SETTINGS.iter().position(|s| s.group == settings::AI).unwrap_or(0);
         let mut rows: Vec<_> = (0..SETTINGS.len()).map(Row::Set).collect();
-        rows.splice(ai..ai, [Row::Links, Row::Ai]);
+        rows.splice(ai..ai, [Row::Links, Row::Learn, Row::Export, Row::Import, Row::StartOver, Row::Ai]);
         rows
     }
 
@@ -529,17 +607,24 @@ impl App {
                 },
                 _ => {}
             },
-            View::Confirm(new) => {
-                let new = std::mem::take(new);
+            View::Confirm(job) => {
+                let job = job.clone();
                 self.view = View::Main;
-                if matches!(k, Key::Char('y' | 'Y')) {
-                    self.try_ai(new);
-                } else {
-                    self.note = Note::Good("Nothing changed".into());
-                }
+                self.note = Note::Good(match (k, &job) {
+                    (Key::Char('y' | 'Y'), Job::Ai(_)) => "Trying it...",
+                    (Key::Char('y' | 'Y'), Job::Learn) => "Learning from your history...",
+                    (Key::Char('y' | 'Y'), Job::StartOver) => "Starting over...",
+                    _ => return self.keep(),
+                }.into());
+                self.doing = Some(job);
             }
             View::Main => return self.list_key(k),
         }
+        true
+    }
+
+    fn keep(&mut self) -> bool {
+        self.note = Note::Good("Nothing changed".into());
         true
     }
 
@@ -575,6 +660,10 @@ impl App {
             (Key::End | Key::PageDown, _) => self.at = rows.len() - 1,
             (Key::Enter | Key::Right | Key::Char(' '), Row::Ai) => self.view = View::Pick(self.ai_now()),
             (Key::Enter | Key::Right | Key::Char(' '), Row::Links) => self.go(Tab::Connections),
+            (Key::Enter | Key::Right | Key::Char(' '), Row::Learn) => self.view = View::Confirm(Job::Learn),
+            (Key::Enter | Key::Right | Key::Char(' '), Row::StartOver) => self.view = View::Confirm(Job::StartOver),
+            (Key::Enter | Key::Right | Key::Char(' '), Row::Export) => self.file_form(What::Export, "Export connections"),
+            (Key::Enter | Key::Right | Key::Char(' '), Row::Import) => self.file_form(What::Import, "Import connections"),
             (Key::Enter | Key::Right | Key::Left | Key::Char(' '), Row::Set(i)) => {
                 if settings::turn(&mut self.cfg, &SETTINGS[i], k != Key::Left, k == Key::Enter || k == Key::Char(' ')) {
                     self.save();
@@ -654,9 +743,14 @@ impl App {
                 body.extend(AI.iter().enumerate().map(row));
                 (body, i + 2, "↑↓ move   enter choose   esc back")
             }
-            View::Confirm(new) => {
-                let mut body = wrap(&providers::remote_warning(&Llm::of(new)), w);
-                body.extend([String::new(), paint("1", "Send them there?")]);
+            View::Confirm(job) => {
+                let (text, question) = match job {
+                    Job::Ai(new) => (providers::remote_warning(&Llm::of(new)), "Send them there?"),
+                    Job::Learn => (LEARN.into(), "Learn from it?"),
+                    Job::StartOver => (START_OVER.into(), "Start over?"),
+                };
+                let mut body = wrap(&text, w);
+                body.extend([String::new(), paint("1", question)]);
                 (body, 0, "y yes   any other key no")
             }
             _ if self.tab == Tab::Settings => self.draw_settings(w),
@@ -699,11 +793,15 @@ impl App {
             let on = n == self.at;
             let (g, label, value) = match row {
                 Row::Set(i) => (SETTINGS[i].group, SETTINGS[i].label, settings::words(&self.cfg, &SETTINGS[i])),
-                Row::Links => (SETTINGS[0].group, "Connections", {
+                Row::Links => (KNOWS, "Connections", {
                     let mine = self.groups.iter().filter(|g| g.section() == "Yours").count();
                     let own = if mine > 0 { format!(", {mine} with your changes") } else { String::new() };
                     format!("{} commands{own}", self.groups.len())
                 }),
+                Row::Learn => (KNOWS, "Learn from your history", if self.read > 0 { format!("{} commands read", util::commas(self.read as i64)) } else { "not read yet".into() }),
+                Row::Export => (KNOWS, "Export connections", "to a file".into()),
+                Row::Import => (KNOWS, "Import connections", "from a file".into()),
+                Row::StartOver => (KNOWS, "Start over", "with the built-in connections".into()),
                 Row::Ai => (settings::AI, "AI model", AI[self.ai_now()].1.to_owned()),
             };
             if g != group {
@@ -724,6 +822,11 @@ impl App {
             Row::Set(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
                 SETTINGS[i].name, settings::show(&self.cfg, &SETTINGS[i])),
             Row::Links => "What is suggested after each command. Enter opens them".into(),
+            Row::Learn if self.read > 0 => "It learns from every command. Enter reads your shell's history again".into(),
+            Row::Learn => "It learns from every command. Enter adds those already in your shell's history".into(),
+            Row::Export => "Yours and what was learned, for another computer or to share".into(),
+            Row::Import => "Adds them to what's here".into(),
+            Row::StartOver => "Forgets what was learned. Your own connections stay".into(),
             Row::Ai => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
         };
         out.push(String::new());
@@ -790,7 +893,7 @@ impl App {
         let about = self.selected().map_or(String::new(), |o| match o.kind.as_str() {
             "yours" => "You set this score, so it stays as it is".into(),
             "learned" => format!("Learned: you did this {} times", o.count),
-            _ => "Built in, until foreshell knows what you do".into(),
+            _ => "Where foreshell starts from. The score follows what you do".into(),
         });
         out.extend([String::new(), paint("2", &fit(&about, w))]);
         let keys = match self.selected() {
@@ -833,6 +936,8 @@ impl App {
                 out.extend(f.found.iter().map(|s| fit(s, w)));
                 "↑↓ move   enter try   esc back"
             }
+            What::Export => "enter export   esc back",
+            What::Import => "enter import   esc back",
             What::Ai(_) => "↑↓ move   enter use it   esc back",
         };
         (out, f.on + 2, keys)
@@ -983,6 +1088,7 @@ pub fn run(mut app: App) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::Cfg;
     use crate::engine::Engine;
     use crate::store::Event;
     use crate::testing::{fake_server, Dir};
@@ -997,7 +1103,7 @@ mod tests {
         let eng = Engine::open(d.home(), Cfg::of(&d.home().load()), false).unwrap();
         let reloads = Rc::new(Cell::new(0));
         let r = reloads.clone();
-        (App::new(d.home(), tab, Box::new(move |q| Some(eng.query(q))), Box::new(move || r.set(r.get() + 1))).unwrap(), reloads)
+        (App::new(d.home(), tab, Box::new(move |q| Some(eng.query(q))), Box::new(move || r.set(r.get() + 1)), Box::new(|| ())).unwrap(), reloads)
     }
 
     fn plain(a: &App, w: usize, h: usize) -> String {
@@ -1143,6 +1249,46 @@ mod tests {
         press(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Right]);
         assert!(plain(&a, 100, 40).contains("Fix the file first"));
         assert_eq!(std::fs::read_to_string(d.home().links()).unwrap(), "[oops");
+    }
+
+    #[test]
+    fn starts_over_and_moves_connections() {
+        let d = Dir::new();
+        let (mut a, reloads) = app(&d, Tab::Settings);
+        let go = |a: &mut App, r: Row| {
+            a.at = App::rows().iter().position(|x| *x == r).unwrap();
+            press(a, &[Key::Enter]);
+        };
+        assert!(plain(&a, 100, 40).contains("What it knows") && plain(&a, 100, 40).contains("not read yet"));
+        go(&mut a, Row::Learn);
+        assert!(plain(&a, 100, 40).contains("Learn from it?"));
+        press(&mut a, &[Key::Enter]); // only y is yes
+        assert!(!a.work() && plain(&a, 100, 40).contains("Nothing changed"));
+        Links::open(&d.home().links()).put(&json!("zip {a}"), &json!("unzip {a}"), &json!(70), None).unwrap();
+        let file = d.path().join("c.json");
+        let fill = |a: &mut App| {
+            assert!(plain(a, 100, 40).contains("~/foreshell-connections.json"));
+            press(a, &[Key::Clear]);
+            write(a, file.to_str().unwrap());
+            press(a, &[Key::Enter]);
+        };
+        go(&mut a, Row::Export);
+        fill(&mut a);
+        assert!(plain(&a, 100, 40).contains("Exported 1 of your own") && file.exists());
+        go(&mut a, Row::StartOver);
+        assert!(plain(&a, 100, 40).contains("Your own connections"));
+        press(&mut a, &[Key::Char('y')]);
+        assert!(plain(&a, 100, 40).contains("Starting over...") && a.work() && plain(&a, 100, 40).contains("Started over"));
+        assert_eq!((Store::open(&d.home().db()).unwrap().count(None).unwrap(), a.learned.len(), reloads.get()), (0, 0, 1));
+        let mine = || Links::open(&d.home().links());
+        assert_eq!(mine().items.len(), 1);
+        mine().remove(1).unwrap();
+        go(&mut a, Row::Import);
+        fill(&mut a);
+        assert!(plain(&a, 100, 40).contains("Imported 1 of your own") && mine().items.len() == 1 && reloads.get() == 2);
+        go(&mut a, Row::Import);
+        press(&mut a, &[Key::Clear, Key::Enter]);
+        assert!(plain(&a, 100, 40).contains("Which file?"));
     }
 
     #[test]

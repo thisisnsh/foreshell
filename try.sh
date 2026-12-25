@@ -34,7 +34,7 @@ mkdir -m 700 "$BOX/home" "$BOX/project"
 if [ -f "$HOME/.foreshell/history.db" ]; then
   FORESHELL_HOME="$HOME/.foreshell" "$FS" snapshot "$BOX/home/history.db"
 fi
-for f in weights.json connections.json; do
+for f in weights.json connections.json templates.json; do
   [ ! -f "$HOME/.foreshell/$f" ] || cp "$HOME/.foreshell/$f" "$BOX/home/"
 done
 echo "{\"llm\": {\"enabled\": $AI}}" > "$BOX/home/config.json"

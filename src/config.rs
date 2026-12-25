@@ -43,6 +43,10 @@ impl Home {
     pub fn links(&self) -> PathBuf {
         self.0.join("connections.json")
     }
+    /// Connections to start from, besides the built-in ones: learned elsewhere and imported here.
+    pub fn templates(&self) -> PathBuf {
+        self.0.join("templates.json")
+    }
     pub fn bin(&self) -> PathBuf {
         self.0.join("bin")
     }
@@ -79,7 +83,7 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "flicker": "always", // the grey text burns like a flame (zsh): "always", "brief" (when it appears) or "off"
             "dismiss": "left",  // the key for it (zsh): "left", "left-left", "esc" or "esc-esc"
             "next": true,       // suggest before anything is typed
-            "starters": true,   // built-in connections and commands, fading as we learn
+            "starters": true,   // built-in connections and commands, adjusted as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell
         },
         // On an empty prompt, only offer something when this sure.
