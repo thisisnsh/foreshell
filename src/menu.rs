@@ -1,0 +1,1019 @@
+//! `foreshell settings` and `foreshell connections` in a terminal: two screens to see and
+//! change everything, with Tab between them. Keys go in, lines of text come out, so all of it
+//! can be tested without a terminal.
+use crate::config::{self, Cfg, Home, Llm};
+use crate::links::{self, Learned, Links, Problem};
+use crate::settings::{self, SETTINGS};
+use crate::store::Store;
+use crate::{board, providers, stats, util};
+use serde_json::{json, Value};
+use std::io::{Read, Write};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Key {
+    Up,
+    Down,
+    Left,
+    Right,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    Enter,
+    Esc,
+    Tab,
+    BackTab,
+    Back,
+    Delete,
+    Clear,
+    Quit,
+    Char(char),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Tab {
+    Settings,
+    Connections,
+}
+
+pub struct App {
+    home: Home,
+    ask: Box<dyn Fn(&Value) -> Option<Value>>, // the daemon
+    reload: Box<dyn Fn()>,                     // have it read the settings again
+    cfg: Value,
+    tab: Tab,
+    view: View,
+    note: Note,
+    stale: bool,             // settings were changed and the daemon doesn't know yet
+    trying: Option<Value>,   // AI settings to try out, once the screen says so
+    at: usize,               // the selected setting
+    learned: Vec<Learned>,
+    options: Vec<Opt>,       // every connection, as one list
+    moved: bool,             // scores changed, so the order may have too
+    sel: usize,
+    filter: Field,
+}
+
+enum View {
+    List,
+    Filter,
+    Pick(usize),
+    Form(Form),
+    Confirm(Value),
+}
+
+enum Note {
+    None,
+    Good(String),
+    Bad(String),
+}
+
+#[derive(Clone)]
+struct Opt {
+    group: String,
+    when: String,
+    then: String,
+    kind: String,
+    id: Option<i64>,
+    count: i64,
+    score: i64,
+    offered: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum What {
+    Link(Option<i64>),
+    Try,
+    Ai(&'static str),
+}
+
+struct Form {
+    what: What,
+    title: &'static str,
+    fields: Vec<Field>,
+    on: usize,
+    found: Vec<String>, // what a try would suggest
+}
+
+/// A line of text being edited.
+#[derive(Default)]
+struct Field {
+    label: &'static str,
+    hint: &'static str,
+    text: Vec<char>,
+    at: usize,
+}
+
+impl Field {
+    fn new(label: &'static str, hint: &'static str, text: &str) -> Field {
+        let text: Vec<char> = text.chars().collect();
+        Field { label, hint, at: text.len(), text }
+    }
+    fn get(&self) -> String {
+        self.text.iter().collect::<String>().trim().to_owned()
+    }
+    fn key(&mut self, k: Key) {
+        match k {
+            Key::Left => self.at = self.at.saturating_sub(1),
+            Key::Right => self.at = (self.at + 1).min(self.text.len()),
+            Key::Home => self.at = 0,
+            Key::End => self.at = self.text.len(),
+            Key::Back if self.at > 0 => {
+                self.at -= 1;
+                self.text.remove(self.at);
+            }
+            Key::Delete if self.at < self.text.len() => {
+                self.text.remove(self.at);
+            }
+            Key::Clear => {
+                self.text.drain(..self.at);
+                self.at = 0;
+            }
+            Key::Char(c) => {
+                self.text.insert(self.at, c);
+                self.at += 1;
+            }
+            _ => {}
+        }
+    }
+    /// The text with a cursor in it, or the hint. Scrolls sideways when it's too long.
+    fn show(&self, on: bool, w: usize) -> String {
+        if !on {
+            return if self.text.is_empty() { paint("2", &fit(self.hint, w)) } else { fit(&self.get(), w) };
+        }
+        let from = (self.at + 1).saturating_sub(w);
+        let part = |a: usize, b: usize| self.text[a.min(self.text.len())..b.min(self.text.len())].iter().collect::<String>();
+        let under = self.text.get(self.at).map_or(" ".into(), char::to_string);
+        let rest = if self.text.is_empty() { paint("2", &fit(&self.hint.chars().skip(1).collect::<String>(), w - 1)) } else { part(self.at + 1, from + w) };
+        let under = if self.text.is_empty() { self.hint.chars().next().map_or(under, |c| c.to_string()) } else { under };
+        format!("{}{}{rest}", part(from, self.at), paint("7", &under))
+    }
+}
+
+const AI: [(&str, &str); 5] =
+    [("apple", "Apple's model, on this Mac"), ("ollama", "Ollama"), ("server", "Another server"), ("command", "Your own program"), ("off", "Off")];
+
+// ------------------------------------------------------------------- drawing
+fn paint(code: &str, s: &str) -> String {
+    format!("\x1b[{code}m{s}\x1b[0m")
+}
+
+/// At most `w` characters, and nothing a terminal would act on: commands can contain anything.
+fn fit(s: &str, w: usize) -> String {
+    let s: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    if util::len(&s) <= w { s } else { format!("{}…", util::head(&s, w.saturating_sub(1))) }
+}
+
+fn pad(s: &str, w: usize) -> String {
+    let s = fit(s, w);
+    let gap = w.saturating_sub(util::len(&s));
+    s + &" ".repeat(gap)
+}
+
+/// Long text over several lines.
+fn wrap(s: &str, w: usize) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for word in s.split_whitespace() {
+        let last = out.last_mut().unwrap();
+        if !last.is_empty() && util::len(last) + 1 + util::len(word) > w {
+            out.push(fit(word, w));
+        } else {
+            *last += if last.is_empty() { "" } else { " " };
+            *last += &fit(word, w);
+        }
+    }
+    out
+}
+
+/// The part of `lines` around line `at` that fits.
+fn window(lines: Vec<String>, at: usize, room: usize) -> Vec<String> {
+    let from = (at + 1 + room / 3).saturating_sub(room).min(lines.len().saturating_sub(room));
+    lines.into_iter().skip(from).take(room).collect()
+}
+
+impl App {
+    pub fn new(home: Home, tab: Tab, ask: Box<dyn Fn(&Value) -> Option<Value>>, reload: Box<dyn Fn()>) -> Result<App, Problem> {
+        let failed = |e: rusqlite::Error| Problem(format!("Couldn't read the history: {e}"));
+        let events = Store::open(&home.db()).and_then(|s| s.all()).map_err(failed)?;
+        let mut app = App {
+            cfg: home.load(),
+            learned: links::learned(&stats::transitions(&events), 2),
+            filter: Field::new("Filter", "", ""),
+            home, ask, reload, tab,
+            view: View::List, note: Note::None, stale: false, trying: None, at: 0, options: vec![], moved: false, sel: 0,
+        };
+        app.build();
+        Ok(app)
+    }
+
+    /// Work out every connection with its final score, and stay on the selected one.
+    fn build(&mut self) {
+        let on = self.selected().map(|o| (o.group.clone(), o.when.clone(), o.then.clone()));
+        let mine = Links::open(&self.home.links());
+        if let Some(e) = &mine.error {
+            self.note = Note::Bad(e.clone());
+        }
+        let finals = |c: &[String]| (self.ask)(&json!({"after": c}))?["after"].as_array().cloned();
+        let groups = board::build(&self.learned, &mine.items, Cfg::of(&self.cfg).starters, &finals);
+        let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+        self.options = groups
+            .iter()
+            .flat_map(|g| {
+                g["options"].as_array().into_iter().flatten().map(|o| Opt {
+                    group: text(&g["when"]),
+                    when: text(&o["when"]),
+                    then: text(&o["then"]),
+                    kind: text(&o["kind"]),
+                    id: o["id"].as_i64(),
+                    count: o["count"].as_i64().unwrap_or(0),
+                    score: o["score"].as_i64().unwrap_or(0),
+                    offered: o["offered"] == true,
+                })
+            })
+            .collect();
+        self.moved = false;
+        if let Some((group, when, then)) = on {
+            let shown = self.shown();
+            let same = |i: &usize| self.options[*i].when == when && self.options[*i].then == then;
+            let found = shown.iter().position(same).or_else(|| shown.iter().position(|i| self.options[*i].group == group));
+            self.sel = found.unwrap_or(self.sel).min(shown.len().saturating_sub(1));
+        }
+    }
+
+    /// The options that match the filter.
+    fn shown(&self) -> Vec<usize> {
+        let f = self.filter.get().to_lowercase();
+        let fits = |o: &Opt| format!("{} {} {} {}", o.group, o.when, o.then, o.kind).to_lowercase().contains(&f);
+        (0..self.options.len()).filter(|i| fits(&self.options[*i])).collect()
+    }
+
+    fn selected(&self) -> Option<&Opt> {
+        self.shown().get(self.sel).map(|i| &self.options[*i])
+    }
+
+    // ----------------------------------------------------------------- changing
+    fn save(&mut self) {
+        self.stale = true;
+        if let Err(e) = self.home.save(&self.cfg) {
+            self.note = Note::Bad(format!("Couldn't save the settings: {e}"));
+        }
+    }
+
+    /// Keys have stopped for a moment: do what would be too slow for each of them.
+    pub fn settle(&mut self) {
+        if std::mem::take(&mut self.stale) {
+            (self.reload)();
+            self.moved = true;
+        }
+        if self.moved && self.tab == Tab::Connections && matches!(self.view, View::List) {
+            self.build();
+        }
+    }
+
+    /// Something slow that the screen has announced. True if there was.
+    pub fn work(&mut self) -> bool {
+        let Some(new) = self.trying.take() else { return false };
+        match providers::try_out(&self.home, &Llm::of(&new)) {
+            Err(e) => self.note = Note::Bad(e.0),
+            Ok((answer, took)) => {
+                self.cfg["llm"] = new;
+                self.view = View::List;
+                self.note = Note::Good(match answer {
+                    Some(_) => format!("It works, and answered in {} ms", took.as_millis()),
+                    None => "Saved. It answered, but not with a usable command, so it may not suit this".into(),
+                });
+                self.save();
+            }
+        }
+        true
+    }
+
+    fn try_ai(&mut self, new: Value) {
+        self.note = Note::Good("Trying it...".into());
+        self.trying = Some(new);
+    }
+
+    fn rescore(&mut self, score: impl Fn(i64) -> i64) {
+        let Some(&i) = self.shown().get(self.sel) else { return };
+        let o = &self.options[i];
+        let new = score(o.score).clamp(0, 100);
+        match Links::open(&self.home.links()).put(&json!(o.when), &json!(o.then), &json!(new), o.id) {
+            Err(e) => self.note = Note::Bad(e.0),
+            Ok(x) => {
+                let o = &mut self.options[i];
+                (o.score, o.id, o.kind) = (new, Some(x.id), "yours".into());
+                self.moved = true;
+            }
+        }
+    }
+
+    fn undo(&mut self) {
+        let Some(o) = self.selected() else { return };
+        let Some(id) = o.id else {
+            self.note = Note::Bad("This one isn't yours. Press 0 to never suggest it".into());
+            return;
+        };
+        let (when, then) = (o.when.clone(), o.then.clone());
+        self.note = match Links::open(&self.home.links()).remove(id) {
+            Err(e) => Note::Bad(e.0),
+            Ok(_) => Note::Good(format!("Removed your  {when}  →  {then}")),
+        };
+        self.build();
+    }
+
+    fn submit(&mut self) {
+        let View::Form(f) = &mut self.view else { return };
+        let v: Vec<String> = f.fields.iter().map(Field::get).collect();
+        match f.what {
+            What::Link(id) => {
+                let score = v[2].parse::<f64>().map_or(Value::Null, |n| json!(n));
+                match Links::open(&self.home.links()).put(&json!(v[0]), &json!(v[1]), &score, id) {
+                    Err(e) => self.note = Note::Bad(e.0),
+                    Ok(x) => {
+                        self.note = Note::Good(format!("Saved  {}  →  {}", x.when, x.then));
+                        self.view = View::List;
+                        self.filter = Field::new("Filter", "", "");
+                        self.build();
+                        let at = self.shown().iter().position(|i| self.options[*i].id == Some(x.id));
+                        self.sel = at.unwrap_or(self.sel);
+                    }
+                }
+            }
+            What::Try => {
+                let Some(d) = (self.ask)(&json!({"history": [v[0]], "buffer": v[1], "k": 5})) else {
+                    self.note = Note::Bad("The background process isn't running. Start it with: foreshell start".into());
+                    return;
+                };
+                let rows = d["candidates"].as_array().cloned().unwrap_or_default();
+                f.found = rows.iter().map(|c| format!("{:>3}  {}  ({})", c["score"], c["cmd"].as_str().unwrap_or(""), c["source"].as_str().unwrap_or(""))).collect();
+                self.note = Note::Good(match (rows.is_empty(), d["shown"] == true) {
+                    (true, _) => "Nothing to suggest".into(),
+                    (_, true) => "Offers the first of these".into(),
+                    _ => "Not sure enough to offer one. ↓ would still show these".into(),
+                });
+            }
+            What::Ai(what) => {
+                let some = |i: usize| v.get(i).map(String::as_str).filter(|s| !s.is_empty());
+                let new = match what {
+                    "ollama" => providers::choose(&self.cfg["llm"], what, None, some(0), None),
+                    "server" => providers::choose(&self.cfg["llm"], what, some(0), some(1), some(2)),
+                    _ => providers::choose(&self.cfg["llm"], what, some(0), None, None),
+                };
+                match new {
+                    Err(_) => self.note = Note::Bad(format!("{} is needed", f.fields[0].label)),
+                    Ok(new) if providers::is_remote(&Llm::of(&new)) => {
+                        self.note = Note::None;
+                        self.view = View::Confirm(new);
+                    }
+                    Ok(new) => self.try_ai(new),
+                }
+            }
+        }
+    }
+
+    fn link_form(&mut self, title: &'static str, id: Option<i64>, when: &str, then: &str, score: i64) {
+        let fields = vec![
+            Field::new("After I run", "mkdir {a}", when),
+            Field::new("Suggest", "cd {a}", then),
+            Field::new("Score", "0 to 100, 0 is never", &score.to_string()),
+            Field::new("Example", "mkdir photos, to see what it would suggest", ""),
+        ];
+        let on = if when.is_empty() { 0 } else { 1 };
+        self.view = View::Form(Form { what: What::Link(id), title, fields, on, found: vec![] });
+    }
+
+    fn ai_form(&mut self, what: &'static str) {
+        let lc = Llm::of(&self.cfg["llm"]);
+        let now = |x: &Option<String>| x.clone().unwrap_or_default();
+        let model = Field::new("Model", "the first one it has", &now(&lc.model));
+        let (title, fields) = match what {
+            "ollama" => ("Use a model in Ollama", vec![model]),
+            "server" => ("Use another server", vec![
+                Field::new("Address", "http://localhost:1234/v1", &now(&lc.url)),
+                model,
+                Field::new("API key variable", "none, or the name of the variable that holds it", &now(&lc.key_env)),
+            ]),
+            _ => ("Use your own program", vec![Field::new("Command", "my-model --quiet", &now(&lc.command))]),
+        };
+        self.view = View::Form(Form { what: What::Ai(what), title, fields, on: 0, found: vec![] });
+    }
+
+    /// The rows of the settings screen. None is the AI model, which isn't one simple value.
+    fn rows() -> Vec<Option<usize>> {
+        let ai = SETTINGS.iter().position(|s| s.group == settings::AI).unwrap_or(0);
+        let mut rows: Vec<_> = (0..SETTINGS.len()).map(Some).collect();
+        rows.insert(ai, None);
+        rows
+    }
+
+    fn ai_now(&self) -> usize {
+        let lc = Llm::of(&self.cfg["llm"]);
+        let what = match lc.provider.as_str() {
+            _ if !lc.enabled => "off",
+            "server" if lc.url.as_deref().map_or(true, |u| u.contains(":11434")) => "ollama",
+            p => p,
+        };
+        AI.iter().position(|a| a.0 == what).unwrap_or(0)
+    }
+
+    // --------------------------------------------------------------------- keys
+    /// Returns false when it's time to leave.
+    pub fn key(&mut self, k: Key) -> bool {
+        if k == Key::Quit {
+            return false;
+        }
+        self.note = Note::None;
+        match &mut self.view {
+            View::Form(f) => match k {
+                Key::Esc => self.view = View::List,
+                Key::Enter if f.on == 0 && f.fields.len() > 1 && f.fields[1].text.is_empty() && f.what == What::Link(None) => f.on = 1,
+                Key::Enter => self.submit(),
+                Key::Up | Key::BackTab => f.on = (f.on + f.fields.len() - 1) % f.fields.len(),
+                Key::Down | Key::Tab => f.on = (f.on + 1) % f.fields.len(),
+                _ => {
+                    f.fields[f.on].key(k);
+                    f.found.clear();
+                }
+            },
+            View::Filter => {
+                match k {
+                    Key::Esc => {
+                        self.filter = Field::new("Filter", "", "");
+                        self.view = View::List;
+                    }
+                    Key::Enter | Key::Up | Key::Down | Key::Tab => self.view = View::List,
+                    _ => self.filter.key(k),
+                }
+                self.sel = 0;
+            }
+            View::Pick(i) => match k {
+                Key::Esc | Key::Left => self.view = View::List,
+                Key::Up => *i = i.saturating_sub(1),
+                Key::Down => *i = (*i + 1).min(AI.len() - 1),
+                Key::Enter | Key::Right | Key::Char(' ') => match AI[*i].0 {
+                    "off" => {
+                        config::set(&mut self.cfg, "llm.enabled", json!(false));
+                        self.view = View::List;
+                        self.save();
+                    }
+                    "apple" => {
+                        if let Ok(new) = providers::choose(&self.cfg["llm"], "apple", None, None, None) {
+                            self.try_ai(new);
+                        }
+                    }
+                    what => self.ai_form(what),
+                },
+                _ => {}
+            },
+            View::Confirm(new) => {
+                let new = std::mem::take(new);
+                self.view = View::List;
+                if matches!(k, Key::Char('y' | 'Y')) {
+                    self.try_ai(new);
+                } else {
+                    self.note = Note::Good("Nothing changed".into());
+                }
+            }
+            View::List => return self.list_key(k),
+        }
+        true
+    }
+
+    fn list_key(&mut self, k: Key) -> bool {
+        match k {
+            Key::Char('q') => return false,
+            Key::Esc if self.tab == Tab::Connections && !self.filter.text.is_empty() => {
+                self.filter = Field::new("Filter", "", "");
+                self.sel = 0;
+            }
+            Key::Esc => return false,
+            Key::Tab | Key::BackTab => self.tab = if self.tab == Tab::Settings { Tab::Connections } else { Tab::Settings },
+            _ if self.tab == Tab::Settings => self.settings_key(k),
+            _ => self.connections_key(k),
+        }
+        true
+    }
+
+    fn settings_key(&mut self, k: Key) {
+        let rows = Self::rows();
+        match (k, rows[self.at]) {
+            (Key::Up, _) => self.at = self.at.saturating_sub(1),
+            (Key::Down, _) => self.at = (self.at + 1).min(rows.len() - 1),
+            (Key::Home | Key::PageUp, _) => self.at = 0,
+            (Key::End | Key::PageDown, _) => self.at = rows.len() - 1,
+            (Key::Enter | Key::Right | Key::Char(' '), None) => self.view = View::Pick(self.ai_now()),
+            (Key::Enter | Key::Right | Key::Left | Key::Char(' '), Some(i)) => {
+                if settings::turn(&mut self.cfg, &SETTINGS[i], k != Key::Left, k == Key::Enter || k == Key::Char(' ')) {
+                    self.save();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn connections_key(&mut self, k: Key) {
+        let last = self.shown().len().saturating_sub(1);
+        match k {
+            Key::Up => self.sel = self.sel.saturating_sub(1),
+            Key::Down => self.sel = (self.sel + 1).min(last),
+            Key::PageUp => self.sel = self.sel.saturating_sub(10),
+            Key::PageDown => self.sel = (self.sel + 10).min(last),
+            Key::Home => self.sel = 0,
+            Key::End => self.sel = last,
+            Key::Left => self.rescore(|s| s - 5),
+            Key::Right => self.rescore(|s| s + 5),
+            Key::Char('0') => self.rescore(|_| 0),
+            Key::Char('x') | Key::Back | Key::Delete => self.undo(),
+            Key::Char('/') => self.view = View::Filter,
+            Key::Char('n') => self.link_form("New connection", None, "", "", links::DEFAULT_SCORE),
+            Key::Char('a') => {
+                let when = self.selected().map_or(String::new(), |o| o.when.clone());
+                self.link_form("Another option", None, &when, "", links::DEFAULT_SCORE);
+            }
+            Key::Enter => {
+                if let Some(o) = self.selected().cloned() {
+                    self.link_form("Change connection", o.id, &o.when, &o.then, o.score);
+                }
+            }
+            Key::Char('t') => {
+                let fields = vec![Field::new("After I run", "git add README.md", ""), Field::new("And have typed", "nothing yet", "")];
+                self.view = View::Form(Form { what: What::Try, title: "What would foreshell suggest?", fields, on: 0, found: vec![] });
+            }
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------------- screen
+    pub fn draw(&self, w: usize, h: usize) -> Vec<String> {
+        let w = w.max(30) - 4; // two spaces on each side
+        let name = |t: Tab, s: &str| if t == self.tab { paint("7", &format!(" {s} ")) } else { paint("2", &format!(" {s} ")) };
+        let mut top = vec![String::new(), format!("{}{} {}", if w < 40 { String::new() } else { paint("1", "foreshell  ") }, name(Tab::Settings, "Settings"), name(Tab::Connections, "Connections")), String::new()];
+        let (body, at, keys) = match &self.view {
+            View::Form(f) => self.draw_form(f, w),
+            View::Pick(i) => {
+                let row = |(n, a): (usize, &(&str, &str))| if n == *i { paint("1", &format!("› {}", a.1)) } else { format!("  {}", a.1) };
+                let mut body = vec![paint("1", "AI model"), String::new()];
+                body.extend(AI.iter().enumerate().map(row));
+                (body, i + 2, "↑↓ move   enter choose   esc back")
+            }
+            View::Confirm(new) => {
+                let mut body = wrap(&providers::remote_warning(&Llm::of(new)), w);
+                body.extend([String::new(), paint("1", "Send them there?")]);
+                (body, 0, "y yes   any other key no")
+            }
+            _ if self.tab == Tab::Settings => self.draw_settings(w),
+            _ => self.draw_connections(w),
+        };
+        if self.tab == Tab::Connections && (matches!(self.view, View::Filter) || (matches!(self.view, View::List) && !self.filter.text.is_empty())) {
+            top.push(format!("{} {}", paint("2", "/"), self.filter.show(matches!(self.view, View::Filter), w - 2)));
+        }
+        let mut end = vec![String::new()];
+        match &self.note {
+            Note::None => {}
+            Note::Good(s) => end.extend(wrap(s, w)),
+            Note::Bad(s) => end.extend(wrap(s, w).iter().map(|l| paint("31", l))),
+        }
+        let mut line = String::new(); // the keys, whole ones only
+        for part in keys.split("   ") {
+            if util::len(&line) + util::len(part) + 3 > w {
+                end.push(paint("2", &line));
+                line.clear();
+            }
+            line += if line.is_empty() { "" } else { "   " };
+            line += part;
+        }
+        end.push(paint("2", &line));
+        let room = h.saturating_sub(top.len() + end.len()).max(1);
+        top.extend(window(body, at, room));
+        top.extend(end);
+        top.truncate(h);
+        top.into_iter().map(|l| format!("  {l}")).collect()
+    }
+
+    fn draw_settings(&self, w: usize) -> (Vec<String>, usize, &'static str) {
+        let (mut out, mut line, mut group) = (vec![], 0, "");
+        let name = SETTINGS.iter().map(|s| util::len(s.label)).max().unwrap_or(0).min(w / 2);
+        for (n, row) in Self::rows().into_iter().enumerate() {
+            let on = n == self.at;
+            let (g, label, value) = match row {
+                Some(i) => (SETTINGS[i].group, SETTINGS[i].label, settings::words(&self.cfg, &SETTINGS[i])),
+                None => (settings::AI, "AI model", AI[self.ai_now()].1.to_owned()),
+            };
+            if g != group {
+                out.extend((!group.is_empty()).then(String::new));
+                out.push(paint("2", g));
+                group = g;
+            }
+            let value = fit(&value, w.saturating_sub(name + 8));
+            if on {
+                line = out.len();
+                out.push(paint("1", &format!("› {}  ‹ {value} ›", pad(label, name))));
+            } else {
+                out.push(format!("  {}    {}", pad(label, name), value));
+            }
+        }
+        let about = match Self::rows()[self.at] {
+            Some(i) => format!("{}foreshell settings {} {}", if SETTINGS[i].help.is_empty() { String::new() } else { format!("{}.  ", SETTINGS[i].help) },
+                SETTINGS[i].name, settings::show(&self.cfg, &SETTINGS[i])),
+            None => providers::status(&self.home, &Llm::of(&self.cfg["llm"])),
+        };
+        out.push(String::new());
+        out.push(paint("2", &fit(&about, w)));
+        (out, line, "↑↓ move   ←→ change   tab connections   q close")
+    }
+
+    fn draw_connections(&self, w: usize) -> (Vec<String>, usize, &'static str) {
+        const KEYS: &str = "↑↓ move   ←→ score   0 never   enter change   a another option   n new   x undo yours   / filter   t try   tab settings   q close";
+        let (mut out, mut line, mut group) = (vec![], 0, None);
+        for (n, i) in self.shown().into_iter().enumerate() {
+            let (o, on) = (&self.options[i], n == self.sel);
+            if group != Some(&o.group) {
+                out.extend(group.is_some().then(String::new));
+                out.push(format!("{} {}", paint("2", "after"), paint("1", &fit(&o.group, w.saturating_sub(6)))));
+                group = Some(&o.group);
+            }
+            let mut tag = if o.offered { format!("{}, offered", o.kind) } else { o.kind.clone() };
+            if on && o.count > 0 {
+                tag += &format!(", seen {} times", o.count);
+            }
+            let bar = "█".repeat(((o.score + 9) / 10) as usize);
+            let room = w.saturating_sub(20);
+            let then = fit(&o.then, room);
+            let tag = fit(&tag, room.saturating_sub(util::len(&then)));
+            let row = format!("{} {:<10} {:>3}  {then}", if on { "›" } else { " " }, bar, o.score);
+            if on {
+                line = out.len();
+            }
+            out.push(format!("{}  {}", if on { paint("1", &row) } else { row }, paint("2", &tag)));
+        }
+        if out.is_empty() {
+            out.push(if self.options.is_empty() { "No connections yet. Press n to add one".into() } else { "Nothing matches".into() });
+        }
+        (out, line, KEYS)
+    }
+
+    fn draw_form(&self, f: &Form, w: usize) -> (Vec<String>, usize, &'static str) {
+        let name = f.fields.iter().map(|x| util::len(x.label)).max().unwrap_or(0);
+        let mut out = vec![paint("1", f.title), String::new()];
+        for (i, x) in f.fields.iter().enumerate() {
+            let on = i == f.on;
+            let label = format!("{} {}", if on { "›" } else { " " }, pad(x.label, name));
+            out.push(format!("{}  {}", if on { paint("1", &label) } else { label }, x.show(on, w.saturating_sub(name + 5))));
+        }
+        out.push(String::new());
+        let keys = match f.what {
+            What::Link(_) => {
+                let v: Vec<String> = f.fields.iter().map(Field::get).collect();
+                if !v[0].is_empty() && !v[1].is_empty() {
+                    out.push(match links::validate(&json!(v[0]), &json!(v[1]), &json!(1)) {
+                        Err(e) => paint("31", &fit(&e.0, w)),
+                        Ok(_) if v[3].is_empty() => String::new(),
+                        Ok((when, then, _)) => match links::suggest(&when, &then, &v[3], &mut || Some("update readme".into())) {
+                            Some(s) => format!("Suggests  {}", paint("1", &fit(&s, w.saturating_sub(10)))),
+                            None => "The example doesn't match, so nothing is suggested".into(),
+                        },
+                    });
+                    out.push(String::new());
+                }
+                let help = [("{a}", "one argument, with any name"), ("{user}/{repo}", "parts of one argument"), ("{files...}", "one or more arguments"),
+                    ("...", "anything or nothing, only in the first"), ("{message}", "a commit message, only in the second"), ("{{a}}", "a literal {a}")];
+                out.extend(help.iter().map(|(a, b)| paint("2", &fit(&format!("{a:<15}{b}"), w))));
+                "↑↓ move   enter save   esc back"
+            }
+            What::Try => {
+                out.extend(f.found.iter().map(|s| fit(s, w)));
+                "↑↓ move   enter try   esc back"
+            }
+            What::Ai(_) => "↑↓ move   enter use it   esc back",
+        };
+        (out, f.on + 2, keys)
+    }
+}
+
+// ------------------------------------------------------------------ terminal
+/// The whole window, without echo, until this is dropped.
+struct Screen {
+    before: libc::termios,
+    drawn: (usize, usize, Vec<String>),
+    typed: Vec<u8>,
+}
+
+impl Screen {
+    fn open() -> std::io::Result<Screen> {
+        unsafe {
+            let mut t: libc::termios = std::mem::zeroed();
+            if libc::tcgetattr(0, &mut t) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let before = t;
+            libc::cfmakeraw(&mut t);
+            if libc::tcsetattr(0, libc::TCSAFLUSH, &t) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            let s = Screen { before, drawn: Default::default(), typed: vec![] };
+            s.put("\x1b[?1049h\x1b[?25l\x1b[?7l"); // its own page, no cursor, no wrapping
+            Ok(s)
+        }
+    }
+
+    fn put(&self, s: &str) {
+        let mut o = std::io::stdout().lock();
+        let _ = o.write_all(s.as_bytes()).and_then(|_| o.flush());
+    }
+
+    fn show(&mut self, app: &App) {
+        let mut z: libc::winsize = unsafe { std::mem::zeroed() };
+        unsafe { libc::ioctl(1, libc::TIOCGWINSZ, &mut z) };
+        let (w, h) = if z.ws_col == 0 || z.ws_row == 0 { (80, 24) } else { (z.ws_col as usize, z.ws_row as usize) };
+        let now = (w, h, app.draw(w, h));
+        if now != self.drawn {
+            let lines: Vec<_> = now.2.iter().map(|l| format!("{l}\x1b[K")).collect();
+            self.put(&format!("\x1b[?2026h\x1b[H{}\x1b[J\x1b[?2026l", lines.join("\r\n")));
+            self.drawn = now;
+        }
+    }
+
+    /// Wait for input. False if there is none in time.
+    fn wait(&self, ms: i32) -> bool {
+        let mut p = libc::pollfd { fd: 0, events: libc::POLLIN, revents: 0 };
+        unsafe { libc::poll(&mut p, 1, ms) > 0 }
+    }
+
+    /// None when nothing was pressed for a while.
+    fn key(&mut self) -> std::io::Result<Option<Key>> {
+        loop {
+            // The rest of an arrow or a letter comes right after its first byte. If not, it was Esc.
+            while self.typed.is_empty() || (parse(&self.typed).is_none() && self.wait(40)) {
+                if self.typed.is_empty() && !self.wait(400) {
+                    return Ok(None);
+                }
+                let mut b = [0; 256];
+                let n = std::io::stdin().lock().read(&mut b)?;
+                if n == 0 {
+                    return Ok(Some(Key::Quit)); // the terminal is gone
+                }
+                self.typed.extend(&b[..n]);
+            }
+            let (n, k) = parse(&self.typed).unwrap_or((1, (self.typed[0] == 27).then_some(Key::Esc)));
+            self.typed.drain(..n);
+            if k.is_some() {
+                return Ok(k);
+            }
+        }
+    }
+}
+
+impl Drop for Screen {
+    fn drop(&mut self) {
+        self.put("\x1b[?7h\x1b[?25h\x1b[?1049l");
+        unsafe { libc::tcsetattr(0, libc::TCSAFLUSH, &self.before) };
+    }
+}
+
+/// The first key in these bytes and how many it took. None if there may be more to come.
+fn parse(b: &[u8]) -> Option<(usize, Option<Key>)> {
+    let one = |k| Some((1, Some(k)));
+    match b[0] {
+        27 => match b.get(1)? {
+            b'[' | b'O' => {
+                let end = b[2..].iter().position(|c| (0x40..=0x7e).contains(c))? + 2;
+                let k = match (b[end], &b[2..end]) {
+                    (b'A', _) => Some(Key::Up),
+                    (b'B', _) => Some(Key::Down),
+                    (b'C', _) => Some(Key::Right),
+                    (b'D', _) => Some(Key::Left),
+                    (b'H', _) | (b'~', b"1" | b"7") => Some(Key::Home),
+                    (b'F', _) | (b'~', b"4" | b"8") => Some(Key::End),
+                    (b'Z', _) => Some(Key::BackTab),
+                    (b'~', b"3") => Some(Key::Delete),
+                    (b'~', b"5") => Some(Key::PageUp),
+                    (b'~', b"6") => Some(Key::PageDown),
+                    _ => None,
+                };
+                Some((end + 1, k))
+            }
+            27 => one(Key::Esc),
+            _ => Some((2, None)), // Alt and a key
+        },
+        b'\r' | b'\n' => one(Key::Enter),
+        b'\t' => one(Key::Tab),
+        8 | 127 => one(Key::Back),
+        1 => one(Key::Home),
+        3 | 4 => one(Key::Quit),
+        5 => one(Key::End),
+        21 => one(Key::Clear),
+        c if c < 32 => Some((1, None)),
+        c => {
+            let n = match c { 0..=127 => 1, 0xc0..=0xdf => 2, 0xe0..=0xef => 3, 0xf0..=0xf7 => 4, _ => return Some((1, None)) };
+            let k = std::str::from_utf8(b.get(..n)?).ok().and_then(|s| s.chars().next()).filter(|c| !c.is_control());
+            Some((n, k.map(Key::Char)))
+        }
+    }
+}
+
+pub fn run(mut app: App) -> std::io::Result<()> {
+    let mut s = Screen::open()?;
+    loop {
+        s.show(&app);
+        if app.work() {
+            continue;
+        }
+        match s.key()? {
+            None => app.settle(),
+            Some(k) if app.key(k) => {}
+            Some(_) => break,
+        }
+    }
+    drop(s);
+    if app.stale {
+        (app.reload)();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::Engine;
+    use crate::store::Event;
+    use crate::testing::{fake_server, Dir};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    fn app(d: &Dir, tab: Tab) -> (App, Rc<Cell<u32>>) {
+        d.home().ensure();
+        let ev = |ts: f64, c: &str| Event { ts, session: "s".into(), cmd: c.into(), exit: Some(0), source: "live".into(), ..Default::default() };
+        let t = util::now() - 100.0;
+        Store::open(&d.home().db()).unwrap().add_many(&[ev(t, "mkdir aa"), ev(t + 1.0, "cd aa"), ev(t + 2.0, "mkdir bb"), ev(t + 3.0, "cd bb")]).unwrap();
+        let eng = Engine::open(d.home(), Cfg::of(&d.home().load()), false).unwrap();
+        let reloads = Rc::new(Cell::new(0));
+        let r = reloads.clone();
+        (App::new(d.home(), tab, Box::new(move |q| Some(eng.query(q))), Box::new(move || r.set(r.get() + 1))).unwrap(), reloads)
+    }
+
+    fn plain(a: &App, w: usize, h: usize) -> String {
+        let re = regex::Regex::new("\x1b\\[[0-9;]*m").unwrap();
+        re.replace_all(&a.draw(w, h).join("\n"), "").into_owned()
+    }
+
+    fn press(a: &mut App, keys: &[Key]) {
+        for k in keys {
+            assert!(a.key(*k));
+        }
+    }
+
+    fn write(a: &mut App, s: &str) {
+        s.chars().for_each(|c| press(a, &[Key::Char(c)]));
+    }
+
+    #[test]
+    fn changes_settings() {
+        let d = Dir::new();
+        let (mut a, reloads) = app(&d, Tab::Settings);
+        assert!(plain(&a, 90, 40).contains("› Options to choose from") && plain(&a, 90, 40).contains("‹ 5 ›"));
+        press(&mut a, &[Key::Right, Key::Right]);
+        let cfg = || Cfg::of(&d.home().load());
+        assert!(cfg().count == 7 && reloads.get() == 0); // saved at once, the daemon hears later
+        a.settle();
+        a.settle();
+        assert_eq!(reloads.get(), 1);
+        press(&mut a, &[Key::Right; 5]);
+        assert_eq!(cfg().count, 9);
+        press(&mut a, &[Key::Down, Key::Enter]);
+        assert!(cfg().always);
+        press(&mut a, &[Key::Enter]); // around
+        assert!(!cfg().always);
+        press(&mut a, &[Key::Down, Key::Down, Key::Right]);
+        assert_eq!(cfg().dismiss, "esc-esc");
+        press(&mut a, &[Key::Down, Key::Char(' ')]);
+        assert!(!cfg().next);
+        assert!(!a.key(Key::Char('q')) && !a.key(Key::Esc) && !a.key(Key::Quit));
+    }
+
+    #[test]
+    fn changes_connections() {
+        let d = Dir::new();
+        let (mut a, _) = app(&d, Tab::Connections);
+        let mine = || Links::open(&d.home().links()).items;
+        assert!(plain(&a, 100, 40).contains("after mkdir {a}"));
+        press(&mut a, &[Key::Char('n')]);
+        write(&mut a, "mkdir {a}");
+        press(&mut a, &[Key::Enter]);
+        write(&mut a, "ls {b}");
+        press(&mut a, &[Key::Enter]);
+        assert!(mine().is_empty() && plain(&a, 100, 40).contains("{b} is used"));
+        press(&mut a, &[Key::Clear]);
+        write(&mut a, "ls {a}");
+        press(&mut a, &[Key::Down, Key::Down]);
+        write(&mut a, "mkdir q");
+        assert!(plain(&a, 100, 40).contains("Suggests  ls q"));
+        press(&mut a, &[Key::Up, Key::Clear]);
+        write(&mut a, "x");
+        press(&mut a, &[Key::Enter]);
+        assert!(plain(&a, 100, 40).contains("0 to 100"));
+        press(&mut a, &[Key::Back]);
+        write(&mut a, "85");
+        press(&mut a, &[Key::Enter]);
+        assert_eq!((mine()[0].then.as_str(), mine()[0].score), ("ls {a}", 85));
+        assert_eq!(a.selected().unwrap().then, "ls {a}"); // it's selected
+        press(&mut a, &[Key::Right, Key::Right]);
+        assert_eq!(mine()[0].score, 95);
+        a.settle();
+        assert!(a.selected().unwrap().offered && plain(&a, 100, 40).contains("yours, offered"));
+        press(&mut a, &[Key::Char('0')]);
+        a.settle();
+        assert!(mine()[0].score == 0 && a.selected().unwrap().then == "ls {a}");
+        press(&mut a, &[Key::Char('x')]);
+        assert!(mine().is_empty());
+        // Changing one that was learned makes it yours.
+        press(&mut a, &[Key::Char('/')]);
+        write(&mut a, "mkdir {a}");
+        press(&mut a, &[Key::Enter, Key::Left]);
+        assert_eq!((mine().len(), mine()[0].when.as_str(), mine()[0].then.as_str()), (1, "mkdir {a}", "cd {a}"));
+        press(&mut a, &[Key::Esc]); // clears the filter first
+        assert!(a.filter.text.is_empty());
+        press(&mut a, &[Key::Char('/')]);
+        write(&mut a, "zzz");
+        assert!(plain(&a, 100, 40).contains("Nothing matches"));
+        press(&mut a, &[Key::Enter, Key::Right, Key::Enter, Key::Char('x'), Key::Char('0'), Key::Down]); // nothing selected
+        press(&mut a, &[Key::Esc, Key::Char('t')]);
+        write(&mut a, "mkdir zz");
+        press(&mut a, &[Key::Enter]);
+        assert!(plain(&a, 100, 40).contains("cd zz"));
+    }
+
+    #[test]
+    fn a_broken_file_is_left_alone() {
+        let d = Dir::new();
+        std::fs::write(d.home().links(), "[oops").unwrap();
+        let (mut a, _) = app(&d, Tab::Connections);
+        assert!(plain(&a, 100, 40).contains("connections.json"));
+        press(&mut a, &[Key::Right]);
+        assert!(plain(&a, 100, 40).contains("Fix the file first"));
+        assert_eq!(std::fs::read_to_string(d.home().links()).unwrap(), "[oops");
+    }
+
+    #[test]
+    fn chooses_the_ai() {
+        let (d, srv) = (Dir::new(), fake_server());
+        let (mut a, _) = app(&d, Tab::Settings);
+        let ai = App::rows().iter().position(Option::is_none).unwrap();
+        let llm = || Cfg::of(&d.home().load()).llm;
+        let server = |a: &mut App, url: &str| {
+            a.at = ai;
+            press(a, &[Key::Enter, Key::Up, Key::Up, Key::Up, Key::Up, Key::Down, Key::Down, Key::Enter]);
+            press(a, &[Key::Enter]);
+            press(a, &[Key::Clear]);
+            write(a, url);
+            press(a, &[Key::Enter]);
+        };
+        server(&mut a, "https://ai.example.com/v1");
+        assert!(plain(&a, 60, 30).contains("not on this computer") && !a.work() && !d.home().config().exists());
+        press(&mut a, &[Key::Enter]); // only y is yes
+        assert!(!a.work() && !d.home().config().exists());
+        server(&mut a, &srv.url);
+        assert!(plain(&a, 90, 30).contains("Trying it") && a.work() && plain(&a, 90, 30).contains("It works"));
+        assert_eq!(llm().url.unwrap(), srv.url);
+        *util::lock(&srv.status) = 500;
+        a.at = ai;
+        press(&mut a, &[Key::Enter, Key::Enter, Key::Enter]);
+        assert!(a.work() && matches!(a.note, Note::Bad(_)) && matches!(a.view, View::Form(_)));
+        press(&mut a, &[Key::Esc, Key::Enter, Key::Down, Key::Down, Key::Enter]);
+        assert!(!llm().enabled);
+    }
+
+    #[test]
+    fn fits_any_window() {
+        let d = Dir::new();
+        let (mut a, _) = app(&d, Tab::Connections);
+        Links::open(&d.home().links()).put(&json!("mkdir {a}"), &json!("echo \u{1b}[31m"), &json!(99), None).unwrap();
+        a.build();
+        let views: [&[Key]; 6] = [&[], &[Key::End], &[Key::Char('n')], &[Key::Esc, Key::Char('/'), Key::Char('m')], &[Key::Esc, Key::Tab], &[Key::End]];
+        for keys in views {
+            press(&mut a, keys);
+            for (w, h) in [(1, 1), (30, 8), (80, 24), (200, 60)] {
+                let text = plain(&a, w, h);
+                assert!(text.lines().count() <= h && !text.contains('\x1b'));
+                assert!(w < 30 || text.lines().all(|l| util::len(l) <= w), "{w}x{h}\n{text}");
+                assert!(h < 24 || matches!(a.view, View::Filter) || text.contains('›'), "{w}x{h}\n{text}");
+            }
+        }
+    }
+
+    #[test]
+    fn reads_keys() {
+        let all = |b: &[u8]| {
+            let (mut b, mut out) = (b.to_vec(), vec![]);
+            while !b.is_empty() {
+                let (n, k) = parse(&b).unwrap_or((1, Some(Key::Esc)));
+                b.drain(..n);
+                out.extend(k);
+            }
+            out
+        };
+        assert_eq!(all(b"\x1b[A\x1bOB\x1b[1;5C\x1b[3~q\r"), [Key::Up, Key::Down, Key::Right, Key::Delete, Key::Char('q'), Key::Enter]);
+        assert_eq!(all("é→\x7f\x1b".as_bytes()), [Key::Char('é'), Key::Char('→'), Key::Back, Key::Esc]);
+        assert_eq!(all(b"\x1b\x1b[Dx\x1bf\xffy"), [Key::Esc, Key::Left, Key::Char('x'), Key::Char('y')]);
+        assert!(parse(b"\x1b").is_none() && parse(b"\x1b[1").is_none() && parse(&"é".as_bytes()[..1]).is_none());
+    }
+}

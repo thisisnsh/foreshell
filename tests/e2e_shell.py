@@ -35,6 +35,7 @@ ESC, LEFT = "\x1b", "\x1b[D"
 class Term:
     def __init__(self, argv, env, cwd):
         self.screen = pyte.Screen(COLS, ROWS)
+        self.raw = b""  # everything it printed
         self.bells = 0
         self.screen.bell = self._bell  # before ByteStream, which looks its handlers up once
         self.stream = pyte.ByteStream(self.screen)
@@ -58,6 +59,7 @@ class Term:
                     data = os.read(self.fd, 65536)
                 except OSError:
                     return
+                self.raw += data
                 self.stream.feed(data)
 
     def send(self, s: str, wait=0.4):

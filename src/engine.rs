@@ -437,7 +437,7 @@ impl Engine {
         }
     }
 
-    /// For the command line and the browser page: what would be offered, and why.
+    /// For the command line and its menus: what would be offered, and why.
     pub fn query(&self, q: &Value) -> Value {
         let mut guard = lock(&self.st);
         let st = &mut *guard;

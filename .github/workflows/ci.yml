@@ -21,4 +21,6 @@ jobs:
       - run: python3 -m venv .venv && .venv/bin/pip install -q pyte
       - run: .venv/bin/python tests/e2e_shell.py zsh
       - if: ${{ !cancelled() }}
+        run: .venv/bin/python tests/e2e_menu.py
+      - if: ${{ !cancelled() }}
         run: .venv/bin/python tests/e2e_shell.py bash --shell /bin/bash

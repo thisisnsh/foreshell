@@ -129,12 +129,6 @@ pub fn detach(cmd: &mut Command) -> &mut Command {
     }
 }
 
-pub fn random_token(bytes: usize) -> String {
-    let mut b = vec![0u8; bytes];
-    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut b)).expect("no random numbers");
-    b.iter().map(|x| format!("{x:02x}")).collect()
-}
-
 /// Quote for a shell, only when needed.
 pub fn quote(s: &str) -> String {
     if !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c)) {

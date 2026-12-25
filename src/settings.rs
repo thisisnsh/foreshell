@@ -1,4 +1,4 @@
-//! The settings people see, in one list, for `foreshell settings` and the Settings tab.
+//! The settings people see, in one list, for `foreshell settings`.
 use crate::config;
 use crate::links::Problem;
 use serde_json::{json, Value};
@@ -15,7 +15,7 @@ pub struct Setting {
     pub name: &'static str,
     key: &'static str,
     pub label: &'static str,
-    help: &'static str,
+    pub help: &'static str,
     kind: Kind,
     pub group: &'static str,
 }
@@ -25,7 +25,7 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 }
 
 const MAIN: &str = "Suggestions";
-const AI: &str = "AI";
+pub const AI: &str = "AI";
 pub static SETTINGS: [Setting; 11] = [
     s(MAIN, "options", "suggestions.count", "Options to choose from", "How many ↓ (or → again in bash) goes through", Number(1, 9)),
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
@@ -87,16 +87,34 @@ pub fn show(cfg: &Value, s: &Setting) -> String {
     }
 }
 
-pub fn as_json(cfg: &Value) -> Vec<Value> {
-    let row = |s: &Setting| {
-        let (kind, lo, hi, choices) = match s.kind {
-            Switch => ("switch", 0, 100, vec![]),
-            Percent => ("percent", 0, 100, vec![]),
-            Number(lo, hi) => ("number", lo, hi, vec![]),
-            Choice(c) => ("choice", 0, 100, c.to_vec()),
-        };
-        json!({"name": s.name, "label": s.label, "help": s.help, "kind": kind, "low": lo, "high": hi,
-               "choices": choices, "group": s.group, "value": get(cfg, s)})
+/// The value as people read it.
+pub fn words(cfg: &Value, s: &Setting) -> String {
+    match s.kind {
+        Switch => if get(cfg, s) == false { "Off" } else { "On" }.into(),
+        Choice(all) => {
+            let v = show(cfg, s);
+            all.iter().find(|c| c.0 == v).map_or(v.clone(), |c| c.1.into())
+        }
+        _ => show(cfg, s),
+    }
+}
+
+/// The next value up or down. `around` goes back to the first after the last. False if it
+/// was the last already.
+pub fn turn(cfg: &mut Value, s: &Setting, up: bool, around: bool) -> bool {
+    let old = get(cfg, s);
+    let step = |v: i64, by: i64, lo: i64, hi: i64| {
+        let n = v + if up { by } else { -by };
+        if around && n > hi { lo } else { n.clamp(lo, hi) }
     };
-    SETTINGS.iter().map(row).collect()
+    let new = match s.kind {
+        Switch => json!(old == false),
+        Number(lo, hi) => json!(step(old.as_i64().unwrap_or(lo), 1, lo, hi)),
+        Percent => json!(step(old.as_i64().unwrap_or(0), 5, 0, 100)),
+        Choice(all) => {
+            let i = all.iter().position(|c| old == c.0).unwrap_or(0) as i64;
+            json!(all[step(i, 1, 0, all.len() as i64 - 1) as usize].0)
+        }
+    };
+    new != old && put(cfg, &json!(s.name), &new).is_ok()
 }

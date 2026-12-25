@@ -96,7 +96,8 @@ sooner. `↑` on the first option closes just the list. In bash, `→` after the
 In zsh, `⌥→` or `Alt-F` accepts one word at a time. In bash 4 or newer, `→` also completes what you've
 started typing.
 
-`foreshell ui` opens a page on your computer with your settings, connections and stats.
+`foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. The
+keys are shown at the bottom. `foreshell stats` shows how much typing you've saved.
 
 ### Connections
 
@@ -104,7 +105,8 @@ A connection says "after this command, suggest that one". foreshell learns them 
 can add your own.
 
 ```sh
-foreshell connections                                      # all of them, with their scores
+foreshell connections                                      # see and change them in a menu
+foreshell connections list                                 # or print them
 foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
 foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
 foreshell connections set 2 --score 40
@@ -128,7 +130,7 @@ edit by hand.
 ### Settings
 
 ```sh
-foreshell settings                  # all of them
+foreshell settings                  # see and change them in a menu
 foreshell settings list always      # change one
 ```
 
@@ -168,7 +170,6 @@ variable that you name with `--key-env`.
 | Command | |
 |---|---|
 | `foreshell check` | Shows what works here and how to fix the rest |
-| `foreshell ui` | Settings, stats and connections in the browser |
 | `foreshell settings` | Shows or changes settings |
 | `foreshell stats` | Typing saved, most used commands, what fails |
 | `foreshell connections` | Shows or changes connections |
@@ -256,6 +257,7 @@ cargo build --release
 
 python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a real shell in a pty
 .venv/bin/python tests/e2e_shell.py zsh --omz
+.venv/bin/python tests/e2e_menu.py
 .venv/bin/python tests/e2e_shell.py bash --shell /path/to/bash --llm
 ```
 
@@ -264,7 +266,7 @@ Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 In `src/`: `shellparse.rs` (lexer, templates), `model.rs` (ranker), `train.rs` (replay, eval),
 `links.rs` (connections), `starters.rs` (built-in ones), `board.rs` (all options with their scores),
 `engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history),
-`stats.rs`, `ui.rs` (browser page, with `web/`), `setup.rs` and `check.rs` (installing), `main.rs` (command
+`stats.rs`, `menu.rs` (settings and connections in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 
 **Releasing.** Set the version in `Cargo.toml`, then push a tag like `v0.2.0`. The release workflow builds the

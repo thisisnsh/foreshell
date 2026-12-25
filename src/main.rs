@@ -5,6 +5,7 @@ mod config;
 mod daemon;
 mod engine;
 mod links;
+mod menu;
 mod model;
 mod msggen;
 mod providers;
@@ -17,7 +18,6 @@ mod store;
 #[cfg(test)]
 mod testing;
 mod train;
-mod ui;
 mod util;
 
 use check::Level;
@@ -92,20 +92,12 @@ enum Cmd {
         #[arg(long)]
         shell: Option<Shells>,
     },
-    /// Stats, connections and settings in your browser (this computer only)
-    Ui {
-        #[arg(long, default_value_t = 0)]
-        port: u16,
-        #[arg(long)]
-        no_open: bool,
-    },
     /// See and change settings
     Settings { name: Option<String>, value: Option<String> },
     /// See, add and change "after X, suggest Y"
     #[command(visible_alias = "conn")]
     Connections {
-        #[arg(default_value = "list")]
-        action: LinkDo,
+        action: Option<LinkDo>,
         args: Vec<String>,
         /// 0 (never suggest) to 100 (always first)
         #[arg(long)]
@@ -321,7 +313,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
     if util::env("FORESHELL_BIN").is_none() {
         say!("  {}", c("1", "Open a new tab to start"));
     }
-    say!("  {}{} ui\n", c("2", "Settings, stats and connections  "), check::me(home));
+    say!("  {}{} settings\n", c("2", "Change anything  "), check::me(home));
     Ok(0)
 }
 
@@ -477,7 +469,6 @@ fn show_stats(home: &Home, top: usize, days: u16, raw: bool) -> Done {
     table("Worth an alias (characters typed so far)", rows(&d["alias_ideas"], 5), &|r| format!("{:>6}  {}×  {}", num(&r[2]), int(&r[1]), text(&r[0], 80)));
     table("Fails most", rows(&d["failing"], 5), &|r| format!("{:>5} of {:<5} {}", int(&r[1]), int(&r[2]), text(&r[0], 80)));
     table("Most time spent waiting", rows(&d["slow"], 5), &|r| format!("{:>4}m {:02}s  {}", int(&r[1]) / 60, int(&r[1]) % 60, text(&r[0], 80)));
-    say!("\n{}", c("2", "Charts and connections: foreshell ui"));
     Ok(0)
 }
 
@@ -543,7 +534,7 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
                     say!("  {mark} {score:>3} {}  {}  {}", c(if top { "32" } else { "34" }, &bar), o["then"].as_str().unwrap_or(""), c("2", &tag));
                 }
             }
-            say!("\n{}foreshell ui", c("2", "› is what gets offered. Change scores in the browser:  "));
+            say!("\n{}foreshell connections", c("2", "› is what gets offered. Change them:  "));
         }
     }
     Ok(0)
@@ -573,7 +564,7 @@ fn change_settings(home: &Home, name: Option<String>, value: Option<String>) -> 
             }
             say!("  {:<12}{}  {}", s.name, c("36", &format!("{:<8}", settings::show(&cfg, s))), s.label);
         }
-        say!("\n{}foreshell settings list always{}foreshell ui\n", c("2", "Change one:  "), c("2", "     In the browser:  "));
+        say!("\n{}foreshell settings list always\n", c("2", "Change one:  "));
         return Ok(0);
     };
     match value {
@@ -676,21 +667,16 @@ fn forget(home: &Home, text: &str) -> Done {
     Ok(0)
 }
 
-fn browser(home: &Home, port: u16, open: bool) -> Done {
+/// Menus need a real terminal. Anything else, like a pipe, gets plain text.
+fn menus() -> bool {
+    tty() && std::io::stdin().is_terminal() && util::env("TERM").is_some_and(|t| t != "dumb")
+}
+
+fn menu(home: &Home, tab: menu::Tab) -> Done {
     daemon::start(home);
     let (a, b) = (home.clone(), home.clone());
-    let app = ui::App { home: home.clone(), ask: Box::new(move |q| daemon::query(&a, q, 10.0)), reload: Box::new(move || daemon::restart(&b)) };
-    let url = match ui::serve(app, port) {
-        Ok(u) => u,
-        Err(e) => return oops(&format!("can't use port {port}: {e}")),
-    };
-    say!("foreshell ui: {url}\nOnly this computer can open it. Press Ctrl-C to stop.");
-    if open {
-        ui::open_browser(&url);
-    }
-    loop {
-        std::thread::park();
-    }
+    menu::run(menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)))?)?;
+    Ok(0)
 }
 
 fn run(home: &Home, cmd: Cmd) -> Done {
@@ -707,9 +693,10 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Cmd::Install { shell, yes, no_import, reimport, no_train } => install(home, shell, yes, !no_import, reimport, !no_train),
         Cmd::Uninstall { purge } => uninstall(home, purge),
         Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
-        Cmd::Ui { port, no_open } => browser(home, port, !no_open),
+        Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings),
+        Cmd::Connections { action: None, .. } if menus() => menu(home, menu::Tab::Connections),
         Cmd::Settings { name, value } => change_settings(home, name, value),
-        Cmd::Connections { action, args, score, when, then, n } => connections(home, action, &args, score, when, then, n),
+        Cmd::Connections { action, args, score, when, then, n } => connections(home, action.unwrap_or(LinkDo::List), &args, score, when, then, n),
         Cmd::Llm { action, args, model, key_env, allow_remote } => llm(home, action, &args, model.as_deref(), key_env.as_deref(), allow_remote),
         Cmd::Stats { n, days, json } => show_stats(home, n, days, json),
         Cmd::Predict { buffer, after, cwd, k } => {

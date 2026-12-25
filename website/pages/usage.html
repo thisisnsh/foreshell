@@ -9,9 +9,11 @@
 <p>In zsh, <kbd>Esc</kbd> dismisses the suggestions until you clear the line or run something, and <kbd>↓</kbd> brings them back sooner.</p>
 <p>In zsh, <kbd>⌥→</kbd> or <kbd>Alt-F</kbd> accepts one word at a time. In bash 4 or newer, <kbd>→</kbd> also completes what you've started typing.</p>
 <p>The arrows only do this on the line you're typing. When you browse your history, they work as before.</p></section>
-<section id="usage-browser"><h2>Settings and stats in your browser</h2>
-<div class="code"><pre>foreshell ui</pre><button type="button">Copy</button></div>
-<p>This opens a page on your computer where you can change settings, edit connections, and see how much typing you've saved, what you run most, and which aliases would be worth making. Only your computer can open it.</p></section>
+<section id="usage-menus"><h2>Settings, connections and stats</h2>
+<div class="code"><pre>foreshell settings
+foreshell connections
+foreshell stats</pre><button type="button">Copy</button></div>
+<p>The first two open menus in the terminal, where you can change settings, choose an AI model, and add or change connections. <kbd>Tab</kbd> goes from one to the other, and the keys are shown at the bottom. The last one shows how much typing you've saved, what you run most, and which aliases would be worth making.</p></section>
 <section id="usage-connections"><h2>Connections</h2>
 <p>A connection says “after this command, suggest that one”. foreshell learns them by itself, and you can add your own.</p>
 <div class="code"><pre>foreshell connections
@@ -50,4 +52,4 @@ foreshell llm disable</pre><button type="button">Copy</button></div>
 <p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
-<tr><td class="m">foreshell check</td><td>Shows what works here and how to fix the rest</td></tr><tr><td class="m">foreshell ui</td><td>Settings, stats and connections in the browser</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes settings</td></tr><tr><td class="m">foreshell stats</td><td>Typing saved, most used commands, what fails</td></tr><tr><td class="m">foreshell connections</td><td>Shows or changes connections</td></tr><tr><td class="m">foreshell llm</td><td>Chooses, tests or turns off the AI model</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell eval</td><td>Measures it on your own history</td></tr><tr><td class="m">foreshell train</td><td>Learns the ranking again from your history</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>
+<tr><td class="m">foreshell check</td><td>Shows what works here and how to fix the rest</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes settings</td></tr><tr><td class="m">foreshell stats</td><td>Typing saved, most used commands, what fails</td></tr><tr><td class="m">foreshell connections</td><td>Shows or changes connections</td></tr><tr><td class="m">foreshell llm</td><td>Chooses, tests or turns off the AI model</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell eval</td><td>Measures it on your own history</td></tr><tr><td class="m">foreshell train</td><td>Learns the ranking again from your history</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

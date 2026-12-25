@@ -15,7 +15,7 @@
 <dt>The command foreshell isn't found</dt><dd>Your shell doesn't look in the folder it was installed to. This always works: <code>~/.foreshell/bin/foreshell check</code></dd>
 <dt>My zsh-autosuggestions stopped working</dt><dd>foreshell takes its place so you don't get two suggestions at once. To keep the other one, put <code>export FORESHELL_KEEP_AUTOSUGGEST=1</code> above the foreshell block in <code>~/.zshrc</code>.</dd></dl></section>
 <section id="help-suggestions"><h2>Suggestions</h2><dl class="faq">
-<dt>It keeps suggesting something I don't want</dt><dd>Hide it after that command, or in <code>foreshell ui</code>:<div class="code"><pre>foreshell connections hide 'git push ...' 'git push --force'</pre><button type="button">Copy</button></div></dd>
+<dt>It keeps suggesting something I don't want</dt><dd>Hide it after that command, or press <kbd>0</kbd> on it in <code>foreshell connections</code>:<div class="code"><pre>foreshell connections hide 'git push ...' 'git push --force'</pre><button type="button">Copy</button></div></dd>
 <dt>Why did it suggest that?</dt><dd>Ask it. This lists what it would suggest, and where each one came from:<div class="code"><pre>foreshell predict --after "git add ."</pre><button type="button">Copy</button></div></dd>
 <dt>It didn't learn from another tab</dt><dd>Tabs without foreshell are picked up through your shell's history file a little later, if that file has timestamps. Turn them on with <code>setopt EXTENDED_HISTORY</code> in zsh, or by setting <code>HISTTIMEFORMAT</code> in bash.</dd></dl></section>
 <section id="help-private"><h2>Private things</h2><dl class="faq">
