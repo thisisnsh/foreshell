@@ -37,8 +37,11 @@ type Done = Result<i32, Box<dyn Error>>;
 impl Error for Problem {}
 
 #[derive(Parser)]
-#[command(name = "foreshell", version, about = "AI next-command suggestions for zsh and bash.\nWithout a command: what works, how to fix the rest, and how to use it")]
+#[command(name = "foreshell", version, disable_version_flag = true, about = "AI next-command suggestions for zsh and bash.\nWithout a command: what works, how to fix the rest, and how to use it")]
 struct Cli {
+    /// Show which version this is
+    #[arg(short = 'v', short_alias = 'V', long, action = clap::ArgAction::Version)]
+    version: Option<bool>,
     #[command(subcommand)]
     cmd: Option<Cmd>,
 }
@@ -111,6 +114,8 @@ enum Cmd {
     },
     /// Get the latest release or install a specific version
     Update { version: Option<String> },
+    /// Show which version this is
+    Version,
     /// Teach a follow-up interactively or with two quoted commands
     Teach { args: Vec<String> },
     /// See, teach, prefer and remove follow-ups
@@ -654,6 +659,10 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             _ => change_settings(home, &name, &value),
         },
         Cmd::Update { version } => update::run(home, version.as_deref()),
+        Cmd::Version => {
+            say!("foreshell {}", env!("CARGO_PKG_VERSION"));
+            Ok(0)
+        }
         Cmd::Teach { args } if args.is_empty() && menus() => menu(home, menu::Tab::Suggestions, true),
         Cmd::Teach { args } => suggestions(home, LinkDo::Add, &args, 0),
         Cmd::Suggestions { action, args, n } => suggestions(home, action.unwrap_or(LinkDo::List), &args, n),
@@ -751,8 +760,17 @@ mod tests {
     }
 
     #[test]
+    fn every_way_to_ask_for_the_version_works() {
+        for flag in ["-v", "-V", "--version"] {
+            let e = Cli::try_parse_from(["foreshell", flag]).err().unwrap();
+            assert_eq!(e.kind(), clap::error::ErrorKind::DisplayVersion, "{flag}");
+        }
+        assert!(matches!(Cli::try_parse_from(["foreshell", "version"]).unwrap().cmd, Some(Cmd::Version)));
+    }
+
+    #[test]
     fn the_help_has_what_people_need_and_no_more() {
         let shown: Vec<_> = Cli::command().get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name().to_owned()).collect();
-        assert_eq!(shown, ["install", "uninstall", "settings", "update", "teach", "suggestions", "stats", "predict", "forget"]);
+        assert_eq!(shown, ["install", "uninstall", "settings", "update", "version", "teach", "suggestions", "stats", "predict", "forget"]);
     }
 }

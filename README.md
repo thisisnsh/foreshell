@@ -250,6 +250,7 @@ variable that you name with `--key-env`.
 | `foreshell suggestions` | Shows or changes what is suggested after each command |
 | `foreshell teach` | Teaches a follow-up interactively or with two quoted commands |
 | `foreshell update [VERSION]` | Installs the latest release or a specific version |
+| `foreshell version` | Shows which version you have, like `foreshell -v` |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
 | `foreshell stats` | Keystrokes saved, what to teach it and what you use most |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
