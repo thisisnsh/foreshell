@@ -1,0 +1,29 @@
+<!-- title: Autosuggestions for bash, like zsh and fish -->
+<!-- description: zsh-autosuggestions doesn't work in bash. Three ways to get suggestions there: a setting you already have, ble.sh, or foreshell. Includes the bash 3.2 in macOS. -->
+<!-- head: Autosuggestions for bash | zsh-autosuggestions only works in zsh. Here are three ways to get suggestions in bash. -->
+<section id="bash-short"><h2>The short version</h2>
+<table class="stack"><thead><tr><th>Way</th><th>What you get</th><th>Needs</th></tr></thead><tbody>
+<tr><td>Search with ↑</td><td>Past commands that start with what you typed</td><td>Nothing. It's part of bash.</td></tr>
+<tr><td>ble.sh</td><td>Grey text as you type, and colors</td><td>bash 4 or newer</td></tr>
+<tr><td>foreshell</td><td>Your likely next command, when you press <kbd>→</kbd></td><td>bash 3.2 or newer</td></tr></tbody></table>
+<p>To see which bash you have, run <code>echo $BASH_VERSION</code>. The one that comes with macOS is 3.2.</p></section>
+<section id="bash-arrows"><h2>Search with the arrow keys</h2>
+<p>Put this in <code>~/.inputrc</code> and open a new tab:</p>
+<div class="code"><pre>"\e[A": history-search-backward
+"\e[B": history-search-forward</pre><button type="button">Copy</button></div>
+<p>Now type <code>git</code> and press <kbd>↑</kbd>. You only go through commands that start with <code>git</code>. On an empty line the arrows work as before.</p>
+<p>If you do nothing else, do this. It installs nothing and works in every bash.</p></section>
+<section id="bash-ble"><h2>Grey text with ble.sh</h2>
+<p><a href="https://github.com/akinomyoga/ble.sh">ble.sh</a> replaces the part of bash that reads what you type. That lets it show grey text after the cursor, as fish and zsh-autosuggestions do, and color your commands too. Press <kbd>→</kbd> to accept.</p>
+<div class="code"><pre>git clone --recursive --depth 1 --shallow-submodules https://github.com/akinomyoga/ble.sh.git
+make -C ble.sh install PREFIX=~/.local
+echo 'source -- ~/.local/share/blesh/ble.sh' >> ~/.bashrc</pre><button type="button">Copy</button></div>
+<p>It needs <code>git</code>, GNU <code>make</code> and <code>gawk</code>. It's the closest thing to zsh-autosuggestions in bash. It also changes a lot about how your command line works, so read its notes if you use fzf. On a Mac, new tabs read <code>~/.bash_profile</code> instead of <code>~/.bashrc</code>, so put the last line there.</p></section>
+<section id="bash-foreshell"><h2>Your next command with foreshell</h2>
+<p>foreshell is our tool. It leaves bash's own line editing in place, so it can't draw grey text after the cursor. What it does depends on your version:</p>
+<ul><li><b>bash 4 or newer:</b> type a letter or more and press <kbd>→</kbd>. The suggestion appears on your line. Press <kbd>→</kbd> again for the next one.</li><li><b>bash 3.2:</b> your likeliest next command is in a dim line above the prompt. <kbd>Ctrl-]</kbd> takes it.</li></ul>
+<p>It looks at what you just ran, not only at the letters you typed. After <code>mkdir shop</code>, <code>c</code> gives you <code>cd shop</code>.</p>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div></section>
+<section id="bash-switch"><h2>Or switch to zsh</h2>
+<p>If grey text matters most to you, zsh is the easier place to get it. New Mac accounts already use it. On Linux, install it and run <code>chsh -s "$(command -v zsh)"</code>. Most of what you type stays the same, but your <code>~/.bashrc</code> isn't read, so move your aliases to <code>~/.zshrc</code>.</p>
+<p>foreshell shows grey text as you type in zsh, and learns from both shells.</p></section>

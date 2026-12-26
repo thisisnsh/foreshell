@@ -1,0 +1,35 @@
+<!-- title: zsh-autosuggestions not working? How to fix it -->
+<!-- description: Fix zsh-autosuggestions when no grey text shows, the right arrow doesn't accept, the text is invisible or typing is slow. Start with one command that finds the cause. -->
+<!-- head: zsh-autosuggestions not working | One command tells you if the plugin is loaded. Then go to the fix that fits. -->
+<section id="fix-check"><h2>Is it loaded?</h2>
+<div class="code"><pre>print ${+functions[_zsh_autosuggest_start]}</pre><button type="button">Copy</button></div>
+<ul><li><b>0</b> means that zsh didn't load it. <a href="#fix-load">Load it</a>.</li><li><b>1</b> means that it's loaded, and something else is wrong. <a href="#fix-see">Go to the next one</a>.</li></ul>
+<p>If you see an error, you may not be in zsh. Check with <code>echo $0</code>. The plugin doesn't work in <a href="bash-autosuggestions.html">bash</a>.</p></section>
+<section id="fix-load"><h2>It isn't loaded</h2><dl class="faq">
+<dt>With Oh My Zsh</dt><dd>Put the plugin in the folder for custom plugins:<div class="code"><pre>git clone https://github.com/zsh-users/zsh-autosuggestions ${ZSH_CUSTOM:-~/.oh-my-zsh/custom}/plugins/zsh-autosuggestions</pre><button type="button">Copy</button></div>Then add its name to the list in <code>~/.zshrc</code>, with spaces and no commas. The list has to be above the line that loads Oh My Zsh:<div class="code"><pre class="out">plugins=(git zsh-autosuggestions)
+source $ZSH/oh-my-zsh.sh</pre></div></dd>
+<dt>With Homebrew</dt><dd><code>brew install</code> doesn't turn it on. Add this to the end of <code>~/.zshrc</code>:<div class="code"><pre>source $(brew --prefix)/share/zsh-autosuggestions/zsh-autosuggestions.zsh</pre><button type="button">Copy</button></div></dd>
+<dt>Then</dt><dd>Open a new tab. Tabs that are already open don't change.</dd></dl></section>
+<section id="fix-see"><h2>No grey text shows</h2><dl class="faq">
+<dt>The text is there, but you can't see it</dt><dd>Type the start of a command you just ran and press <kbd>→</kbd>. If the rest appears, your theme has the same color for grey and for the background. Choose another grey:<div class="code"><pre>ZSH_AUTOSUGGEST_HIGHLIGHT_STYLE='fg=244'</pre><button type="button">Copy</button></div></dd>
+<dt>Your history is empty</dt><dd>By default it only suggests commands you've run before. Run <code>history</code>. If it's nearly empty in a new tab, zsh isn't saving it. Add this to <code>~/.zshrc</code>:<div class="code"><pre>HISTFILE=~/.zsh_history
+HISTSIZE=50000
+SAVEHIST=50000
+setopt SHARE_HISTORY</pre><button type="button">Copy</button></div></dd>
+<dt>You want suggestions for commands you haven't run</dt><dd>Let it use completions too. This needs <code>compinit</code>, which Oh My Zsh runs for you:<div class="code"><pre>ZSH_AUTOSUGGEST_STRATEGY=(history completion)</pre><button type="button">Copy</button></div></dd>
+<dt>You installed foreshell</dt><dd>foreshell takes its place, so that you don't get two suggestions at once. To keep zsh-autosuggestions, put <code>export FORESHELL_KEEP_AUTOSUGGEST=1</code> above the foreshell block in <code>~/.zshrc</code>.</dd></dl></section>
+<section id="fix-key"><h2>→ doesn't accept it</h2>
+<p>The cursor has to be at the end of the line. If it is, another plugin or your own settings may have taken the key. Add a key of your own, here <kbd>Ctrl-Space</kbd>, below the line that loads the plugin:</p>
+<div class="code"><pre>bindkey '^ ' autosuggest-accept</pre><button type="button">Copy</button></div></section>
+<section id="fix-slow"><h2>Typing or pasting is slow</h2>
+<p>Stop it from looking for suggestions when the line is long, which is what happens when you paste:</p>
+<div class="code"><pre>ZSH_AUTOSUGGEST_BUFFER_MAX_SIZE=20</pre><button type="button">Copy</button></div>
+<p>If every new prompt is slow, <code>ZSH_AUTOSUGGEST_MANUAL_REBIND=1</code> can help. Plugins that load after it may then not work well with it.</p></section>
+<section id="fix-other"><h2>Still broken?</h2>
+<p>Try it without your settings. This opens a zsh that reads no <code>~/.zshrc</code>:</p>
+<div class="code"><pre>zsh -f</pre><button type="button">Copy</button></div>
+<p>Load the plugin there with its <code>source</code> line, run <code>echo hello world</code>, and type <code>ec</code>. If grey text shows, something in your <code>~/.zshrc</code> gets in the way. Turn off half of your plugins, and then half of what's left, until you find it. If you use zsh-syntax-highlighting, load it last.</p>
+<p>If it doesn't show there either, look through <a href="https://github.com/zsh-users/zsh-autosuggestions/issues">the plugin's issues</a>.</p></section>
+<section id="fix-more"><h2>It works, but suggests the wrong thing</h2>
+<p>It picks the most recent command that starts with what you typed. To have it prefer what followed your last command, use <code>ZSH_AUTOSUGGEST_STRATEGY=(match_prev_cmd history)</code>.</p>
+<p>If you want more than that, we make foreshell, which learns what you run next. Here is <a href="zsh-autosuggestions-alternative.html">how they compare</a>.</p></section>

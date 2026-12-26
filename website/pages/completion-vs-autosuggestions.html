@@ -1,0 +1,28 @@
+<!-- title: Tab completion vs autosuggestions: what's the difference? -->
+<!-- description: Tab completion shows what a command accepts. Autosuggestions show what you're likely to run. How each one works in zsh, bash and fish, and why to use both. -->
+<!-- head: Completion or suggestions? | Tab completion shows what's possible. Autosuggestions show what's likely. You want both. -->
+<section id="vs-short"><h2>The short version</h2>
+<table class="stack"><thead><tr><th></th><th>Tab completion</th><th>Autosuggestions</th></tr></thead><tbody>
+<tr><td>Answers</td><td>What can I type here?</td><td>What do I usually type here?</td></tr>
+<tr><td>Comes from</td><td>Descriptions of each command, and your files</td><td>Commands you ran before</td></tr>
+<tr><td>Appears</td><td>When you press <kbd>Tab</kbd></td><td>As you type, in grey</td></tr>
+<tr><td>Fills in</td><td>The next word</td><td>The rest of the line</td></tr>
+<tr><td>Accept with</td><td><kbd>Tab</kbd></td><td><kbd>→</kbd></td></tr>
+<tr><td>Best for</td><td>File names, branches and flags</td><td>Commands you run again and again</td></tr></tbody></table></section>
+<section id="vs-tab"><h2>Tab completion</h2>
+<div class="code"><pre class="out">$ git checkout ⇥
+develop  fix-login  main</pre></div>
+<p>Your shell knows, or is told, what each command accepts. It can offer a branch you've never used, but it doesn't know which one you want.</p>
+<ul><li><b>zsh</b> has it built in. Turn it on with <code>autoload -Uz compinit</code> and <code>compinit</code> in <code>~/.zshrc</code>.</li><li><b>bash</b> completes file names by itself. Install the package <code>bash-completion</code> for the rest.</li><li><b>fish</b> has it on from the start.</li></ul></section>
+<section id="vs-grey"><h2>Autosuggestions</h2>
+<div class="code"><pre class="out" style="--g:#8c8c8c">$ git ch<span class="g">eckout main</span></pre></div>
+<p>The shell looks for a command you ran before that starts the same way. It's a guess, so it stays grey until you accept it. If you ignore it and keep typing, nothing happens.</p>
+<ul><li><b>fish</b> made it popular, and has it built in.</li><li><b>zsh</b> gets it from the plugin zsh-autosuggestions, or from foreshell.</li><li><b>bash</b> has no simple way to show grey text. <a href="bash-autosuggestions.html">These are your options</a>.</li></ul></section>
+<section id="vs-next"><h2>Next command prediction</h2>
+<p>Autosuggestions look at the letters you typed. You can also look at what you just did: after <code>mkdir shop</code> you probably want <code>cd shop</code>, even if you've never typed that before.</p>
+<p>That's what foreshell does, which we make. It learns what you run after what, so one letter is often enough. It doesn't replace <kbd>Tab</kbd>, which keeps working as before.</p></section>
+<section id="vs-others"><h2>Two more you may see</h2>
+<ul><li><b>History search</b> is what <kbd>Ctrl-R</kbd> does. You look for an old command by any part of it, not only by how it starts.</li><li><b>Menus</b> list completions next to the cursor as you type, without <kbd>Tab</kbd>. Fig did this, and <a href="fig-alternative.html">others do it now</a>.</li></ul></section>
+<section id="vs-both"><h2>Use both</h2>
+<p>Take the grey text when it's right. When it isn't, or when you need a file name or a flag, press <kbd>Tab</kbd>. They use different keys, so they don't get in each other's way.</p>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div></section>

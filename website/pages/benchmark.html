@@ -1,0 +1,27 @@
+<!-- title: The fastest terminal autocomplete: measure it yourself -->
+<!-- description: A small open source benchmark that times how long foreshell, zsh-autosuggestions and other zsh plugins take to show a suggestion on your own computer. -->
+<!-- head: Which one is fastest? | It depends on your computer, so we don't print our numbers. This script gives you yours. -->
+<section id="bench-run"><h2>Run it</h2>
+<div class="code"><pre>curl -fsSLO https://foreshell.dev/benchmark.py
+python3 benchmark.py</pre><button type="button">Copy</button></div>
+<p>It needs zsh and Python 3.8 or newer, and finds foreshell and zsh-autosuggestions if you have them. It uses its own temporary folder, and doesn't read or change your shell, history or settings. It's <a href="https://foreshell.dev/benchmark.py">short enough to read first</a>.</p></section>
+<section id="bench-what"><h2>What it measures</h2>
+<ol><li>It opens a real zsh with an empty configuration and a made-up history, the same for each tool.</li><li>It runs a command a few times, so that every tool knows it.</li><li>It types the first letter, and times how long the rest of the command takes to appear.</li><li>It clears the line and does that again.</li></ol>
+<table class="stack"><thead><tr><th>Column</th><th>What it says</th></tr></thead><tbody>
+<tr><td>middle</td><td>Half of the suggestions came faster than this</td></tr><tr><td>slowest 5%</td><td>How long the slow ones took. These are the ones you notice.</td></tr><tr><td>missed</td><td>How often nothing appeared</td></tr></tbody></table></section>
+<section id="bench-more"><h2>Add another tool</h2>
+<p>Give it a name, and the line that loads it in <code>~/.zshrc</code>. It has to show its suggestion as text after the cursor.</p>
+<div class="code"><pre>python3 benchmark.py --add mytool 'source ~/mytool/mytool.zsh'
+
+# a longer history, and more tries
+python3 benchmark.py --history 20000 --rounds 100</pre><button type="button">Copy</button></div></section>
+<section id="bench-fair"><h2>What it doesn't tell you</h2>
+<p>We make one of the tools it measures, so here are its limits.</p>
+<ul><li><b>It times one easy case.</b> The command was just run, so every tool can find it quickly.</li><li><b>It turns off foreshell's flicker.</b> By default, foreshell draws its grey text bit by bit, like a flame catching. That's a choice of looks, and <code>foreshell settings flicker off</code> removes it for you too.</li><li><b>It leaves out your terminal.</b> Your terminal needs time to draw as well, the same for each tool.</li><li><b>It leaves out menus.</b> inshellisense, Figxit and others draw something else, so the times wouldn't compare.</li></ul></section>
+<section id="bench-matters"><h2>What matters more</h2>
+<p>Once a suggestion appears before you type the next letter, faster doesn't help. What helps is that it's the right one, because then you type one letter instead of ten.</p>
+<p>You can measure that too. <code>foreshell stats</code> shows how many keystrokes you've saved. And <a href="usage.html#usage-pick">this is how it picks</a> what to show.</p></section>
+<section id="bench-slow"><h2>If your terminal feels slow</h2>
+<p>It's often the prompt or the startup file, not the suggestions. See how long a new tab takes to be ready:</p>
+<div class="code"><pre>time zsh -i -c exit</pre><button type="button">Copy</button></div>
+<p>To find out what takes the time, put <code>zmodload zsh/zprof</code> on the first line of <code>~/.zshrc</code> and <code>zprof</code> on the last, and open a new tab.</p></section>

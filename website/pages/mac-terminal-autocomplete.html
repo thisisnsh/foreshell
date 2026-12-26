@@ -1,0 +1,33 @@
+<!-- title: How to get autocomplete in the Mac terminal -->
+<!-- description: Turn on Tab completion in the macOS Terminal, add grey suggestions as you type, or get a menu of options. Works in Terminal, iTerm2, Ghostty and VS Code. -->
+<!-- head: Autocomplete in the Mac terminal | Your Mac can complete commands already. Two lines turn it on, and you can add more from there. -->
+<section id="mac-shell"><h2>Check your shell</h2>
+<p>Autocomplete comes from your shell, not from the Terminal app. That's why these steps also work in iTerm2, Ghostty and VS Code. See which shell you have:</p>
+<div class="code"><pre>echo $0</pre><button type="button">Copy</button></div>
+<p><code>-zsh</code> or <code>zsh</code> is the default since macOS 10.15, and what this page is about. If you see <code>bash</code>, read <a href="bash-autosuggestions.html">autosuggestions for bash</a>, or switch with <code>chsh -s /bin/zsh</code> and open a new tab.</p></section>
+<section id="mac-tab"><h2>Turn on Tab completion</h2>
+<p>zsh completes file names by itself. To make it complete subcommands, flags and git branches too, add this to <code>~/.zshrc</code>:</p>
+<div class="code"><pre>autoload -Uz compinit
+compinit</pre><button type="button">Copy</button></div>
+<p>Open a new tab, type <code>git che</code> and press <kbd>Tab</kbd>. If you use Oh My Zsh, this is already on.</p>
+<p>Two more lines let you choose from the list with the arrow keys, and ignore upper and lower case:</p>
+<div class="code"><pre>zstyle ':completion:*' menu select
+zstyle ':completion:*' matcher-list 'm:{a-zA-Z}={A-Za-z}'</pre><button type="button">Copy</button></div></section>
+<section id="mac-grey"><h2>Add grey suggestions</h2>
+<p>Tab completion shows what's possible. Grey suggestions show what you're likely to want, as you type, and <kbd>→</kbd> accepts them. Pick one of these.</p>
+<h3>From your history</h3>
+<p>zsh-autosuggestions repeats the most recent command that starts with what you typed:</p>
+<div class="code"><pre>brew install zsh-autosuggestions
+echo 'source $(brew --prefix)/share/zsh-autosuggestions/zsh-autosuggestions.zsh' >> ~/.zshrc</pre><button type="button">Copy</button></div>
+<h3>From what you just did</h3>
+<p>foreshell, which we make, also learns what you run after what. Make a folder, type <code>c</code>, and it offers to enter it:</p>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div>
+<p>On a Mac with Apple silicon and macOS 26 or newer, it can also have Apple's on-device model write your <a href="ai-commit-messages.html">commit messages</a>. Here is <a href="zsh-autosuggestions-alternative.html">how the two compare</a>.</p></section>
+<section id="mac-menu"><h2>Get a menu of options</h2>
+<p>If you'd like a list next to the cursor, as in a code editor, these are open source Mac apps for Apple silicon:</p>
+<ul><li><a href="https://github.com/en3sis/figxit">Figxit</a>, for zsh, bash 5 and fish 4</li><li><a href="https://github.com/chen86860/easy-complete">Easy Complete</a>, for zsh, bash and fish</li><li><a href="https://github.com/8starlabs/cue">Cue</a>, for zsh in Apple Terminal and VS Code</li></ul>
+<p>They need macOS 13 or newer, and may ask for permission under Accessibility so they can follow your cursor. They do what Fig did, and <a href="fig-alternative.html">this is what happened to it</a>.</p></section>
+<section id="mac-problems"><h2>If it doesn't work</h2><dl class="faq">
+<dt>Nothing changed</dt><dd>Open a new tab. <code>~/.zshrc</code> is only read when a shell starts.</dd>
+<dt>zsh says “insecure directories”</dt><dd>Other users of your Mac can write to a folder with completions. <code>compaudit</code> lists them. For each one that's yours, run <code>chmod go-w</code> and the folder.</dd>
+<dt>Grey text doesn't show</dt><dd>Your theme may have the same color for grey and for the background. See <a href="zsh-autosuggestions-not-working.html">more fixes</a>.</dd></dl></section>

@@ -1,0 +1,25 @@
+<!-- title: AI terminal autocomplete: what runs locally and what doesn't -->
+<!-- description: How AI autocomplete and suggestions work in zsh and bash, which tools run on your computer, what gets sent elsewhere, and when you don't need a language model. -->
+<!-- head: AI terminal autocomplete | “AI” can mean three things in a terminal. They differ in what you type, and in what leaves your computer. -->
+<section id="ai-kinds"><h2>Three kinds</h2>
+<table class="stack"><thead><tr><th>Kind</th><th>What you do</th><th>Good at</th></tr></thead><tbody>
+<tr><td>Learns from you</td><td>Type a letter, and accept your next command</td><td>What you do every day</td></tr>
+<tr><td>A language model finishes the line</td><td>Type part of a command, and wait for the rest</td><td>Commands you haven't run before</td></tr>
+<tr><td>A language model writes the command</td><td>Describe what you want, and press a key</td><td>Commands you don't know</td></tr></tbody></table></section>
+<section id="ai-learns"><h2>Learns from you</h2>
+<p>This is foreshell, which we make. It counts what you run after what, in which folder, and offers the likeliest command. No language model picks it, which has three effects:</p>
+<ul><li><b>It works offline</b>, and there is nothing to download or pay for.</li><li><b>It doesn't make commands up.</b> It offers what you ran, what you taught it, and common commands.</li><li><b>You can ask why.</b> <code>foreshell predict --after "git add ."</code> shows where each suggestion came from.</li></ul>
+<p>It also means that foreshell can't write a command you describe. The only thing it uses a language model for is <a href="ai-commit-messages.html">commit messages</a>, and you can turn that off.</p></section>
+<section id="ai-lines"><h2>A model finishes the line</h2>
+<ul><li><a href="https://docs.rs/crate/nighthawk/latest">nighthawk</a> shows grey text in zsh and PowerShell. It uses your history and command descriptions first. A model on your computer, or in the cloud with your key, is something you turn on when you build it.</li><li><a href="https://github.com/versenilvis/IRIS">IRIS</a> shows a menu in most shells, and can add suggestions from a local model or one you have a key for.</li></ul>
+<p>A model needs a moment to answer, so these tools show other suggestions first.</p></section>
+<section id="ai-writes"><h2>A model writes the command</h2>
+<ul><li><a href="https://github.com/stefanheule/zsh-llm-suggestions">zsh-llm-suggestions</a> replaces your sentence with a command, or explains a command. It uses OpenAI or GitHub Copilot.</li><li><a href="https://github.com/Myzel394/zsh-copilot">zsh-copilot</a> suggests a command when you press <kbd>Ctrl-Z</kbd>. It uses OpenAI or Anthropic, with your key.</li></ul>
+<p>Read a command before you run it, above all one with <code>rm</code>, <code>sudo</code> or <code>--force</code>. A model can be wrong and still sound sure.</p></section>
+<section id="ai-private"><h2>What leaves your computer</h2>
+<table class="stack"><thead><tr><th>If the AI is</th><th>What is sent</th></tr></thead><tbody>
+<tr><td>A count of what you run</td><td>Nothing</td></tr><tr><td>A model on your computer, as in Ollama</td><td>Nothing</td></tr><tr><td>A model in the cloud</td><td>What you typed, and whatever else the tool adds, such as your history or folder. Check its docs.</td></tr></tbody></table>
+<p>foreshell never sends your commands anywhere. If you choose a cloud model for commit messages, it receives the changes you staged, and foreshell <a href="privacy.html#privacy-leaves">asks you first</a>.</p></section>
+<section id="ai-both"><h2>Use two of them</h2>
+<p>They solve different problems. Something that learns from you covers the commands you run all day. A tool on a key covers the ones you'd search the web for.</p>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div></section>

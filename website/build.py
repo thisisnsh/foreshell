@@ -5,7 +5,21 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 PAGES = ["index", "install", "usage", "privacy", "help"]
-NEXT = {"usage": "Next: learn the keys", "privacy": "Next: what it stores", "help": "Next: fix a problem", "index": "Back to the start"}
+# Pages for people who search for something. They are in the footer and the sitemap, not in the menu.
+GUIDES = {
+    "best-terminal-autocomplete": "Terminal autocomplete tools",
+    "fig-alternative": "Fig alternatives",
+    "zsh-autosuggestions-alternative": "zsh-autosuggestions alternatives",
+    "bash-autosuggestions": "Autosuggestions for bash",
+    "mac-terminal-autocomplete": "Autocomplete on a Mac",
+    "ai-terminal-autocomplete": "AI autocomplete",
+    "ai-commit-messages": "AI commit messages",
+    "completion-vs-autosuggestions": "Completion or suggestions?",
+    "zsh-autosuggestions-not-working": "Fix zsh-autosuggestions",
+    "benchmark": "Benchmark",
+}
+HUB = "best-terminal-autocomplete"
+NEXT = {"install": "Next: install foreshell", HUB: "Next: compare the tools", "usage": "Next: learn the keys", "privacy": "Next: what it stores", "help": "Next: fix a problem", "index": "Back to the start"}
 GITHUB = "https://github.com/thisisnsh/foreshell"
 INSTALL = "curl -fsSL https://foreshell.dev/install.sh | sh"
 BREW = f"brew tap thisisnsh/foreshell {GITHUB}\nbrew install thisisnsh/foreshell/foreshell\nforeshell install"
@@ -65,12 +79,14 @@ def load(name):
     src = (HERE / "pages" / f"{name}.html").read_text()
     meta = dict(re.findall(r"<!-- (\w+): (.*?) -->\n", src))
     body = re.sub(r"<!-- \w+: .*? -->\n", "", src).replace("{{install}}", INSTALL).replace("{{brew}}", BREW)
+    body = body.replace("{{guides}}", "<ul>" + "".join(f'<li><a href="{g}.html">{t}</a></li>' for g, t in GUIDES.items() if g != name) + "</ul>")
     if "head" in meta:
         h, p = (s.strip() for s in meta["head"].split(" | "))
         toc = "".join(f'<a href="#{i}">{t}</a>' for i, t in re.findall(r'<section id="([\w-]+)"><h2>(.*?)</h2>', body))
-        after = PAGES[(PAGES.index(name) + 1) % len(PAGES)]
+        kind = " guide" if name in GUIDES else ""
+        after = PAGES[(PAGES.index(name) + 1) % len(PAGES)] if name in PAGES else "install" if name == HUB else HUB
         more = f'<a class="next" href="{after}.html">{NEXT[after]}<span aria-hidden="true">→</span></a>'
-        body = (f'<div class="page black"><div class="in"><div><h1>{h}</h1><p>{p}</p></div><canvas class="shell" aria-hidden="true"></canvas></div></div>'
+        body = (f'<div class="page{kind} black"><div class="in"><div><h1>{h}</h1><p>{p}</p></div><canvas class="shell" aria-hidden="true"></canvas></div></div>'
                 f'<div class="fade"></div><div class="doc white"><div class="in"><div class="toc" role="navigation" aria-label="On this page">{toc}</div><div class="body">{body}{more}</div></div></div><div class="fade up"></div>')
     return meta, body
 
@@ -81,9 +97,15 @@ def header(cur):
     return f'<a class="skip" href="#main">Skip to content</a><header class="black"><div class="in"><a class="logo" href="index.html">{art("logo")}foreshell</a><nav aria-label="Main">{nav}</nav></div></header>'
 
 
+LINKS = "".join(f'<a href="{g}.html">{t}</a>' for g, t in GUIDES.items())
 FOOT = (f'<footer class="black"><div class="in"><div class="links"><p>Open source, MIT license</p><a href="{GITHUB}">Source code</a><a href="{GITHUB}/issues">Report a problem</a><a href="llms.txt">llms.txt</a><a href="privacy.html">Privacy</a></div>'
+        f'<nav class="links" aria-label="Guides"><p>Guides</p>{LINKS}</nav>'
         '<div class="word" aria-hidden="true">fore<i class="cur">s</i><span class="g">hell</span></div></div></footer>')
 CSS, JS = (HERE / "style.css").read_text(), (HERE / "site.js").read_text()
+
+
+def address(name):
+    return "https://foreshell.dev/" + ("" if name == "index" else f"{name}.html")
 
 
 def build(out):
@@ -96,18 +118,22 @@ def build(out):
     (out / "site.js").write_text(JS)
     shutil.copy(HERE / "llms.txt", out)
     shutil.copy(HERE.parent / "install.sh", out)
-    for n in PAGES:
+    shutil.copy(HERE / "benchmark.py", out)
+    (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+                                     + "".join(f"  <url><loc>{address(n)}</loc></url>\n" for n in [*PAGES, *GUIDES]) + "</urlset>\n")
+    (out / "robots.txt").write_text("User-agent: *\nAllow: /\n\nSitemap: https://foreshell.dev/sitemap.xml\n")
+    for n in [*PAGES, *GUIDES]:
         meta, body = load(n)
         e = lambda k: html.escape(meta[k])
-        url = "https://foreshell.dev/" + ("" if n == "index" else f"{n}.html")
+        url = address(n)
         (out / f"{n}.html").write_text(f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e("title")}</title><meta name="description" content="{e("description")}"><link rel="canonical" href="{url}"><meta property="og:title" content="{e("title")}"><meta property="og:description" content="{e("description")}"><meta property="og:url" content="{url}"><link rel="icon" href="img/logo.svg"><link rel="stylesheet" href="style.css"></head>\n<body>{header(n)}<main id="main">\n{body}</main>{FOOT}<script src="site.js"></script></body></html>\n')
 
 
 def review(out):
     css = re.sub(r"url\(((?:fonts|img)/[\w./-]+)\)", lambda m: "url(data:%s;base64,%s)" % (
         "font/woff2" if "fonts" in m[1] else "image/png", base64.b64encode(IMG[m[1]] if m[1] in IMG else (HERE / m[1]).read_bytes()).decode()), CSS)
-    fix = lambda s: re.sub(r'href="llms.txt"', 'href="https://foreshell.dev/llms.txt"', re.sub(r'href="(\w+)\.html(?:#([\w-]+))?"', lambda m: f'href="#{m[2] or m[1]}"', s))
-    mains = "".join(f'<main data-page="{n}">\n{fix(load(n)[1])}</main>' for n in PAGES)
+    fix = lambda s: re.sub(r'href="llms.txt"', 'href="https://foreshell.dev/llms.txt"', re.sub(r'href="([\w-]+)\.html(?:#([\w-]+))?"', lambda m: f'href="#{m[2] or m[1]}"', s))
+    mains = "".join(f'<main data-page="{n}">\n{fix(load(n)[1])}</main>' for n in [*PAGES, *GUIDES])
     route = """
 { const pages = [...document.querySelectorAll('main[data-page]')];
   const go = () => { const id = location.hash.slice(1), t = pages.find(m => m.dataset.page === id) || document.getElementById(id) || pages[0], p = t.closest('main') || pages[0];

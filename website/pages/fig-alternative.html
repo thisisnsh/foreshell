@@ -1,0 +1,27 @@
+<!-- title: Fig and Kiro autocomplete are gone: what to use now -->
+<!-- description: Kiro CLI 3.0 removed the terminal autocomplete that began as Fig. Compare the open source alternatives for macOS and Linux, and see which one suits you. -->
+<!-- head: Fig alternatives | Kiro CLI 3.0 removed the autocomplete that began as Fig. Here is what you can use instead. -->
+<section id="fig-what"><h2>What happened</h2>
+<ul><li><b>2023:</b> Fig joined AWS.</li><li><b>September 2024:</b> Fig shut down. Its autocomplete lived on in Amazon Q Developer CLI, which later became Kiro CLI.</li><li><b>November 2026:</b> Kiro CLI 3.0 <a href="https://kiro.dev/changelog/cli/3-0/">removed autocomplete and inline suggestions</a>, with no replacement of its own.</li></ul>
+<p>If your scripts call Kiro's <code>autocomplete</code>, <code>inline</code>, <code>translate</code>, <code>theme</code> or <code>dashboard</code> commands, remove those lines. The commands are gone too.</p></section>
+<section id="fig-pick"><h2>Which one to pick</h2>
+<p>First decide what you miss. Fig showed two things: a menu of what a command can do, and grey text with the command you were likely to run.</p>
+<table class="stack"><thead><tr><th>You want</th><th>Try</th></tr></thead><tbody>
+<tr><td>Fig's menu, on a Mac</td><td><a href="https://github.com/en3sis/figxit">Figxit</a> or <a href="https://github.com/chen86860/easy-complete">Easy Complete</a></td></tr>
+<tr><td>A menu on Linux, Windows or over SSH</td><td><a href="https://github.com/microsoft/inshellisense">inshellisense</a>, or <a href="https://github.com/versenilvis/IRIS">IRIS</a> on Linux and macOS</td></tr>
+<tr><td>Your next command as grey text</td><td>foreshell</td></tr></tbody></table></section>
+<section id="fig-menus"><h2>Tools with a menu</h2>
+<table class="stack"><thead><tr><th>Tool</th><th>Shells</th><th>Runs on</th><th>Good to know</th></tr></thead><tbody>
+<tr><td>Figxit</td><td>zsh, bash 5, fish 4</td><td>Macs with Apple silicon. Early support for Linux.</td><td>The one that <a href="https://kiro.dev/docs/cli/autocomplete/">Kiro's docs</a> mention. Uses Fig's command descriptions.</td></tr>
+<tr><td>Easy Complete</td><td>zsh, bash, fish</td><td>Macs with Apple silicon</td><td>Reads <code>--help</code> for commands it doesn't know. Sends anonymous usage statistics, which you can turn off.</td></tr>
+<tr><td><a href="https://github.com/8starlabs/cue">Cue</a></td><td>zsh</td><td>Macs with Apple silicon</td><td>Works in Apple Terminal and VS Code.</td></tr>
+<tr><td>inshellisense</td><td>bash, zsh, fish, PowerShell and more</td><td>macOS, Linux, Windows</td><td>Made by Microsoft. Draws the menu inside the terminal and uses Fig's command descriptions.</td></tr>
+<tr><td>IRIS</td><td>Most shells</td><td>macOS, Linux</td><td>One program that draws inside the terminal. In beta.</td></tr></tbody></table>
+<p>The Mac apps draw a window next to your cursor, so macOS may ask you to allow them under Accessibility.</p></section>
+<section id="fig-foreshell"><h2>Where foreshell fits</h2>
+<p>foreshell is ours, so here is what it does and what it doesn't.</p>
+<ul><li><b>It predicts the whole command.</b> Run <code>git add .</code>, type <code>g</code>, and it offers the commit. It learns this from what you run.</li><li><b>It has no menu of flags.</b> If you relied on Fig to find out what <code>docker run</code> accepts, pick a tool from the table above.</li><li><b>It works on macOS and Linux</b>, in zsh and bash, in the terminal you already use. It doesn't support fish or Windows.</li><li><b>There is no account.</b> What it learns <a href="privacy.html">stays on your computer</a>.</li></ul></section>
+<section id="fig-try"><h2>Try it</h2>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div>
+<p>Open a new tab and start typing. <code>foreshell uninstall</code> removes it. <a href="install.html">See what the installer changes</a> first, if you like.</p>
+<p>Facts about other tools come from their own docs, checked in December 2026. Something out of date? <a href="https://github.com/thisisnsh/foreshell/issues">Tell us</a>.</p></section>

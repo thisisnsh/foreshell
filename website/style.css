@@ -66,6 +66,7 @@ kbd{display:inline-block;border:2px solid currentColor;border-bottom-width:4px;p
 @container (max-width:600px){.code pre:not(.out):has(+button){padding:66px 24px 22px}}
 
 .page{overflow:clip}.page .in{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:24px;align-items:center;padding-block:24px 32px}.page p{font-size:20px;line-height:1.5;margin-top:28px;max-width:30em}.page canvas{width:92%;margin:-32px 0 -120px auto}
+.guide h1{font-size:clamp(46px,6.6vw,100px)}
 .doc .in{display:grid;grid-template-columns:minmax(0,3fr) minmax(0,9fr);gap:24px;padding-block:clamp(48px,6vw,88px)}
 .toc{position:sticky;top:32px;align-self:start;display:grid;font-size:16px;padding-right:24px}.toc a{padding:6px 0;text-decoration:none;color:var(--gw)}.toc a:hover,.toc a.on{color:#000}.toc a.on{font-weight:600}
 .body section{display:grid;gap:20px;padding-bottom:72px}.body section>p,.body section>ul,.body section>ol{max-width:40em}
@@ -78,6 +79,7 @@ td.m{font:15px/1.6 var(--mono);font-variant-ligatures:none}
 
 footer{overflow:clip}footer .in{padding-block:56px 0}
 .links{display:flex;flex-wrap:wrap;gap:12px 32px;border-top:2px solid #fff;padding-top:24px;font-size:16px}.links p{margin-right:auto}
+nav.links{margin-top:32px;gap:0 28px}nav.links p{flex-basis:100%;padding-bottom:6px}
 .word{font:min(30vw,390px)/.62 Jersey,monospace;margin:clamp(40px,6vw,88px) 0 0 -.02em;white-space:nowrap;user-select:none;height:.5em}
 [hidden]{display:none!important}
 

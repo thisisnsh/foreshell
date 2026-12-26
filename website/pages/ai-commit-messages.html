@@ -1,0 +1,30 @@
+<!-- title: Write git commit messages with local AI -->
+<!-- description: Generate git commit messages from your staged changes with AI on your own computer: Apple's on-device model, Ollama or LM Studio. With one line of shell, or as you type. -->
+<!-- head: AI commit messages | A small model on your computer can read what you staged and say what changed. Your code doesn't have to go anywhere. -->
+<section id="commit-line"><h2>With one line</h2>
+<p>If you have <a href="https://ollama.com">Ollama</a>, you don't need another tool. Get a small model once:</p>
+<div class="code"><pre>ollama pull qwen2.5-coder:1.5b</pre><button type="button">Copy</button></div>
+<p>Then stage your changes and run this. It opens the message in your editor, so you can fix it before you save:</p>
+<div class="code"><pre class="wrap">git commit -e -m "$(git diff --cached | ollama run qwen2.5-coder:1.5b 'Write a one-line git commit message for these changes. Reply with only the message.')"</pre><button type="button">Copy</button></div>
+<p>This sends everything you staged to the model, so check that no passwords or keys are in there, above all if you use a model that isn't on your computer.</p></section>
+<section id="commit-type"><h2>As you type</h2>
+<p>foreshell, which we make, does this without a command to remember. Stage your files, type <code>g</code>, and the commit is there in grey:</p>
+<div class="code"><pre class="out" style="--g:#8c8c8c">$ git add .
+$ g<span class="g">it commit -m "Fix login"</span></pre></div>
+<ul><li>Press <kbd>→</kbd> to accept it. You can still change it, and nothing runs until you press <kbd>Enter</kbd>.</li><li>You don't have to wait. Until the AI is done, you see a message made from the names of your files.</li><li>Files like <code>.env</code>, and lines that look like they contain a password, token or key, are left out of what the AI sees.</li></ul>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div></section>
+<section id="commit-model"><h2>Choose a model</h2>
+<table class="stack"><thead><tr><th>Model</th><th>Needs</th><th>Run</th></tr></thead><tbody>
+<tr><td>Apple's on-device model</td><td>Apple silicon, macOS 26 or newer, Apple Intelligence turned on</td><td class="m">foreshell settings ai apple</td></tr>
+<tr><td>Ollama</td><td>macOS or Linux, and a model you've pulled</td><td class="m">foreshell settings ai ollama qwen2.5-coder:1.5b</td></tr>
+<tr><td>LM Studio, llama.cpp or vLLM</td><td>Its server running</td><td class="m">foreshell settings ai server http://localhost:1234/v1 --model NAME</td></tr>
+<tr><td>None</td><td></td><td class="m">foreshell settings ai off</td></tr></tbody></table>
+<p>Apple's is the default. With these, your changes stay on your computer. A server somewhere else works too, and then foreshell tells you what it will receive and asks first.</p></section>
+<section id="commit-style"><h2>Get your own style</h2>
+<p>Say how you want the message, in the place where it goes:</p>
+<div class="code"><pre>foreshell suggestions add 'git add ...' 'git commit -m "{ai: lowercase, present tense, short}"'
+
+# start with the name of the file
+foreshell suggestions add 'git add {file}' 'git commit -m "{file}: {ai: why it changed}"'</pre><button type="button">Copy</button></div></section>
+<section id="commit-good"><h2>Get better messages</h2>
+<ul><li><b>Stage one change at a time.</b> A model can't sum up three unrelated changes in one line, and neither can you. <code>git add -p</code> lets you pick.</li><li><b>Add the reason yourself.</b> The model sees what changed, not why.</li><li><b>Read it.</b> Small models sometimes name the wrong thing.</li></ul></section>

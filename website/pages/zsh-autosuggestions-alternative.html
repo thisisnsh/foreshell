@@ -1,0 +1,30 @@
+<!-- title: A zsh-autosuggestions alternative that learns what comes next -->
+<!-- description: zsh-autosuggestions repeats your most recent match. foreshell also looks at what you just ran and the folder you're in. An honest comparison, and other alternatives. -->
+<!-- head: zsh-autosuggestions alternatives | It's a great plugin that repeats your history. Here is what to use if you want more than that. -->
+<section id="zas-different"><h2>What's different</h2>
+<p>zsh-autosuggestions looks for the most recent command that starts with what you typed. foreshell, which we make, also asks what you usually run next.</p>
+<div class="code"><pre class="out" style="--g:#8c8c8c">$ git add .
+$ g<span class="g">it commit -m "add readme"</span></pre></div>
+<p>Here you've staged your files and typed <code>g</code>. foreshell offers the commit. zsh-autosuggestions offers the last command you ran that starts with <code>g</code>, whatever it was.</p>
+<p>That's why one letter is often enough, and why the same letter can give you something else after another command or in another folder.</p></section>
+<section id="zas-compare"><h2>Side by side</h2>
+<table class="stack"><thead><tr><th></th><th>zsh-autosuggestions</th><th>foreshell</th></tr></thead><tbody>
+<tr><td>Picks</td><td>The most recent match. With <code>match_prev_cmd</code>, the most recent one that followed the same command.</td><td>What usually follows your last commands, and what you do in this folder</td></tr>
+<tr><td>More options</td><td>One suggestion</td><td><kbd>↓</kbd> shows the others</td></tr>
+<tr><td>Folders and files that are gone</td><td>Still suggested from history</td><td>Left out for <code>cd</code>, <code>cat</code>, <code>npm run</code> and a few others</td></tr>
+<tr><td>Commit messages</td><td>Repeats old ones</td><td>Written from what you staged</td></tr>
+<tr><td>Correct it</td><td>Hide commands that match a pattern</td><td>Add, change or delete any suggestion</td></tr>
+<tr><td>Flags you never used</td><td>Yes, with the <code>completion</code> strategy</td><td>No. Use <kbd>Tab</kbd>.</td></tr>
+<tr><td>Shells</td><td>zsh</td><td>zsh and bash</td></tr>
+<tr><td>What it is</td><td>One zsh script</td><td>A program that runs in the background</td></tr></tbody></table></section>
+<section id="zas-stay"><h2>When to stay with it</h2>
+<ul><li>You want something small and proven. It has been around since 2013, and foreshell is new.</li><li>You don't want a background process, or can't install programs.</li><li>You mostly repeat long commands, and the most recent one is usually right.</li></ul>
+<p>You can also make it smarter before you replace it. Put this in <code>~/.zshrc</code>:</p>
+<div class="code"><pre>ZSH_AUTOSUGGEST_STRATEGY=(match_prev_cmd history completion)</pre><button type="button">Copy</button></div>
+<p>It then prefers what followed your last command, and falls back to completions. The first part doesn't work well with <code>HIST_IGNORE_ALL_DUPS</code> or <code>HIST_EXPIRE_DUPS_FIRST</code>, because both change the order of your history.</p></section>
+<section id="zas-switch"><h2>Switch, and switch back</h2>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div>
+<p>You don't have to remove anything. foreshell reads your shell history, takes the place of zsh-autosuggestions while it runs, and uses the same key, <kbd>→</kbd>. To go back, run <code>foreshell uninstall</code> and open a new tab.</p></section>
+<section id="zas-others"><h2>Other alternatives</h2>
+<ul><li><a href="https://github.com/marlonrichert/zsh-autocomplete">zsh-autocomplete</a> lists completions under your line as you type, without <kbd>Tab</kbd>.</li><li><a href="https://fishshell.com">fish</a> is a shell with suggestions built in. Its scripts aren't written like zsh or bash ones.</li><li><a href="https://github.com/versenilvis/IRIS">IRIS</a> shows a menu, like a code editor, in most shells.</li></ul>
+<p>If yours is only broken, <a href="zsh-autosuggestions-not-working.html">fix it</a> first.</p></section>
