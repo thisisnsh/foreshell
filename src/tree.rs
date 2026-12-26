@@ -740,7 +740,7 @@ mod tests {
         run(&mut t, "/w", &["zz run dev", "ls", "zz run release", "ls", "yy --all"]);
         assert_eq!(top(&mut t, "/w", &[], "z"), "zz run");
         assert_eq!(top(&mut t, "/w", &[], "zz run d"), "zz run dev"); // nothing else fits
-        assert_eq!(top(&mut t, "/w", &[], "y"), "yy --all");
+        assert_eq!(top(&mut t, "/w", &[], "yy"), "yy --all"); // "y" is also yarn, where that is installed
         run(&mut t, "/w", &["zz run dev"]);
         assert_eq!(top(&mut t, "/w", &[], "z"), "zz run dev");
         // Risky ones say nothing the first time.
