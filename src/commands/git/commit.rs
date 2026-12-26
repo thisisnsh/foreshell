@@ -35,7 +35,7 @@ pub fn cached(cwd: &str) -> Option<Staged> {
 pub fn staged(cwd: &str) -> Staged {
     let epoch = EPOCH.load(Ordering::Acquire);
     if let Some(s) = cached(cwd) { return s; }
-    if crate::here::roots(cwd)[1].is_none() { return Staged::default(); }
+    if crate::sources::cache::roots(cwd)[1].is_none() { return Staged::default(); }
     let raw = git(cwd, &["-c", "core.quotepath=off", "diff", "--cached", "--raw", "--no-renames", "--abbrev=40"], 500);
     let mut signals = crate::tree::Signals { staged: raw.as_ref().map(|id| !id.is_empty()), ..Default::default() };
     if raw.is_some() {

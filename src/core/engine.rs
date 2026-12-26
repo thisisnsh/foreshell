@@ -1,12 +1,13 @@
 //! What to offer: the tree of what's usually run decides, and the AI only writes commit messages.
 use crate::config::{Cfg, Home};
-use crate::here::Here;
+use crate::sources::cache::Here;
 use crate::links::{self, Links, Writer};
 use crate::providers::{self, Provider};
 use crate::store::{self, is_usable, Event, Store, Usage};
 use crate::tree::{Step, Tree};
 use crate::util::{self, lock, log, now};
-use crate::{msggen, shellparse as sp, starters};
+use crate::commands::git::commit as msggen;
+use crate::{shellparse as sp, starters};
 use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
@@ -182,14 +183,6 @@ impl crate::eval::Guess for Replay {
             self.0.tree.observe(&refs(&before), ev.cwd.as_deref(), &ev.cmd, ev.ts, exit, ev.source == "live");
         }
     }
-}
-
-/// Never wait on a Git subprocess with the shared engine locked.
-fn git_for(cwd: &str, buffer: &str) -> Option<msggen::Staged> {
-    if cwd.is_empty() || !("git ".starts_with(buffer) || buffer.starts_with("git ")) { return None; }
-    msggen::cached(cwd).or_else(|| {
-        ("git commit".starts_with(buffer) || buffer.starts_with("git commit")).then(|| msggen::staged(cwd))
-    })
 }
 
 fn refs(v: &[String]) -> Vec<&str> {
@@ -533,7 +526,7 @@ impl Engine {
         let git = if !buffer.is_empty() && "git ".starts_with(buffer) {
             msggen::cached(cwd)
         } else {
-            git_for(cwd, buffer)
+            crate::commands::git::snapshot(cwd, buffer)
         };
         let mut st = self.state();
         let s = st.session(sid);
@@ -580,7 +573,7 @@ impl Engine {
 
     /// The answer, and what the AI still has to write for it.
     fn look(&self, q: &Value) -> (Value, Option<Job>) {
-        let git = git_for(q["cwd"].as_str().unwrap_or_default(), q["buffer"].as_str().unwrap_or_default());
+        let git = crate::commands::git::snapshot(q["cwd"].as_str().unwrap_or_default(), q["buffer"].as_str().unwrap_or_default());
         let mut guard = self.state();
         let st = &mut *guard;
         if q["suggestions"] == true {

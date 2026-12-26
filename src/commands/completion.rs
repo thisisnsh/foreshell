@@ -2,19 +2,11 @@
 //! folders, make targets, SSH hosts, and what git has. All of it is only read. Nothing here runs
 //! `make`, which could run what's in the Makefile of a repository you just cloned.
 use crate::{shellparse as sp, util};
-use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::sync::{mpsc, LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use crate::sources::names::{List, Name};
+use std::path::Path;
 
 /// Of one list, for one line.
 const MOST: usize = 100;
-/// What's read of a folder with more.
-const ENTRIES: usize = 4000;
-/// A folder that takes longer, like one on a server that's gone, has nothing to offer.
-const PATIENCE: Duration = Duration::from_millis(150);
-
 const FOLDERS: [&str; 2] = ["cd", "pushd"];
 /// Programs whose arguments are files.
 const FILES: &str = " cat less more head tail bat vim vi nvim nano emacs code cursor subl zed open xdg-open source . \
@@ -33,32 +25,6 @@ pub fn endings(program: &str) -> &'static [&'static str] {
     ENDINGS.iter().find(|e| e.0.split(' ').any(|p| p == program)).map_or(&[][..], |e| e.1)
 }
 
-/// Rarely what someone is looking for, so they go last.
-const MADE: [&str; 8] = ["node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__", "coverage"];
-/// Options of ssh and scp with a value.
-const SSH_VALUES: &str = "BbcDEeFIiJLlmOoPpQRSWw";
-
-/// A list of names, and where it's from.
-#[derive(Clone, PartialEq, Eq, Hash, Debug)]
-pub enum List {
-    Files(PathBuf),
-    Make(PathBuf),
-    Hosts,
-    Branches(PathBuf), // the current one first
-    Remotes(PathBuf),
-    Changed(PathBuf), // and new files
-    Edited(PathBuf),
-    Staged(PathBuf),
-}
-
-#[derive(Clone, Default, Debug, PartialEq)]
-pub struct Name {
-    pub text: String,
-    folder: bool,
-    runs: bool, // it's a program
-    current: bool, // the branch you're on
-}
-
 /// The word that's being typed.
 struct Word<'a> {
     before: &'a str, // the line up to it
@@ -68,7 +34,7 @@ struct Word<'a> {
 }
 
 /// What could be typed there.
-enum Kind {
+pub(super) enum Kind {
     Path { folders: bool, programs: bool, endings: &'static [&'static str] },
     Plain,         // as it is
     Other,         // the same, but not the branch you're on
@@ -193,94 +159,65 @@ fn write(word: &Word, from: usize, name: &str, folder: bool) -> Option<String> {
     Some(out)
 }
 
-/// Which lists fit there, the best first.
-fn wanted(args: &[sp::Tok], word: &Word, cwd: &Path) -> Vec<(List, Kind)> {
-    let v = word.value.as_str();
-    let to = v.rfind('/').map_or(0, |i| i + 1);
-    let path = |folders, programs, endings| -> Vec<(List, Kind)> {
+pub(super) struct Input<'a> {
+    pub program: &'a str,
+    pub given: Vec<&'a str>,
+    pub plain: Vec<&'a str>,
+    pub cwd: &'a Path,
+    word: &'a Word<'a>,
+}
+
+impl Input<'_> {
+    pub fn value(&self) -> &str { &self.word.value }
+    pub fn quoted(&self) -> bool { self.word.quote.is_some() }
+    pub fn path_start(&self) -> usize { self.value().rfind('/').map_or(0, |i| i + 1) }
+
+    pub fn flag(&self, flags: &[&str]) -> bool {
+        self.given.iter().any(|arg| flags.contains(arg))
+    }
+
+    pub fn path(&self, folders: bool, programs: bool, endings: &'static [&'static str]) -> Vec<(List, Kind)> {
+        let v = self.value();
+        let to = self.path_start();
         let dir = match v[..to].strip_prefix("~/") {
-            Some(rest) if word.raw.starts_with("~/") => util::home_dir().join(rest),
-            None if !v.starts_with('~') => cwd.join(&v[..to]),
+            Some(rest) if self.word.raw.starts_with("~/") => util::home_dir().join(rest),
+            None if !v.starts_with('~') => self.cwd.join(&v[..to]),
             _ => return vec![],
         };
         vec![(List::Files(dir), Kind::Path { folders, programs, endings })]
-    };
-    let Some(program) = args.first() else {
-        return if to > 0 { path(false, true, &[]) } else { vec![] }; // ./build.sh
-    };
-    if v.starts_with('-') {
-        return vec![];
+    }
+}
+
+fn wanted(args: &[sp::Tok], word: &Word, cwd: &Path) -> Vec<(List, Kind)> {
+    let program = args.first().map_or("", |t| t.value.as_str());
+    let given: Vec<_> = args.iter().skip(1).filter(|t| !t.op).map(|t| t.value.as_str()).collect();
+    let plain = given.iter().copied().filter(|a| !a.starts_with('-')).collect();
+    let input = Input { program, given, plain, cwd, word };
+    if word.value.starts_with('-') { return vec![]; }
+    if program.is_empty() {
+        return if input.path_start() > 0 { input.path(false, true, &[]) } else { vec![] };
     }
     if args.last().is_some_and(|t| t.op) {
-        return path(false, false, &[]); // > file
+        return input.path(false, false, &[]);
     }
-    let program = program.value.as_str();
-    let given: Vec<&str> = args[1..].iter().filter(|t| !t.op).map(|t| t.value.as_str()).collect();
-    let plain: Vec<&str> = given.iter().copied().filter(|a| !a.starts_with('-')).collect();
-    let flag = |f: &[&str]| given.iter().any(|a| f.contains(a));
-    let here = cwd.to_path_buf();
-    let quoted = word.quote.is_some();
-    match program {
-        "git" => {
-            let Some((&verb, rest)) = plain.split_first().filter(|_| !given[0].starts_with('-')) else { return vec![] };
-            if flag(&["--"]) && verb != "add" && verb != "diff" {
-                return path(false, false, &[]);
-            }
-            let branches = || (List::Branches(here.clone()), Kind::Plain);
-            let others = || (List::Branches(here.clone()), Kind::Other);
-            let mut lists = match (verb, rest.len()) {
-                _ if quoted && !matches!(verb, "add" | "diff") => vec![],
-                ("switch" | "checkout", 0) if flag(&["-c", "-C", "-b", "-B", "--create"]) => vec![],
-                ("switch" | "checkout" | "merge" | "rebase", 0) => vec![others()],
-                ("log", 0) => vec![branches()],
-                ("branch", 0) if flag(&["-d", "--delete", "-m", "--move"]) => vec![others()],
-                ("push" | "pull" | "fetch", 0) => vec![(List::Remotes(here.clone()), Kind::Plain)],
-                ("push" | "pull" | "fetch", _) => vec![branches()],
-                ("add", _) => vec![(List::Changed(here.clone()), Kind::Changes)],
-                ("diff", _) if flag(&["--cached", "--staged"]) => vec![(List::Staged(here.clone()), Kind::Changes)],
-                ("diff", n) => {
-                    let mut l = vec![(List::Edited(here.clone()), Kind::Changes)];
-                    if n < 2 && !quoted && !flag(&["--"]) { l.push(others()); }
-                    l
-                }
-                _ => vec![],
-            };
-            if to > 0 && matches!(verb, "add" | "mv" | "rm") {
-                lists.extend(path(false, false, &[]));
-            }
-            lists
-        }
-        "make" | "gmake" if !quoted => {
-            let elsewhere = given.iter().any(|a| a.starts_with("-C") || a.starts_with("-f") || a.starts_with("--directory") || a.starts_with("--file") || a.starts_with("--makefile"));
-            if elsewhere { vec![] } else { vec![(List::Make(here), Kind::Plain)] }
-        }
-        "ssh" | "sftp" | "mosh" | "ssh-copy-id" | "scp" | "rsync" => {
-            let copies = matches!(program, "scp" | "rsync");
-            let value = |a: &str| program != "rsync" && a.len() == 2 && a.starts_with('-') && SSH_VALUES.contains(&a[1..]);
-            if v.contains(':') {
-                return vec![]; // a path over there
-            }
-            let mut lists = vec![];
-            if to > 0 || copies || given.last() == Some(&"-i") {
-                lists = path(false, false, &[]);
-            }
-            let args = given.iter().enumerate().filter(|(i, a)| !a.starts_with('-') && !(*i > 0 && value(given[i - 1]))).count();
-            if to == 0 && !quoted && !given.last().is_some_and(|a| value(a)) && (copies || args == 0) {
-                lists.push((List::Hosts, Kind::Host(if copies { ":".into() } else { String::new() })));
-            }
-            lists
-        }
+    super::handler(program).map_or_else(|| generic(&input), |handler| handler(&input))
+}
+
+fn generic(input: &Input) -> Vec<(List, Kind)> {
+    let (v, to) = (input.value(), input.path_start());
+    let path = |folders, programs, endings| input.path(folders, programs, endings);
+    match input.program {
         "touch" if v.is_empty() => vec![], // wait for the start of a new name
-        _ if FOLDERS.contains(&program) => if plain.is_empty() { path(true, false, &[]) } else { vec![] },
+        _ if FOLDERS.contains(&input.program) => if input.plain.is_empty() { path(true, false, &[]) } else { vec![] },
         _ => {
-            let endings = endings(program);
-            let first = plain.is_empty();
+            let endings = endings(input.program);
+            let first = input.plain.is_empty();
             if !endings.is_empty() && !first && to == 0 {
                 return vec![]; // for the script, and only it knows
             }
-            if to > 0 || listed(FILES, program) || !first && listed(FILES_LATER, program) {
+            if to > 0 || listed(FILES, input.program) || !first && listed(FILES_LATER, input.program) {
                 // `python3 -m`, `bash -c`: not a file
-                if !endings.is_empty() && flag(&["-m", "-c", "-e"]) { return vec![]; }
+                if !endings.is_empty() && input.flag(&["-m", "-c", "-e"]) { return vec![]; }
                 return path(false, false, if first { endings } else { &[] });
             }
             vec![]
@@ -288,167 +225,13 @@ fn wanted(args: &[sp::Tok], word: &Word, cwd: &Path) -> Vec<(List, Kind)> {
     }
 }
 
-// ------------------------------------------------------------------ reading
-impl List {
-    pub fn read(&self) -> Vec<Name> {
-        let plain = |v: Vec<String>| v.into_iter().map(|text| Name { text, ..Name::default() }).collect();
-        match self {
-            List::Files(dir) => files_in_time(dir),
-            List::Make(dir) => plain(targets(dir).unwrap_or_default()),
-            List::Hosts => plain(hosts(&util::home_dir().join(".ssh"))),
-            List::Branches(dir) => {
-                let all = git(dir, &["for-each-ref", "--sort=-committerdate", "--count=100", "--format=%(HEAD)%(refname:short)", "refs/heads/"], "\n");
-                let mut all: Vec<_> = all.iter().filter_map(|b| Some(Name { text: b.get(1..)?.to_owned(), current: b.starts_with('*'), ..Name::default() })).collect();
-                all.sort_by_key(|b| !b.current);
-                all
-            }
-            List::Remotes(dir) => {
-                let mut all = git(dir, &["remote"], "\n");
-                all.sort_by_key(|r| r != "origin");
-                plain(all)
-            }
-            List::Changed(dir) => plain(git(dir, &["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--directory", "--no-empty-directory"], "\0")),
-            List::Edited(dir) => plain(git(dir, &["ls-files", "-z", "--modified"], "\0")),
-            List::Staged(dir) => plain(git(dir, &["diff", "--cached", "--name-only", "--relative", "--no-ext-diff", "-z"], "\0")),
-        }
-    }
-}
-
-fn git(dir: &Path, args: &[&str], between: &str) -> Vec<String> {
-    if crate::here::roots(&dir.to_string_lossy())[1].is_none() {
-        return vec![];
-    }
-    // As a repository can say what to run when git looks for changes.
-    let r = util::run(Command::new("git").arg("-C").arg(dir).args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args), "", Duration::from_millis(300));
-    let text = r.ok().filter(|r| r.code == 0).map(|r| r.stdout).unwrap_or_default();
-    let mut seen = HashSet::new();
-    text.split(between).filter(|s| !s.is_empty() && !s.contains('\u{fffd}') && seen.insert(*s)).take(1000).map(str::to_owned).collect()
-}
-
-/// What's in a folder, what changed last first. Another thread looks, as a disk or server that
-/// doesn't answer can't be interrupted. Until it does, that folder isn't asked again.
-fn files_in_time(dir: &Path) -> Vec<Name> {
-    static BUSY: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
-    if !util::lock(&BUSY).insert(dir.to_owned()) {
-        return vec![];
-    }
-    let (tx, rx) = mpsc::channel();
-    let of = dir.to_owned();
-    std::thread::spawn(move || {
-        let found = files(&of);
-        util::lock(&BUSY).remove(&of);
-        let _ = tx.send(found);
-    });
-    rx.recv_timeout(PATIENCE).unwrap_or_default()
-}
-
-fn files(dir: &Path) -> Vec<Name> {
-    use std::os::unix::fs::PermissionsExt;
-    let Ok(all) = std::fs::read_dir(dir) else { return vec![] };
-    let mut out: Vec<(bool, SystemTime, Name)> = all.flatten().take(ENTRIES).filter_map(|e| {
-        let text = e.file_name().into_string().ok().filter(|n| n != ".DS_Store")?;
-        let m = std::fs::metadata(e.path()).ok(); // of what a link points to
-        let folder = m.as_ref().is_some_and(|m| m.is_dir());
-        let runs = m.as_ref().is_some_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0);
-        let time = m.and_then(|m| m.modified().ok()).unwrap_or(SystemTime::UNIX_EPOCH);
-        Some((MADE.contains(&text.as_str()), time, Name { text, folder, runs, current: false }))
-    }).collect();
-    out.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.cmp(&a.1)).then_with(|| a.2.text.cmp(&b.2.text)));
-    out.into_iter().map(|x| x.2).collect()
-}
-
-fn text(path: &Path) -> Option<String> {
-    let m = path.metadata().ok().filter(|m| m.is_file() && m.len() < 1 << 20)?;
-    (m.len() > 0).then(|| std::fs::read(path).ok()).flatten().map(|b| String::from_utf8_lossy(&b).into_owned())
-}
-
-/// The targets in the Makefile, in its order. None without one.
-fn targets(dir: &Path) -> Option<Vec<String>> {
-    let main = ["GNUmakefile", "makefile", "Makefile"].iter().find_map(|f| text(&dir.join(f)))?;
-    let mut out = vec![];
-    let mut left = vec![(main, true)];
-    while let Some((file, top)) = left.pop() {
-        let mut goes_on = false; // the line before ended in a backslash
-        let mut define = false;
-        for line in file.lines() {
-            let inside = std::mem::replace(&mut goes_on, line.ends_with('\\'));
-            define = (define || line.starts_with("define ")) && !line.starts_with("endef");
-            if inside || define || line.starts_with(['\t', '#']) {
-                continue;
-            }
-            if let Some(files) = line.trim_start().strip_prefix("include ").or_else(|| line.trim_start().strip_prefix("-include ")) {
-                if top {
-                    left.extend(files.split_whitespace().filter(|f| !f.contains(['$', '*'])).filter_map(|f| text(&dir.join(f))).map(|t| (t, false)));
-                }
-                continue;
-            }
-            let line = line.split('#').next().unwrap_or("");
-            let Some((names, rest)) = line.split_once(':') else { continue };
-            // `A := b`, `A = b:c`, `a: B = c`
-            if rest.trim_start_matches(':').starts_with('=') || names.contains('=') || names.starts_with(' ') && names.trim().is_empty() {
-                continue;
-            }
-            for n in names.split_whitespace() {
-                let special = n.starts_with('.') || n.contains(['%', '$', '(', ')']);
-                if !special && !out.iter().any(|o| o == n) && out.len() < 1000 {
-                    out.push(n.to_owned());
-                }
-            }
-        }
-    }
-    Some(out)
-}
-
-/// The names in the SSH configuration, without patterns.
-fn hosts(ssh: &Path) -> Vec<String> {
-    let mut out: Vec<String> = vec![];
-    let mut left = vec![(ssh.join("config"), 0)];
-    while let Some((path, depth)) = left.pop() {
-        for line in text(&path).unwrap_or_default().lines() {
-            // `Host name` or `Host=name`
-            let (key, rest) = line.trim().split_once(|c: char| c.is_whitespace() || c == '=').unwrap_or_default();
-            let mut words = rest.trim_start_matches(|c: char| c.is_whitespace() || c == '=').split_whitespace().map(|w| w.trim_matches('"'));
-            match key.to_lowercase().as_str() {
-                "host" => for h in words.by_ref().take_while(|w| !w.starts_with('#')) {
-                    let name = !h.contains(['*', '?', '!']) && !h.starts_with('-') && util::quote(h) == h;
-                    if name && !out.iter().any(|o| o == h) && out.len() < 1000 {
-                        out.push(h.to_owned());
-                    }
-                },
-                "include" if depth < 3 => left.extend(words.flat_map(|w| included(ssh, w)).map(|p| (p, depth + 1))),
-                _ => {}
-            }
-        }
-    }
-    out
-}
-
-/// `Include config.d/*`
-fn included(ssh: &Path, name: &str) -> Vec<PathBuf> {
-    let path = match name.strip_prefix("~/") {
-        Some(rest) => util::home_dir().join(rest),
-        None => ssh.join(name),
-    };
-    let last = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let (Some((a, b)), Some(dir)) = (last.split_once('*'), path.parent()) else { return vec![path] };
-    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().take(200)
-        .filter(|f| f.file_name().to_str().is_some_and(|n| !n.starts_with('.') && n.len() >= a.len() + b.len() && n.starts_with(a) && n.ends_with(b)))
-        .map(|f| f.path()).collect();
-    all.sort();
-    all
-}
-
-/// Is that target in the Makefile here? Not if there's none.
-pub fn has_target(targets: &[Name], cmd: &str) -> bool {
-    cmd.split_whitespace().nth(1).map_or(true, |t| targets.iter().any(|n| n.text == t))
-}
-
-pub type Lists = HashMap<List, Vec<Name>>;
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::testing::Dir;
+    use crate::sources::names::hosts;
+    use std::time::{SystemTime, Duration};
+    use std::process::Command;
 
     fn offer(typed: &str, cwd: &Path) -> Vec<String> {
         completions(typed, cwd.to_str().unwrap(), |l| Some(l.read()))

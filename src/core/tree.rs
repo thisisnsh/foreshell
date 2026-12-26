@@ -4,7 +4,7 @@
 use crate::links::{self, Link};
 use crate::starters::{self, Follow};
 use crate::store::is_usable;
-use crate::{here::Here, providers, shellparse as sp, templates};
+use crate::{sources::cache::Here, providers, shellparse as sp, templates};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
@@ -327,7 +327,7 @@ impl Tree {
         self.prepared = None;
         self.warm.clear();
         if let Some(f) = folder.filter(|_| self.here.is_some()) {
-            let roots = self.scopes.entry(f.to_owned()).or_insert_with(|| crate::here::roots(f));
+            let roots = self.scopes.entry(f.to_owned()).or_insert_with(|| crate::sources::cache::roots(f));
             for root in roots.iter().flatten().collect::<HashSet<_>>() {
                 self.projects.entry(root.clone()).or_default().add(id, HALF, n);
             }
@@ -624,7 +624,7 @@ impl Tree {
         }
         let Prepared { changes: ch, follows, .. } = self.prepared.as_ref().unwrap();
         let roots = if let Some(f) = folder.filter(|_| self.here.is_some()) {
-            self.scopes.entry(f.to_owned()).or_insert_with(|| crate::here::roots(f)).clone()
+            self.scopes.entry(f.to_owned()).or_insert_with(|| crate::sources::cache::roots(f)).clone()
         } else { [None, None] };
 
         // 1. What fits
@@ -797,17 +797,7 @@ impl Tree {
                 if adjustment > 0.4 { x.step = Step::Feedback; }
             }
             if !ch.set.contains_key(&x.cmd) {
-                if x.cmd.starts_with("git commit -m") && (signals.staged == Some(false) || failed && previous == "git add") {
-                    p *= 0.02;
-                }
-                if x.cmd == "git status" && ((failed && previous.starts_with("git ")) ||
-                    (previous == "git add" && signals.staged == Some(false))) { p += 0.6; }
-                if x.cmd == "git push" {
-                    if failed && previous == "git commit" { p *= 0.05; }
-                    else if signals.ahead && previous == "git commit" { p += 0.4; }
-                }
-                if x.cmd == "git pull" && signals.behind && previous == "git switch" { p += 0.4; }
-                if x.cmd == "git diff" && signals.dirty && previous == "git status" { p += 0.25; }
+                crate::commands::git::ranking::adjust(&x.cmd, &previous, signals, failed, &mut p);
                 if failed && matches!(previous.as_str(), "mkdir" | "git clone") && x.cmd.starts_with("cd ") { p *= 0.1; }
                 if x.id.is_some_and(|id| self.risky[id as usize - 1]) && typed.len() < 3 { p *= 0.1; }
             }

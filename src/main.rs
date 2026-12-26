@@ -1,27 +1,28 @@
 //! foreshell: AI next-command suggestions for zsh and bash. This file is the command line.
+mod core;
+use crate::core::{tree, engine, templates, links, eval};
+mod history;
+use history::{store, know};
+mod ai;
+use ai::providers;
+mod shell;
+use shell::shellparse;
 mod check;
 mod config;
 mod daemon;
-mod engine;
-mod eval;
-mod here;
-mod know;
-mod links;
+mod sources;
 mod menu;
-mod msggen;
-mod names;
-mod providers;
+mod commands;
+
 mod report;
 mod settings;
 mod setup;
-mod shellparse;
+
 mod starters;
 mod stats;
-mod store;
-mod templates;
 #[cfg(test)]
 mod testing;
-mod tree;
+
 mod update;
 mod util;
 

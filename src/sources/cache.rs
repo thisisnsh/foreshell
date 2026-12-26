@@ -1,11 +1,11 @@
 //! Does a command make sense in this folder? `npm run` needs the script in package.json, and `cd`
 //! and a few others need the folder or file to be there. And what is there that fits what's typed.
-use crate::names::{self, List, Lists};
+use crate::commands::completion;
+use super::names::{self, List, Lists};
 use crate::shellparse as sp;
 use crate::util;
-use serde_json::Value;
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const FILES: &[&str] = &["cd", "source", "cat", "bat", "less", "more", "head", "tail", "wc", "vim", "open", "python3", "base64", "rm", "rmdir"];
@@ -37,7 +37,7 @@ pub struct Checks {
 impl Checks {
     pub fn resolve(self, folder: &str) -> Here {
         let mut here = Here::default();
-        if self.scripts { here.scripts.insert(folder.into(), scripts(folder)); }
+        if self.scripts { here.scripts.insert(folder.into(), names::scripts(Path::new(folder))); }
         let known = here.known.entry(folder.into()).or_default();
         for (path, probe) in self.paths {
             let ok = exists(folder, &path, probe);
@@ -108,22 +108,6 @@ pub fn roots(folder: &str) -> [Option<String>; 2] {
     roots
 }
 
-/// The scripts of the closest package.json, looking up to the top of the repository.
-fn scripts(folder: &str) -> Option<HashSet<String>> {
-    let mut at = Some(PathBuf::from(folder));
-    while let Some(dir) = at {
-        if let Ok(text) = std::fs::read(dir.join("package.json")) {
-            let v: Value = serde_json::from_slice(&text).ok()?;
-            return Some(v["scripts"].as_object().map(|s| s.keys().cloned().collect()).unwrap_or_default());
-        }
-        if dir.join(".git").exists() {
-            break;
-        }
-        at = dir.parent().map(Path::to_owned);
-    }
-    Some(HashSet::new())
-}
-
 impl Here {
     /// Something ran, so there may be other files now.
     pub fn forget(&mut self) {
@@ -160,7 +144,7 @@ impl Here {
                 return None;
             }
         }
-        self.scripts.entry(folder.to_owned()).or_insert_with(|| scripts(folder)).as_ref()
+        self.scripts.entry(folder.to_owned()).or_insert_with(|| names::scripts(Path::new(folder))).as_ref()
     }
 
     /// A list of what's there. None if it's to be read first.
@@ -180,27 +164,13 @@ impl Here {
             return vec![];
         }
         self.refresh();
-        let mut all = self.script_names(folder, typed);
-        all.sort();
-        all.extend(names::completions(typed, folder, |l| self.names(l).cloned()));
-        all
+        completion::completions(typed, folder, |l| self.names(l).cloned())
     }
 
     /// `make test` is common, but not every Makefile has it.
     pub fn makes(&mut self, folder: &str, cmd: &str) -> bool {
         self.refresh();
         self.names(&List::Make(folder.into())).map_or(true, |t| names::has_target(t, cmd))
-    }
-
-    /// Only suggest literal script names that form a single shell word.
-    fn script_names(&mut self, folder: &str, typed: &str) -> Vec<String> {
-        let Some((tool, rest)) = typed.split_once(' ') else { return vec![] };
-        if !matches!(tool, "npm" | "pnpm" | "yarn" | "bun") || !rest.starts_with("run ") {
-            return vec![];
-        }
-        self.read_scripts(folder)
-            .into_iter().flatten().filter(|s| !s.starts_with('-') && !s.is_empty() && util::quote(s) == **s)
-            .map(|s| format!("{tool} run {s}")).filter(|c| c.starts_with(typed) && c != typed).collect()
     }
 
     fn refresh(&mut self) {

@@ -141,7 +141,7 @@ pub fn removal(prev: &str, cmd: &str, typed: &str) -> Option<(String, bool)> {
 /// Apply the same file filters as completion. Editing a Python script
 /// followed by running it doesn't make a text file a Python script.
 pub fn suitable(cmd: &str) -> bool {
-    let endings = crate::names::endings(cmd.split_whitespace().next().unwrap_or_default());
+    let endings = crate::commands::completion::endings(cmd.split_whitespace().next().unwrap_or_default());
     if endings.is_empty() { return true; }
     let words = sp::lex(cmd);
     let [_, file] = words.as_slice() else { return true };
