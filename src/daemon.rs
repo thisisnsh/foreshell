@@ -4,11 +4,9 @@
 //!
 //!     R <sid> <exit> <ms> <cwd> <cmd>    a command ran (no reply)
 //!     P <sid> <reqid> <cwd> <buffer>     predict: "S <reqid> <suggestion> <list mode> <option>...",
-//!                                        and a second "S" if the AI model finds something better
+//!                                        and a second "S" if the AI has written a message for it
 //!     p ...                              the same, but reply once and hang up (bash)
-//!     w ...                              like p, but may wait for the AI model when there's
-//!                                        nothing else to offer (bash: the right arrow)
-//!     T <sid> <tmux socket> <pane>       where this shell's screen can be read
+//!     w ...                              the same as p, from tabs opened before 0.3
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
 //!     D <sid> <text>                     a suggestion was dismissed (zsh)
 //!     C                                  how to behave: "C <key that dismisses> <flicker>" (zsh)
@@ -54,7 +52,6 @@ fn handle(eng: &Engine, stream: UnixStream) {
         let rest = |i: usize| f[i..].join(&US.to_string());
         match (f[0].as_str(), f.len()) {
             ("R", 6..) => eng.record(&f[1], &f[2], &f[3], &f[4], &rest(5)),
-            ("T", 4..) => eng.tmux(&f[1], &f[2], &f[3]),
             ("A", 4..) => eng.accepted(&f[1], &f[2], &rest(3)),
             ("D", 3..) => eng.dismissed(&f[1], &rest(2)),
             (kind @ ("P" | "p" | "w"), 5..) => {

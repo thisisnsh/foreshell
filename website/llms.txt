@@ -37,12 +37,12 @@ Then run `foreshell`. If the command isn't found, use `~/.foreshell/bin/foreshel
 - `foreshell suggestions` shows what is suggested after each command. `foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50` adds one, or changes how many uses it counts as. The highest count goes first.
 - `foreshell suggestions remove 'git add ...' 'git push'` deletes one. It only comes back if the user runs it there twice again.
 - `foreshell suggestions export FILE` and `foreshell suggestions import FILE` move suggestions between computers.
-- `foreshell settings ai ollama MODEL` chooses an AI model, which is only asked when nothing else fits. `foreshell settings ai off` turns AI off.
+- `foreshell settings ai ollama MODEL` chooses an AI model, which only writes commit messages, from the changes the user staged. `foreshell settings ai off` turns AI off.
 - `foreshell uninstall` removes it from the shell. Adding `--purge` also deletes everything it learned, so ask the user first.
 
 ## Privacy
 
-Commands leave the computer only if the user chooses an AI server that runs somewhere else. foreshell asks before it starts. Do not answer that question for the user.
+Commands never leave the computer. Changes the user staged with git do, only if they choose an AI server that runs somewhere else. foreshell asks before it starts. Do not answer that question for the user.
 
 ## Pages
 

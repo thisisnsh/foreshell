@@ -135,13 +135,34 @@ pub struct Found {
     pub share: f64, // of the uses that fit, at that step
     pub runs: u32,
     pub yours: Option<i64>,
-    pub own: Option<String>, // the commit message the person set, with the rest of the command
+    pub forms: Vec<Form>, // if it's a commit: the ways to write its message, the first one first
+}
+
+/// One way to write a commit message: in someone's own words, by the AI or from the files' names.
+#[derive(Clone, Debug)]
+pub struct Form {
+    bare: String,
+    when: String,
+    pub then: String,
+    count: f64,
+    pub yours: Option<i64>,
+}
+
+impl Form {
+    /// The command with its message. `text` is for the part that isn't in the person's words.
+    pub fn fill(&self, prev: Option<&str>, text: &str) -> Option<String> {
+        match (self.yours, prev) {
+            (Some(_), Some(p)) => links::suggest(&self.when, &self.then, p, &mut || Some(text.into())),
+            _ => Some(format!("{}{}\"", self.bare, sp::escape_dq(text))),
+        }
+    }
 }
 
 /// What the person changed about what follows one command.
 #[derive(Default)]
 struct Changes {
-    set: HashMap<String, (f64, i64, Option<String>)>, // count, id, and own message
+    set: HashMap<String, (f64, i64)>, // count and id
+    more: HashSet<String>, // of those, commits that have messages with a learned count too
     again: HashMap<String, u32>, // removed ones: how often they ran since
     all: bool, // everything was removed
 }
@@ -149,6 +170,7 @@ struct Changes {
 impl Changes {
     fn count(&self, cmd: &str, learned: f64) -> f64 {
         match (self.set.get(cmd), self.again.get(cmd)) {
+            (Some(s), _) if self.more.contains(cmd) => s.0.max(learned),
             (Some(s), _) => s.0,
             (None, Some(n)) => learned.min(*n as f64),
             (None, None) if self.all => 0.0,
@@ -188,6 +210,8 @@ pub struct Tree {
     again: HashMap<(usize, u32), u32>, // since each was removed, how often that pattern ran
     /// Leaves out what doesn't work in the folder. None when measuring: old folders have changed.
     pub here: Option<Here>,
+    /// Is there an AI? Without it, what it would write isn't suggested or listed.
+    pub ai: bool,
 }
 
 /// The same kind of command: the program, its sub-command and its flags, but not its arguments.
@@ -313,7 +337,11 @@ impl Tree {
         for (i, cmd) in self.common_after(prev) {
             let count = self.common[i].uses;
             match rows.iter_mut().find(|r| r.cmd == cmd) {
-                Some(r) => (r.count, r.from) = (r.count + count, Some(i)),
+                // Two ways to write the same commit are still one habit.
+                Some(r) => {
+                    let had = r.from.map_or(0.0, |i| self.common[i].uses);
+                    (r.count, r.from) = (r.count + (count - had).max(0.0), r.from.or(Some(i)));
+                }
                 None => rows.push(Row { cmd, count, from: Some(i) }),
             }
         }
@@ -328,13 +356,46 @@ impl Tree {
             let cmd = links::suggest(&f.when, &f.then, prev, &mut || Some("m".into())).filter(|_| program(&f.when))?;
             Some((i, sp::bare(&cmd)))
         };
-        let all: Vec<_> = self.common.iter().enumerate().filter(|(_, f)| program(&f.when)).filter_map(fit).collect();
+        let all: Vec<_> = self.common.iter().enumerate().filter(|(_, f)| program(&f.when) && self.usable(&f.then)).filter_map(fit).collect();
         let closer = |a: usize, b: usize| a != b && self.common[a].then == self.common[b].then && self.common[a].when.len() > self.common[b].when.len();
         all.iter().filter(|(i, cmd)| starters::runnable(cmd) && !all.iter().any(|(j, _)| closer(*j, *i))).cloned().collect()
     }
 
+    fn usable(&self, then: &str) -> bool {
+        self.ai || !links::by_ai(then)
+    }
+
+    /// The ways to write the message of this commit that everyone has, except those this person
+    /// removed after `prev` or has a count of their own for.
+    fn messages(&self, prev: Option<&str>, bare: &str) -> impl Iterator<Item = &'static Follow> + '_ {
+        let same = |a: &str, b: &str| links::writer(a).is_some() && links::by_ai(a) == links::by_ai(b);
+        let changed: Vec<&Link> = prev.map_or(vec![], |p| self.removed.iter().chain(&self.set).filter(|x| applies(x, p)).collect());
+        // Only what's staged is looked at, and these commit more.
+        let staged = !sp::lex(bare).iter().any(|t| ["--all", "--amend"].contains(&&*t.value) || (t.value.starts_with('-') && !t.value.starts_with("--") && t.value.contains('a')));
+        let commit = bare.ends_with('"') && sp::head(bare) == "git commit";
+        starters::MESSAGES.iter().filter(move |m| commit && self.usable(&m.then) && (staged || !links::by_ai(&m.then)) && !changed.iter().any(|x| same(&x.then, &m.then)))
+    }
+
+    /// All ways to write it. `learned` is how often it ran, whatever it said.
+    fn forms(&self, prev: Option<&str>, bare: &str, learned: f64) -> Vec<Form> {
+        let mut out = vec![];
+        if !bare.ends_with('"') || sp::head(bare) != "git commit" {
+            return out;
+        }
+        for x in self.set.iter().filter(|x| self.usable(&x.then)) {
+            let Some(p) = prev.filter(|p| applies(x, p) && !dots(x, p)) else { continue }; // "Add ." says nothing
+            if links::suggest(&x.when, &x.then, p, &mut || Some("m".into())).is_some_and(|c| c != bare && sp::bare(&c) == bare) {
+                out.push(Form { bare: bare.into(), when: x.when.clone(), then: x.then.clone(), count: x.count as f64, yours: Some(x.id) });
+            }
+        }
+        out.extend(self.messages(prev, bare).map(|m| Form { bare: bare.into(), when: m.when.clone(), then: m.then.clone(), count: learned, yours: None }));
+        out.sort_by(|a, b| b.count.total_cmp(&a.count));
+        out
+    }
+
     fn changes(&self, prev: &str) -> Changes {
         let mut c = Changes::default();
+        let mut unwritten: Vec<(String, u32)> = vec![];
         for (i, x) in self.removed.iter().enumerate().filter(|(_, x)| applies(x, prev)) {
             let ran = self.again.iter().filter(|(k, _)| k.0 == i);
             let ran = ran.filter_map(|(k, n)| Some((sp::instantiate(self.patterns.text(k.1), prev)?, *n)));
@@ -344,18 +405,29 @@ impl Tree {
             } else if let Some(cmd) = links::suggest(&x.when, &x.then, prev, &mut || Some("m".into())).or_else(|| Some(x.then.clone())) {
                 let cmd = sp::bare(&cmd);
                 let n = ran.filter(|r| r.0 == cmd).map(|r| r.1).sum();
-                c.again.insert(cmd, n);
+                if links::writer(&x.then).is_some() {
+                    unwritten.push((cmd, n));
+                } else {
+                    c.again.insert(cmd, n);
+                }
             }
         }
-        for x in self.set.iter().filter(|x| applies(x, prev)) {
-            let Some(cmd) = links::suggest(&x.when, &x.then, prev, &mut || Some("\u{1}".into())) else { continue };
-            let bare = sp::bare(&cmd);
-            // "Add ." says nothing, so for that one the message comes from the files.
-            let own = (cmd != bare && !cmd.contains('\u{1}') && !x.then.contains("{message}") && !dots(x, prev)).then_some(cmd);
-            let new = (x.count as f64, x.id, own);
-            let old = c.set.entry(bare).or_insert_with(|| new.clone());
+        for x in self.set.iter().filter(|x| applies(x, prev) && self.usable(&x.then)) {
+            let Some(cmd) = links::suggest(&x.when, &x.then, prev, &mut || Some("m".into())) else { continue };
+            let (bare, new) = (sp::bare(&cmd), (x.count as f64, x.id));
+            if self.messages(Some(prev), &bare).next().is_some() {
+                c.more.insert(bare.clone());
+            }
+            let old = c.set.entry(bare).or_insert(new);
             if new.0 > old.0 {
                 *old = new;
+            }
+        }
+        // Without one way to write the message there may be another. Without any, the commit is gone.
+        for (cmd, n) in unwritten {
+            if self.messages(Some(prev), &cmd).next().is_none() {
+                let old = c.again.entry(cmd).or_insert(n);
+                *old = n.min(*old);
             }
         }
         c
@@ -467,8 +539,9 @@ impl Tree {
         items.sort_by(|a, b| b.count[step].total_cmp(&a.count[step]).then(b.count[5].total_cmp(&a.count[5])));
         let shown = |x: &Item| {
             let set = ch.set.get(&x.cmd).filter(|_| step < 4);
+            let after = follows.iter().find(|r| r.cmd == x.cmd).map_or(0.0, |r| r.count);
             let at = if x.count[step] > 0.0 { STEPS[step] } else { Step::Rest };
-            Found { cmd: x.cmd.clone(), step: at, share: if step < 5 { x.count[step] / total } else { 0.0 }, runs: x.runs, yours: set.map(|s| s.1), own: set.and_then(|s| s.2.clone()) }
+            Found { cmd: x.cmd.clone(), step: at, share: if step < 5 { x.count[step] / total } else { 0.0 }, runs: x.runs, yours: set.map(|s| s.1), forms: self.forms(prev, &x.cmd, after.max(x.count[2])) }
         };
         let mut out: Vec<Found> = items.iter().map(shown).collect();
 
@@ -484,14 +557,14 @@ impl Tree {
             if let Some(start) = start {
                 let runs = used(start);
                 out.retain(|f| f.cmd != start);
-                out.insert(0, Found { cmd: start.into(), step: Step::Rest, share: 0.0, runs, yours: None, own: None });
+                out.insert(0, Found { cmd: start.into(), step: Step::Rest, share: 0.0, runs, yours: None, forms: vec![] });
             } else if let Some(i) = items.iter().position(|x| x.runs == 0 && x.common.is_some()) {
                 out[..=i].rotate_right(1);
             }
         }
         if out.is_empty() {
             let best = starts.into_iter().filter(|s| s.1 >= 2).max_by_key(|s| s.1);
-            out.extend(best.map(|(cmd, runs)| Found { cmd, step: Step::Rest, share: 0.0, runs, yours: None, own: None }));
+            out.extend(best.map(|(cmd, runs)| Found { cmd, step: Step::Rest, share: 0.0, runs, yours: None, forms: vec![] }));
         }
         out
     }
@@ -508,7 +581,7 @@ impl Tree {
             slip(self.kinds.text(id), &next) && n <= 5 && often(&next) >= 10 * n
         };
         let given = |when: &str| (0, 0, when.to_owned());
-        let all = self.set.iter().map(|x| given(&x.when)).chain(seen).chain(self.common.iter().map(|f| given(&f.when)));
+        let all = self.set.iter().filter(|x| self.usable(&x.then)).map(|x| given(&x.when)).chain(seen).chain(self.common.iter().map(|f| given(&f.when)));
         let mut had: HashSet<(String, String)> = HashSet::new();
         let mut out = vec![];
         for (id, n, when) in all {
@@ -518,6 +591,7 @@ impl Tree {
             for cmd in ch.set.keys().filter(|c| !rows.iter().any(|r| r.cmd == **c)).cloned().collect::<Vec<_>>() {
                 rows.push(Row { cmd, count: 0.0, from: None });
             }
+            let learned: HashMap<String, f64> = rows.iter().map(|r| (r.cmd.clone(), r.count)).collect();
             rows.iter_mut().for_each(|r| r.count = ch.count(&r.cmd, r.count));
             rows.retain(|r| !ch.gone(&r.cmd) && (r.count >= TWICE || r.from.is_some() || ch.set.contains_key(&r.cmd)));
             rows.sort_by(|a, b| b.count.total_cmp(&a.count).then(a.cmd.cmp(&b.cmd)));
@@ -525,21 +599,37 @@ impl Tree {
             if id > 0 && typo(id, n, &rows) {
                 continue;
             }
-            let options: Vec<(String, String, Value)> = rows
+            let row = |when: String, then: String, kind: &str, id: Option<i64>, count: f64| {
+                let v = json!({"when": when, "then": then, "kind": kind, "id": id, "count": (count.round() as i64).max(1)});
+                (when, then, v)
+            };
+            let mut options: Vec<(String, String, Value)> = rows
                 .iter()
-                .map(|r| {
+                .flat_map(|r| {
+                    let ran = learned[&r.cmd];
+                    let kind = |i: usize| if ran - self.common[i].uses >= 0.5 { "learned" } else { "common" };
+                    let mut forms = self.forms(Some(&prev), &r.cmd, ran);
+                    // Those everyone has are only listed after what they usually follow.
+                    forms.retain(|f| f.yours.is_some() || r.from.is_some());
+                    if !forms.is_empty() {
+                        let mut out: Vec<_> = forms.into_iter().map(|f| row(f.when, f.then, if f.yours.is_some() { "yours" } else { kind(r.from.unwrap_or(0)) }, f.yours, f.count)).collect();
+                        if r.from.is_none() && ran >= TWICE {
+                            let (when, then) = links::generalize(&prev, &r.cmd);
+                            out.push(row(when, then, "learned", None, ran));
+                        }
+                        return out;
+                    }
                     let mine = ch.set.get(&r.cmd).and_then(|s| self.set.iter().find(|x| x.id == s.1));
                     let (when, then) = match (mine, r.from) {
                         (Some(x), _) => (x.when.clone(), x.then.clone()),
                         (_, Some(i)) => (self.common[i].when.clone(), self.common[i].then.clone()),
                         _ => links::generalize(&prev, &r.cmd),
                     };
-                    let learned = r.from.map_or(r.count, |i| r.count - self.common[i].uses) >= 0.5;
-                    let from = if mine.is_some() { "yours" } else if learned { "learned" } else { "common" };
-                    let v = json!({"when": when, "then": then, "kind": from, "id": mine.map(|x| x.id), "count": (r.count.round() as i64).max(1)});
-                    (when, then, v)
+                    let from = if mine.is_some() { "yours" } else { r.from.map_or("learned", kind) };
+                    vec![row(when, then, from, mine.map(|x| x.id), r.count)]
                 })
                 .collect();
+            options.sort_by_key(|o| -o.2["count"].as_i64().unwrap_or(0));
             if options.iter().all(|(w, t, _)| had.contains(&(w.clone(), t.clone()))) {
                 continue;
             }
@@ -683,10 +773,52 @@ mod tests {
         again(&mut t, 9, "/w", &["make", "git pull"]);
         assert_eq!(top(&mut t, "/w", &["make"], "g"), "git push");
         let found = &t.rank(&["git add a.py"], Some("/w"), "g")[0];
-        assert!(found.own.as_deref() == Some("git commit -m \"Add a.py\"") && found.yours == Some(2));
-        assert!(t.rank(&["git add ."], Some("/w"), "g")[0].own.is_none()); // "Add ." says nothing
+        let own = |f: &Found, prev: &str| f.forms.iter().filter(|x| links::writer(&x.then).is_none()).filter_map(|x| x.fill(Some(prev), "")).collect::<Vec<_>>();
+        assert!(own(found, "git add a.py") == ["git commit -m \"Add a.py\""] && found.yours == Some(2));
+        assert!(own(&t.rank(&["git add ."], Some("/w"), "g")[0], "git add .").is_empty()); // "Add ." says nothing
         t.change(vec![link(1, "make", "git push", 1, 0.0)]);
         assert_eq!(top(&mut t, "/w", &["make"], "g"), "git pull");
+    }
+
+    #[test]
+    fn a_commit_has_messages_by_the_ai_and_from_the_files() {
+        let (ai, files) = (starters::MESSAGES[0].then.as_str(), starters::MESSAGES[1].then.as_str());
+        assert!(starters::MESSAGES.len() == 2 && links::by_ai(ai) && !links::by_ai(files));
+        let own = "git commit -m \"Add {f}\"";
+        let make = |ai: bool, set: Vec<Link>, gone: Vec<Link>| {
+            let mut t = Tree { ai, ..Tree::new(starters::MESSAGES.clone(), set, gone) };
+            again(&mut t, 3, "/w", &["git add x", "git commit -m 'one'"]);
+            t
+        };
+        let gone = |then: &str| link(0, "git add ...", then, 0, 50.0);
+        // How it's offered, and how it's listed.
+        let forms = |t: &mut Tree, prev: &str| -> Vec<String> { t.rank(&[prev], Some("/w"), "git c").first().map_or(vec![], |f| f.forms.iter().map(|f| f.then.clone()).collect()) };
+        let listed = |t: &Tree| -> Vec<String> { t.table().iter().flat_map(|g| g["options"].as_array().unwrap().clone()).map(|o| o["then"].as_str().unwrap().to_owned()).collect() };
+        for (on, set, removed, want) in [
+            (true, vec![], vec![], vec![ai, files]),
+            (false, vec![], vec![], vec![files]), // not while it's off
+            (true, vec![], vec![gone(ai)], vec![files]),
+            (true, vec![], vec![gone(files)], vec![ai]),
+            (true, vec![link(1, "git add {f}", own, 90, 0.0)], vec![], vec![own, ai, files]),
+            (true, vec![link(1, "git add ...", files, 90, 0.0)], vec![], vec![files, ai]),
+            (true, vec![link(1, "git add ...", ai, 1, 0.0)], vec![], vec![files, ai]),
+            (false, vec![link(1, "git add {f}", "git commit -m \"{f}: {ai: why}\"", 90, 0.0)], vec![], vec![files]),
+        ] {
+            let mut t = make(on, set, removed);
+            assert_eq!(forms(&mut t, "git add a"), want);
+            assert_eq!(listed(&t), want);
+        }
+        // Your own typing doesn't bring one back, and without any the commit is gone.
+        let mut t = make(true, vec![], vec![gone(ai)]);
+        (0..5).for_each(|_| t.learn(&["git add x"], None, "git commit -m 'two'", 60.0));
+        assert_eq!(forms(&mut t, "git add a"), [files]);
+        for (on, removed) in [(true, vec![gone(ai), gone(files)]), (false, vec![gone(files)])] {
+            assert!(make(on, vec![], removed).rank(&["git add a"], Some("/w"), "git c").iter().all(|f| f.cmd != "git commit -m \""));
+        }
+        // The AI only sees what's staged.
+        let mut t = make(true, vec![], vec![]);
+        again(&mut t, 9, "/w", &["ls", "git commit -am 'x'"]);
+        assert_eq!(forms(&mut t, "ls"), [files]);
     }
 
     #[test]

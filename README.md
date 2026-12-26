@@ -21,10 +21,9 @@ Website: [foreshell.dev](https://foreshell.dev)
   `←` to dismiss them all. In bash, press `→` again.
 * **Takes your corrections.** Add your own suggestions, change how much one counts, or
   delete the ones you don't want.
-* **Asks AI last.** What you usually run goes first. Only when nothing fits, it can ask Apple's AI or
-  yours. AI is optional.
-* **Never runs anything.** Nothing runs until you accept it and press Enter. AI never offers commands
-  like `rm`.
+* **Writes your commit messages.** Apple's AI or yours reads what you staged and says what changed. AI never
+  picks commands, and it's optional.
+* **Never runs anything.** Nothing runs until you accept it and press Enter.
 
 ## Install
 
@@ -128,7 +127,8 @@ foreshell suggestions remove 'git add ...' 'git push'     # or just 'git add ...
 | `{user}/{repo}` | Parts of one argument |
 | `{files...}` | One or more arguments |
 | `...` | Anything or nothing, in the first command only |
-| `{message}` | A commit message written from your staged files, in the second command only. With nothing staged, you get the command up to there |
+| `{message}` | A commit message made from the names of your staged files, in the second command only. With nothing staged, you get the command up to there |
+| `{ai: short, past tense}` | A commit message that the AI writes from your staged changes, and how you want it. In the message of a `git commit` only |
 | `{{a}}` | A literal `{a}` |
 
 **The count** is how often you ran the second command after the first. The highest one that fits what you type
@@ -168,13 +168,25 @@ foreshell settings list always      # change one
 | `flicker` | on | Makes the grey text flicker like a flame. zsh only |
 | `dismiss` | left | The key that dismisses suggestions: `left` or `esc`. zsh only. In vi mode, `esc` only closes the options |
 | `all-tabs` | on | Also learns from tabs without foreshell, through your history file |
-| `ai` | apple | The AI model: `apple`, `ollama`, `server`, `command` or `off` |
-| `ai-context` | session | What the AI sees: `none`, your `recent` 10 commands, this `session`, or the `screen` too, only inside tmux |
+| `ai` | apple | The AI that writes commit messages: `apple`, `ollama`, `server`, `command` or `off` |
 | `ai-timeout` | 8 | How many seconds to wait for the AI, 1 to 60. Slow models need longer |
 
-The last two are only shown while AI is on.
+The last one is only shown while AI is on.
 
-### AI model
+### AI commit messages
+
+After `git add`, foreshell suggests a commit twice: with a message the AI wrote from your staged changes, and
+with one made from the names of the files. The AI starts as soon as you've run `git add`. Until it's done you see
+the other one, and it never changes what you've accepted. `git commit -am` only has the one from the names.
+
+To have it write in your style, add a suggestion that says how:
+
+```sh
+foreshell suggestions add 'git add ...' 'git commit -m "{ai: lowercase, present tense, under 50 characters}"'
+foreshell suggestions add 'git add {file}' 'git commit -m "{file}: {ai: why it changed}"'
+```
+
+With AI off, none of these are suggested or listed.
 
 On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs
 Apple Intelligence turned on. You can use another model instead:
@@ -182,7 +194,7 @@ Apple Intelligence turned on. You can use another model instead:
 ```sh
 foreshell settings ai ollama qwen2.5-coder:1.5b                       # a model in Ollama
 foreshell settings ai server http://localhost:1234/v1 --model NAME    # LM Studio, llama.cpp, vLLM, …
-foreshell settings ai command 'my-model --quiet'                      # prompt on stdin, command on stdout
+foreshell settings ai command 'my-model --quiet'                      # prompt on stdin, message on stdout
 foreshell settings ai apple                                           # back to Apple's
 foreshell settings ai off                                             # no AI at all
 foreshell settings ai on                                              # what you used before
@@ -211,9 +223,10 @@ variable that you name with `--key-env`.
 
 * What it learns is stored on your computer, in `~/.foreshell`, which other users can't open.
 * There is no account, no tracking and no foreshell server.
-* Your commands leave your computer only if you choose an AI model that runs somewhere else. That
-  server gets your recent commands, folder names and git file names, and your tmux screen if you
-  turned that on.
+* Your commands never leave your computer.
+* The AI only sees changes you've staged with git, and the names of those files. With Apple's model, or a model
+  on your computer, they stay there. If you choose a server somewhere else, it receives them when a commit could
+  be next. Files like `.env` and lines that look like they contain a password, token or key are left out.
 * **Stored for each command:** the text, the folder, when it ran, how long it took and whether it
   failed. Never what it printed. Also whether a suggestion helped, and which one you dismissed.
 * **Never stored:** commands that start with a space, loops and scripts typed over several lines, and commands
@@ -245,7 +258,7 @@ More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
 ```
  zsh (zle widgets, zsocket, async)  ─┐                      ┌─ a tree of what you usually run, always
                                      ├─ unix socket ─ daemon ┤
- bash (PROMPT_COMMAND, bind -x)     ─┘   (0600, local)       └─ AI model, only when nothing fits
+ bash (PROMPT_COMMAND, bind -x)     ─┘   (0600, local)       └─ AI model, only for commit messages
 ```
 
 **The tree** (`src/tree.rs`)
@@ -271,11 +284,11 @@ Without a clear winner it shows the top one anyway.
   isn't there.
 * *It forgets.* Old uses fade, and branches you don't come back to are dropped.
 
-**The AI model** (`src/providers.rs`)
+**The AI model** (`src/providers.rs`, `src/msggen.rs`)
 
-When nothing you've run, no common command and no installed program fits, the daemon asks the model to continue
-the session, written as a shell transcript (recent commands, exit codes, folder, git branch and staged files).
-The reply arrives a moment later, and zsh updates the grey text in place.
+It only fills in the message of a commit. When you run `git add`, the model gets the staged changes, shortened to
+a few thousand characters with code before docs. Its answer is put in as plain text, so nothing in it can run, and
+kept for as long as the same changes are staged.
 
 `foreshell eval` replays your history and measures how good the suggestions would have been.
 
@@ -298,7 +311,7 @@ Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
 In `src/`: `shellparse.rs` (lexer, names that carry over), `tree.rs` (counts, and the steps that pick), `here.rs` (what
 works in this folder), `links.rs` (what you set), `starters.rs` (common commands), `eval.rs` (measuring),
-`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history), `know.rs` (reading history, export and import),
+`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `msggen.rs` (commit messages), `store.rs` (history), `know.rs` (reading history, export and import),
 `stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 

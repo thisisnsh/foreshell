@@ -38,7 +38,7 @@ def main():
     config = lambda: json.loads((home / "config.json").read_text()).get("suggestions", {})
     mine = lambda: [(x["when"], x["then"], x["count"]) for x in json.loads((home / "suggestions.json").read_text()) if not x.get("removed")]
     t.send(f"{BIN} settings\r", 1.5)
-    ok &= check("settings open", "Show the options" in screen("settings") and "What the AI sees" not in screen("settings"))
+    ok &= check("settings open", "Show the options" in screen("settings") and "Wait for the AI" not in screen("settings"))
     t.send(RIGHT + DOWN + RIGHT + DOWN + RIGHT, 0.3)
     ok &= check("arrows change them", config() == {"list": "always", "flicker": False, "dismiss": "esc"}, str(config()))
     t.pump(1.2)  # the daemon hears about it
@@ -124,13 +124,15 @@ def main():
     ok &= check("what was forgotten doesn't come back", "make ship\n" not in fs("predict", "make s")[1])
     code, text = fs("connections", "history", "on")
     ok &= check("the choice that's gone says so", "always used" in text and code == 0, text)
-    program = "cat >/dev/null; echo tar -tf x.tgz"
+    program = "cat >/dev/null; echo Fixed it"
     code, text = fs("settings", "ai", "command", program)
     ok &= check("ai is a setting", code == 0 and fs("settings", "ai")[1].startswith("on: command"), text)
     ok &= check("its own settings show then", "ai-timeout" in fs("settings")[1])
+    ok &= check("its suggestion is there while it's on", "{ai: " in fs("suggestions", "list", "-n", "999")[1])
     code, text = fs("settings", "ai", "command", "exit 3")
     ok &= check("one that doesn't work isn't saved", code == 1 and program in fs("settings", "ai")[1], text)
     fs("settings", "ai", "off")
+    ok &= check("and gone while it's off", "{ai: " not in fs("suggestions", "list", "-n", "999")[1])
     ok &= check("ai can be turned off, and on as it was", "ai-timeout" not in fs("settings")[1] and fs("settings", "ai", "on")[0] == 0 and program in fs("settings", "ai")[1])
     ok &= check("a server elsewhere needs a yes", fs("settings", "ai", "server", "https://ai.example.com/v1")[0] == 1 and program in fs("settings", "ai")[1])
     code, text = fs("llm", "use", "ollama", "tiny")

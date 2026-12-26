@@ -27,14 +27,12 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 const MAIN: &str = "Suggestions";
 /// These matter only while there is an AI model, so they're only shown then.
 pub const AI: &str = "AI";
-pub static SETTINGS: [Setting; 6] = [
+pub static SETTINGS: [Setting; 5] = [
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
     s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh", Switch),
     s(MAIN, "dismiss", "suggestions.dismiss", "Dismiss suggestions", "→ brings them back, in zsh",
         Choice(&[("left", "When I press ←"), ("esc", "When I press Esc")])),
     s(MAIN, "all-tabs", "suggestions.all_tabs", "Learn from every tab", "Also from tabs and shells without foreshell, through your history file", Switch),
-    s(AI, "ai-context", "llm.context", "What the AI sees", "More gives better suggestions. The screen needs tmux",
-        Choice(&[("none", "Only what you're typing"), ("recent", "Your last 10 commands"), ("session", "Everything you ran in this tab"), ("screen", "That, and what's on the screen")])),
     s(AI, "ai-timeout", "llm.timeout", "Wait for the AI", "Slow models need longer", Seconds(1, 60)),
 ];
 
@@ -42,8 +40,7 @@ pub fn by_name(name: &str) -> Result<&'static Setting, Problem> {
     SETTINGS.iter().find(|s| s.name == name).ok_or_else(|| match name {
         "options" | "connections" => format!("{name} is always 5 now.").into(),
         "history" => "Your history and common commands are always used now.".into(),
-        "ai-when" => "The AI is only asked when nothing else fits now.".into(),
-        "ai-screen" => "That's part of ai-context now:  foreshell settings ai-context screen".into(),
+        "ai-when" | "ai-context" | "ai-screen" => "The AI only writes commit messages now, and only sees what you staged.".into(),
         _ => format!("There is no setting called {name}. See them all:  foreshell settings").into(),
     })
 }
@@ -129,12 +126,12 @@ mod tests {
         let d = Dir::new();
         let mut cfg = d.home().load();
         let mut go = |n: &str, v: &str| put(&mut cfg, n, v).map(|s| show(&cfg, s)).map_err(|e| e.0);
-        for (n, v) in [("list", "always"), ("flicker", "off"), ("dismiss", "esc"), ("all-tabs", "off"), ("ai-context", "screen"), ("ai-timeout", "30")] {
+        for (n, v) in [("list", "always"), ("flicker", "off"), ("dismiss", "esc"), ("all-tabs", "off"), ("ai-timeout", "30")] {
             assert_eq!(go(n, v).unwrap(), v);
         }
         for (n, v, why) in [
             ("flicker", "brief", "on or off"), ("dismiss", "left-left", "left, esc"), ("ai-timeout", "0", "1 to 60"), ("ai-timeout", "x", "1 to 60"),
-            ("options", "7", "always 5"), ("ai-screen", "on", "ai-context screen"), ("history", "on", "always used"), ("ai-when", "often", "nothing else fits"), ("nonsense", "1", "no setting"),
+            ("options", "7", "always 5"), ("ai-context", "screen", "commit messages"), ("history", "on", "always used"), ("ai-when", "often", "commit messages"), ("nonsense", "1", "no setting"),
         ] {
             assert!(go(n, v).unwrap_err().contains(why), "{n} {v}");
         }

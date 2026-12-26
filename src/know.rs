@@ -1,5 +1,5 @@
 //! What foreshell learns from, and moving suggestions to another computer.
-use crate::config::Home;
+use crate::config::{Cfg, Home};
 use crate::links::{self, Links, Problem};
 use crate::store::{self, Store};
 use crate::tree::Tree;
@@ -83,7 +83,9 @@ pub fn read_long_ones(store: &Store, files: &[(&str, PathBuf)]) -> rusqlite::Res
 pub fn tree(home: &Home) -> Result<Tree, Problem> {
     let store = Store::open(&home.db()).map_err(failed("open the history"))?;
     let events = store.all().map_err(failed("read the history"))?;
-    Ok(engine::tree(home, &Links::open(&home.links()), &events))
+    let mut tree = engine::tree(home, &Links::open(&home.links()), &events);
+    tree.ai = providers::works(home, &Cfg::of(&home.load()).llm);
+    Ok(tree)
 }
 
 // --------------------------------------------------------- export and import

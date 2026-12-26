@@ -63,12 +63,12 @@ _fs_talk() {
   return 0
 }
 
-_fs_predict_line() {  # $1 = buffer -> prints nothing, sets _fs_out (may wait for the LLM)
+_fs_predict_line() {  # $1 = buffer -> prints nothing, sets _fs_out
   local b d
   _fs_enc "$1"; b=$REPLY
   _fs_enc "$PWD"; d=$REPLY
   _fs_req=$((_fs_req + 1))
-  _fs_talk "w$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US$b"
+  _fs_talk "p$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US$b"
 }
 
 _fs_prompt() {
@@ -93,7 +93,6 @@ _fs_prompt() {
   _fs_enc "$PWD"; d=$REPLY
   _fs_req=$((_fs_req + 1))
   msgs+=("p$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US")
-  [[ -n ${TMUX:-} && -n ${TMUX_PANE:-} ]] && msgs=("T$_fs_US$_fs_sid$_fs_US${TMUX%%,*}$_fs_US$TMUX_PANE" "${msgs[@]}")
   _fs_next=""
   _fs_last=""
   _fs_opts=()

@@ -44,8 +44,7 @@ echo
 echo "  foreshell in $("$BIN" --version | head -1 | cut -c1-40)"
 echo
 echo "  try   mkdir photos, then type c"
-echo "        git add README.md, then type g"
-echo "        ffmpeg -i in.mov   and pause"
+echo "        git add README.md, then type g. The AI message takes a second"
 echo
 if [ "$KIND" = zsh ]; then printf '  →   accept\n  ↓   more options\n  ←   dismiss\n'
 elif [ "$BIN" = /bin/bash ]; then printf '  Ctrl-]   accept\n'

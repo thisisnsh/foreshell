@@ -7,7 +7,8 @@
 //!     {name}      one argument, or part of one (v{major}.{minor})
 //!     {name...}   one or more arguments
 //!     ...         anything or nothing, not captured (its own word, WHEN only)
-//!     {message}   in THEN: a commit message written from the staged files
+//!     {message}   in THEN: a commit message made from the names of the staged files
+//!     {ai: ...}   in THEN: a commit message the AI writes, and how. Gone while the AI is off
 //!     {{x}}       a literal {x}
 //!
 //! The count is how many uses it's worth. One that a person set stays as it is, others are learned
@@ -67,21 +68,25 @@ pub struct Var<'a> {
     pub name: &'a str,
     pub many: bool,
     pub literal: bool, // name is then the text between {{ and }}
+    pub ai: bool,      // and here what to write
 }
 
 pub fn vars(s: &str) -> Vec<Var<'_>> {
     fn one(s: &str, i: usize) -> Option<Var<'_>> {
         if let Some(rest) = s[i..].strip_prefix("{{") {
             if let Some(n) = rest.find("}}").filter(|&n| !rest[..n].contains('\n')) {
-                return Some(Var { start: i, end: i + n + 4, name: &rest[..n], many: false, literal: true });
+                return Some(Var { start: i, end: i + n + 4, name: &rest[..n], many: false, literal: true, ai: false });
             }
         }
         let rest = &s[i + 1..];
         let n = rest.find('}').filter(|_| !s[..i].ends_with('$'))?;
+        if let Some(what) = rest[..n].strip_prefix("ai:").map(str::trim).filter(|w| !w.is_empty()) {
+            return Some(Var { start: i, end: i + n + 2, name: what, many: false, literal: false, ai: true });
+        }
         let (name, many) = rest[..n].strip_suffix(ANY).map_or((&rest[..n], false), |x| (x, true));
         let ok = name.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
             && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
-        ok.then_some(Var { start: i, end: i + n + 2, name, many, literal: false })
+        ok.then_some(Var { start: i, end: i + n + 2, name, many, literal: false, ai: false })
     }
     let (mut out, mut i) = (Vec::new(), 0);
     while let Some(k) = s[i..].find('{') {
@@ -97,12 +102,32 @@ pub fn vars(s: &str) -> Vec<Var<'_>> {
 }
 
 pub fn variables(tmpl: &str) -> Vec<&str> {
-    vars(tmpl).into_iter().filter(|v| !v.literal).map(|v| v.name).collect()
+    vars(tmpl).into_iter().filter(|v| !v.literal && !v.ai).map(|v| v.name).collect()
 }
 
 /// The variable that is all of `s`, if there is one.
 fn whole(s: &str) -> Option<(&str, bool)> {
-    vars(s).into_iter().find(|v| !v.literal && v.start == 0 && v.end == s.len()).map(|v| (v.name, v.many))
+    vars(s).into_iter().find(|v| !v.literal && !v.ai && v.start == 0 && v.end == s.len()).map(|v| (v.name, v.many))
+}
+
+/// Who writes the message in a suggestion.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Writer<'a> {
+    Files, // it's made from their names
+    Ai(&'a str), // told this
+}
+
+pub fn writer(then: &str) -> Option<Writer<'_>> {
+    vars(then).iter().find_map(|v| match v.name {
+        _ if v.literal => None,
+        what if v.ai => Some(Writer::Ai(what)),
+        "message" => Some(Writer::Files),
+        _ => None,
+    })
+}
+
+pub fn by_ai(then: &str) -> bool {
+    matches!(writer(then), Some(Writer::Ai(_)))
 }
 
 // ------------------------------------------------------------------ matching
@@ -223,6 +248,7 @@ pub fn fill(then: &str, env: &Env, msg: &mut dyn FnMut() -> Option<String>) -> O
             continue;
         }
         let (value, raw) = match env.get(v.name) {
+            _ if v.ai => (msg()?, String::new()),
             Some(e) => e.clone(),
             None if v.name == "message" => (msg()?, String::new()),
             None => return None,
@@ -262,6 +288,17 @@ pub fn validate(when: &Value, then: &Value, count: &Value) -> Result<(String, St
     }
     if let Some(v) = vars(&when).iter().find(|v| v.many && !first.iter().any(|t| t.value == when[v.start..v.end])) {
         return Err(format!("{} must be a separate word.", &when[v.start..v.end]).into());
+    }
+    if vars(&when).iter().any(|v| v.ai) {
+        return Err("{ai: ...} only works in the second command.".into());
+    }
+    let written: Vec<_> = vars(&then).into_iter().filter(|v| v.ai || (!v.literal && v.name == "message")).collect();
+    if written.len() > 1 {
+        return Err("Only one part of the message can be written for you.".into());
+    }
+    let message = sp::message_tokens(&then).into_iter().next().filter(|t| sp::head(&then) == "git commit" && then[t.start..].starts_with('"'));
+    if written.iter().any(|v| v.ai && !message.as_ref().is_some_and(|t| t.start < v.start && v.end < t.end)) {
+        return Err("The AI only writes commit messages, so {ai: ...} goes in:  git commit -m \"...\"".into());
     }
     let known = variables(&when);
     if let Some(v) = variables(&then).iter().find(|v| !known.contains(v) && **v != "message") {
@@ -332,6 +369,10 @@ impl Links {
         let (mut items, mut removed) = (Vec::new(), Vec::new());
         for (n, r) in rows.as_array().ok_or("it should be a list of suggestions")?.iter().enumerate() {
             if r["removed"] == true || count_of(r) == 0 {
+                // "Never" was about the whole commit, so that people's own message came first. It does now.
+                if r["removed"] != true && writer(r["then"].as_str().unwrap_or("")).is_some() {
+                    continue;
+                }
                 let (when, then) = removal(r["when"].as_str().unwrap_or(""), r["then"].as_str().unwrap_or("")).map_err(|e| e.0)?;
                 removed.push(Link { id: 0, when, then, count: 0, ts: r["ts"].as_f64().unwrap_or(saved) });
                 continue;
@@ -530,6 +571,7 @@ mod tests {
             ("git clone https://{host}/{user}/{repo}", "gh repo view {user}/{repo}", "git clone https://github.com/me/app", "gh repo view me/app"),
             ("git add {files...}", "git diff --cached {files...}", "git add a.py 'b c.py'", "git diff --cached a.py 'b c.py'"),
             ("git add ...", "git commit -m \"{message}\"", "git add .", "git commit -m \"update readme\""),
+            ("git add {f}", "git commit -m \"{f}: {ai: short, past tense}\"", "git add a.py", "git commit -m \"a.py: update readme\""),
             ("git add ...", "git status", "git add", "git status"),
             ("git checkout -b {b}", "git push -u origin {b}", "git checkout -b fix/x", "git push -u origin fix/x"),
             ("git checkout -b {b}", "git push -u origin {b}", "git checkout main", ""),
@@ -560,6 +602,10 @@ mod tests {
             ("ls", "mysql -phunter2", json!(50), "password"),
             ("ls\npwd", "ls", json!(50), "single line"),
             ("ls x{a...}", "cat {a}", json!(5), "separate"),
+            ("ls", "echo \"{ai: a joke}\"", json!(5), "commit messages"),
+            ("ls", "git commit -m \"x\" {ai: a file}", json!(5), "commit messages"),
+            ("ls {ai: x}", "pwd", json!(5), "second command"),
+            ("ls", "git commit -m \"{message} {ai: more}\"", json!(5), "one part"),
         ] {
             let e = validate(&json!(when), &json!(then), &count).unwrap_err();
             assert!(e.0.contains(why), "{e}");

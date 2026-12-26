@@ -360,7 +360,7 @@ fn eval(home: &Home, holdout: f64) -> Done {
 
 // ------------------------------------------------------------------- looking
 fn predict(home: &Home, q: Value) -> Done {
-    let res = match daemon::query(home, &q, 3.0) {
+    let res = match daemon::query(home, &q, 12.0) {
         Some(r) => r,
         None => engine::Engine::open(home.clone(), Cfg::of(&home.load()), false)?.query(&q),
     };
@@ -373,6 +373,7 @@ fn predict(home: &Home, q: Value) -> Done {
         let share = x["share"].as_i64().filter(|s| *s > 0).map_or(String::new(), |s| format!(", {s}%"));
         let why = match x["source"].as_str() {
             Some("yours") => "you set this".into(),
+            Some("ai") => "written by the AI".into(),
             Some("common") => "a common command".into(),
             Some("program") => "installed here".into(),
             _ => text(&x["why"]) + &share,
@@ -397,6 +398,9 @@ fn suggestions(home: &Home, action: LinkDo, args: &[String], count: Option<i64>,
             let [a, b] = args else { return Err(format!("Usage: foreshell suggestions add 'mkdir {{a}}' 'cd {{a}}' --count {}", links::DEFAULT_COUNT).into()) };
             let x = mine.put(&json!(a), &json!(b), &json!(count.unwrap_or(links::DEFAULT_COUNT)), None)?;
             step(&format!("saved {}:  {}  →  {}  (counts as {} uses)", x.id, x.when, x.then, x.count));
+            if links::by_ai(&x.then) && !providers::works(home, &Llm::of(&home.load()["llm"])) {
+                say!("{}", c("33", "  AI is off, so you won't see it. Turn it on:  foreshell settings ai on"));
+            }
         }
         LinkDo::Remove => {
             let (when, then) = match args {
@@ -421,7 +425,7 @@ fn suggestions(home: &Home, action: LinkDo, args: &[String], count: Option<i64>,
             }
             mine.remove(&when, &then)?;
             step(&format!("removed  {when}  →  {}", if then.is_empty() { "everything after it" } else { &then }));
-            say!("{}", c("2", "  It only comes back if you run it there twice again"));
+            say!("{}", c("2", if links::writer(&then).is_some() { "  To have it again, add it" } else { "  It only comes back if you run it there twice again" }));
         }
         LinkDo::Export => match args {
             [] => say!("{}", pretty(&know::export(home)?)),
@@ -490,7 +494,7 @@ fn show_settings(home: &Home) {
     for s in group(false) {
         line(s.name, &settings::show(&cfg, s), s.label);
     }
-    line("ai", providers::name(&ai), "The AI model");
+    line("ai", providers::name(&ai), "The AI that writes commit messages");
     for s in group(true).filter(|_| ai.enabled) {
         line(s.name, &settings::show(&cfg, s), s.label);
     }
@@ -513,12 +517,12 @@ fn change_settings(home: &Home, name: &str, value: &[String]) -> Done {
 
 /// Ask the model one question and show the answer. False if it doesn't work.
 fn try_llm(home: &Home, lc: &Llm) -> bool {
-    step(&format!("trying {}", providers::describe(lc)));
+    step(&format!("trying {} on a small change", providers::describe(lc)));
     match providers::try_out(home, lc) {
         Ok((answer, took)) => {
-            say!("{}", c("2", &format!("  'tar ' → {} in {} ms", answer.as_ref().map_or("nothing".into(), |a| format!("'{a}'")), took.as_millis())));
+            say!("{}", c("2", &format!("  {} in {} ms", answer.as_ref().map_or("nothing".into(), |a| format!("\"{a}\"")), took.as_millis())));
             if answer.is_none() {
-                say!("{}", c("33", "  It answered, but not with a command that continues 'tar '. It may not suit this."));
+                say!("{}", c("33", "  It answered, but not with a commit message. It may not suit this."));
             }
             true
         }
@@ -543,7 +547,10 @@ fn choose_ai(home: &Home, args: &[String], model: Option<&str>, key_env: Option<
             step("ai is off");
             return Ok(0);
         }
-        ["on"] => cfg["llm"]["enabled"] = json!(true), // what it was before
+        ["on"] => {
+            cfg["llm"]["enabled"] = json!(true); // what it was before
+            cfg["llm"]["sees"] = json!(providers::CHANGES);
+        }
         [what] => cfg["llm"] = providers::choose(&cfg["llm"], what, None, model, key_env)?,
         [what, arg] => cfg["llm"] = providers::choose(&cfg["llm"], what, Some(arg), model, key_env)?,
         [] => return oops("say which model too, like:  foreshell settings ai ollama"),
@@ -557,6 +564,9 @@ fn choose_ai(home: &Home, args: &[String], model: Option<&str>, key_env: Option<
             say!("Nothing changed. (Without a prompt: --allow-remote)");
             return Ok(1);
         }
+    }
+    if lc.provider == "command" {
+        say!("{}", c("2", "  It will receive the changes you staged when a commit could be next, so parts of your code."));
     }
     if !try_llm(home, &lc) {
         say!("Nothing changed.");
@@ -624,7 +634,7 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Cmd::Stats { n, json } => show_stats(home, n, json),
         Cmd::Predict { buffer, after, cwd, k } => {
             let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
-            predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after}))
+            predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after, "wait": 8}))
         }
         Cmd::Forget { text } => forget(home, &text),
         Cmd::Eval { holdout } => eval(home, holdout),

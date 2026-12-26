@@ -3,7 +3,7 @@
 //! Each score says how often the second command follows the first, for people in general. The
 //! likeliest are worth two uses, so habits soon pass them. Nothing destructive belongs in either.
 use crate::config::Home;
-use crate::links::Links;
+use crate::links::{self, Links};
 use crate::shellparse::{self, bare};
 use crate::util;
 use std::collections::HashMap;
@@ -36,6 +36,9 @@ pub static FOLLOW_UPS: LazyLock<Vec<Follow>> = LazyLock::new(|| {
         })
         .collect()
 });
+
+/// The ways to write a commit message, the first one first.
+pub static MESSAGES: LazyLock<Vec<Follow>> = LazyLock::new(|| FOLLOW_UPS.iter().filter(|f| links::writer(&f.then).is_some()).cloned().collect());
 
 /// What to complete before there is any history, the most common first.
 pub static COMMANDS: LazyLock<Vec<&str>> =
@@ -102,7 +105,7 @@ pub fn programs(buffer: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::links::suggest;
-    use crate::{links, providers, store};
+    use crate::{providers, store};
     use serde_json::json;
 
     #[test]

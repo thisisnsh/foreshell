@@ -1,9 +1,9 @@
-//! What to offer: the tree of what's usually run, common commands and the AI model, put together.
+//! What to offer: the tree of what's usually run decides, and the AI only writes commit messages.
 use crate::config::{Cfg, Home};
 use crate::here::Here;
-use crate::links::{self, Links};
-use crate::providers::{self, Provider, Question};
-use crate::store::{self, is_sensitive, is_usable, Event, Store, Usage};
+use crate::links::{self, Links, Writer};
+use crate::providers::{self, Provider};
+use crate::store::{self, is_usable, Event, Store, Usage};
 use crate::tree::{Step, Tree};
 use crate::util::{self, lock, log, now};
 use crate::{msggen, shellparse as sp, starters};
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub const US: char = '\x1f';
@@ -19,14 +19,12 @@ pub const RS: char = '\x1e';
 const BACK: usize = 3; // commands that decide what's next
 const OPTIONS: usize = 5; // to choose from
 const MOST: usize = 40; // that are worked out
-const PAUSE: Duration = Duration::from_millis(120); // in typing, before the AI is asked
-const BASH_WAIT: Duration = Duration::from_secs(3); // how long the right arrow may wait for it
+const AGAIN: Duration = Duration::from_secs(60); // before the AI is asked something it had no answer to
 
 #[derive(Default)]
 struct Session {
     history: VecDeque<Event>, // without those that don't exist
     last_rid: String,
-    tmux: Option<(String, String)>,
     // About the current line, to measure whether we helped.
     first: Option<String>, // the first thing offered
     sources: Vec<(String, &'static str)>,
@@ -55,7 +53,16 @@ pub struct Cand {
 pub struct Decision {
     pub cands: Vec<Cand>,
     pub yours: Option<i64>, // set when the first is something the person set
+    ask: Option<Ask>,       // a message the AI should write for one of them
     pub show: bool,
+}
+
+/// A message for the AI to write.
+struct Ask {
+    key: String,
+    cwd: String,
+    how: String,
+    command: Option<String>, // if it says more than the message
 }
 
 impl Decision {
@@ -68,14 +75,7 @@ struct State {
     tree: Tree,
     sessions: HashMap<String, Session>,
     links: Links,
-    timeline: VecDeque<Event>, // every tab, in order
-}
-
-/// Where an answer goes.
-#[derive(Clone)]
-pub enum Reply {
-    Shell(Arc<Shell>),
-    Waiting(mpsc::Sender<Vec<String>>), // someone waits for it; dropping this means "nothing"
+    written: HashMap<String, (Instant, Option<String>)>, // by the AI, for exactly these changes
 }
 
 pub struct Shell {
@@ -140,7 +140,7 @@ impl Replay {
     pub fn new(home: &Home) -> Replay {
         let links = Links::open(&home.dir().join("none"));
         let tree = Tree::new(starters::follow_ups(home), vec![], vec![]);
-        Replay(State { tree, sessions: HashMap::new(), links, timeline: VecDeque::new() })
+        Replay(State { tree, sessions: HashMap::new(), links, written: HashMap::new() })
     }
 }
 
@@ -153,7 +153,7 @@ fn last<'a>(before: impl DoubleEndedIterator<Item = &'a Event>) -> Vec<String> {
 impl crate::eval::Guess for Replay {
     fn first(&mut self, before: &[Event], cwd: Option<&str>, typed: &str) -> Option<String> {
         let before = last(before.iter().filter(|e| ran(e)));
-        self.0.decide(&Context { before, cwd: cwd.map(str::to_owned), buffer: typed.into() }, None).top()
+        self.0.decide(&Context { before, cwd: cwd.map(str::to_owned), buffer: typed.into() }).top()
     }
     fn learn(&mut self, before: &[Event], ev: &Event) {
         if ran(ev) {
@@ -188,58 +188,71 @@ impl State {
                 h.pop_front();
             }
         }
-        self.timeline.push_back(ev.clone());
-        if self.timeline.len() > 500 {
-            self.timeline.pop_front();
-        }
     }
 
-    /// What fits what's typed, in the order of the tree. If nothing does, programs on this
-    /// computer, and then the AI's idea. Nothing is shown before anything is typed.
-    fn decide(&mut self, ctx: &Context, ai: Option<&str>) -> Decision {
+    /// What fits what's typed, in the order of the tree, or programs on this computer if nothing
+    /// does. Nothing is shown before anything is typed.
+    fn decide(&mut self, ctx: &Context) -> Decision {
         let buf = ctx.buffer.as_str();
         if buf.starts_with(' ') || buf.contains('\n') {
             return Decision::default();
         }
-        let mut written: Option<Option<String>> = None;
+        let (cwd, prev) = (ctx.cwd.as_deref(), ctx.before.last().map(String::as_str));
         let lower = self.tree.lower();
-        let mut message = || {
-            let prev = ctx.before.last().map(String::as_str);
-            written.get_or_insert_with(|| msggen::commit_message(ctx.cwd.as_deref(), prev, lower)).clone()
-        };
-        let found = self.tree.rank(&refs(&ctx.before), ctx.cwd.as_deref(), buf);
+        let mut from_files: Option<Option<String>> = None;
+        let mut staged: Option<Option<String>> = None;
+        let found = self.tree.rank(&refs(&ctx.before), cwd, buf);
         let yours = found.first().and_then(|f| f.yours);
-        let mut cands: Vec<Cand> = vec![];
+        let (mut cands, mut ask): (Vec<Cand>, Option<Ask>) = (vec![], None);
         let fits = |c: &str| c.starts_with(buf) && c != buf && is_usable(c);
         for f in found.into_iter().take(MOST) {
-            let mut texts = vec![];
-            if f.cmd.ends_with('"') && sp::head(&f.cmd) == "git commit" {
-                // The person's own words, then what the files say. If there's neither, that part is theirs.
-                texts.extend(f.own);
-                texts.extend(message().map(|m| format!("{}{}\"", f.cmd, sp::escape_dq(&m))));
-                texts.retain(|t| fits(t));
-            }
-            if texts.is_empty() {
-                texts.push(f.cmd);
-            }
             let source = match f.step {
                 _ if f.yours.is_some() => "yours",
                 Step::Rest if f.runs == 0 => "common",
                 Step::Rest | Step::Recent => "history",
                 _ => "next",
             };
-            for cmd in texts.into_iter().filter(|t| fits(t)) {
+            let mut texts: Vec<(String, &'static str)> = vec![];
+            for form in &f.forms {
+                let mut source = source;
+                let text = match links::writer(&form.then) {
+                    None => Some(String::new()), // it's all the person's words
+                    Some(Writer::Files) => from_files.get_or_insert_with(|| msggen::commit_message(cwd, prev, lower)).clone(),
+                    Some(Writer::Ai(how)) => {
+                        source = "ai";
+                        let id = staged.get_or_insert_with(|| cwd.and_then(msggen::staged_id)).clone();
+                        let (Some(id), Some(cwd), Some(command)) = (id, cwd, form.fill(prev, "____")) else { continue };
+                        let key = [cwd, &command, how, &id].join("\0");
+                        match self.written.get(&key) {
+                            Some((_, Some(text))) => Some(text.clone()),
+                            Some((t, None)) if t.elapsed() < AGAIN => None,
+                            _ => {
+                                // Not for something that's far down the list.
+                                if ask.is_none() && cands.len() + texts.len() < OPTIONS && (f.cmd.starts_with(buf) || buf.starts_with(&f.cmd)) {
+                                    let command = Some(command).filter(|c| *c != format!("{}____\"", f.cmd));
+                                    ask = Some(Ask { key, cwd: cwd.into(), how: how.into(), command });
+                                }
+                                None
+                            }
+                        }
+                    }
+                };
+                texts.extend(text.and_then(|t| form.fill(prev, &t)).filter(|t| fits(t)).map(|t| (t, source)));
+            }
+            if texts.is_empty() {
+                texts.push((f.cmd, source)); // a message that nobody could write is the person's
+            }
+            for (cmd, source) in texts.into_iter().filter(|t| fits(&t.0)) {
                 if !cands.iter().any(|c| c.cmd == cmd) {
                     cands.push(Cand { cmd, source, step: f.step, share: f.share });
                 }
             }
         }
         if cands.is_empty() && !buf.is_empty() {
-            let more = starters::programs(buf).into_iter().filter(|c| !providers::is_destructive(c)).map(|c| (c, "program"));
-            let ai = ai.filter(|c| fits(c)).map(|c| (c.to_owned(), "ai"));
-            cands.extend(more.chain(ai).map(|(cmd, source)| Cand { cmd, source, step: Step::Rest, share: 0.0 }));
+            let more = starters::programs(buf).into_iter().filter(|c| !providers::is_destructive(c));
+            cands.extend(more.map(|cmd| Cand { cmd, source: "program", step: Step::Rest, share: 0.0 }));
         }
-        Decision { yours, show: !buf.is_empty() && !cands.is_empty(), cands }
+        Decision { yours, show: !buf.is_empty() && !cands.is_empty(), cands, ask }
     }
 
     /// Remember what's on screen, and where each option came from.
@@ -275,14 +288,16 @@ impl Engine {
         }
         let events = store.all()?;
         let links = Links::open(&home.links());
-        let mut st = State { tree: tree(&home, &links, &events), sessions: HashMap::new(), links, timeline: VecDeque::new() };
+        let start = ai && cfg.llm.enabled && providers::agreed(&cfg.llm);
+        let mut tree = tree(&home, &links, &events);
+        tree.ai = start;
+        let mut st = State { tree, sessions: HashMap::new(), links, written: HashMap::new() };
         for e in events.iter().rev().take(2000).rev() {
             st.remember(e);
         }
         if ai {
             log(&format!("loaded {} commands in {:.2}s", events.len(), t.elapsed().as_secs_f64()));
         }
-        let start = ai && cfg.llm.enabled;
         let eng = Arc::new(Engine { home, cfg, store, st: Mutex::new(st), worker: Mutex::new(None) });
         if start {
             let w = Arc::new(Worker::default());
@@ -291,6 +306,11 @@ impl Engine {
             std::thread::spawn(move || w.run(e));
         }
         Ok(eng)
+    }
+
+    /// Is there an AI model, or could there be once it has started?
+    fn ai_there(&self) -> bool {
+        lock(&self.worker).is_some()
     }
 
     /// Is the AI model there and answering?
@@ -307,7 +327,11 @@ impl Engine {
                 st.tree.change(set);
             } else {
                 match self.store.all() {
-                    Ok(events) => st.tree = tree(&self.home, &st.links, &events),
+                    Ok(events) => {
+                        let ai = st.tree.ai;
+                        st.tree = tree(&self.home, &st.links, &events);
+                        st.tree.ai = ai;
+                    }
                     Err(e) => log(&format!("could not read the history: {e}")),
                 }
             }
@@ -337,6 +361,11 @@ impl Engine {
         let (start, dismissed) = (std::mem::take(&mut s.start), s.dismissed.take());
         for ev in &evs {
             st.learn(ev);
+        }
+        // A commit is probably next, so have its message ready.
+        if let Some(ev) = evs.last().filter(|e| sp::head(&e.cmd) == "git add") {
+            let before = last(st.session(sid).history.iter());
+            self.write(Job { to: None, sid: sid.into(), ctx: Context { before, cwd: ev.cwd.clone(), buffer: "git commit -m".into() } });
         }
         drop(st);
         let Some(ev) = evs.last() else { return }; // secret, or private (leading space): never stored
@@ -380,10 +409,6 @@ impl Engine {
         }
     }
 
-    pub fn tmux(&self, sid: &str, socket: &str, pane: &str) {
-        lock(&self.st).session(sid).tmux = Some((socket.into(), pane.into()));
-    }
-
     /// Pick up what's run in tabs and shells where foreshell isn't loaded.
     pub fn follow_history_files(&self, files: &[(&str, std::path::PathBuf)]) {
         let new = match store::new_in_files(&self.store, files, now()) {
@@ -405,91 +430,78 @@ impl Engine {
         let s = st.session(sid);
         s.last_rid = rid.into();
         let ctx = Context { before: last(s.history.iter()), cwd: Some(cwd.to_owned()).filter(|c| !c.is_empty()), buffer: buffer.into() };
-        let d = st.decide(&ctx, None);
+        let d = st.decide(&ctx);
         st.offered(sid, buffer, d.top().as_deref(), &d.cands);
         (d, ctx)
     }
 
-    /// `kind` is P (zsh: more may follow), p (once) or w (once, and may wait for the AI model).
-    /// The AI is only asked when nothing at all fits.
+    /// `kind` is P (zsh: more may follow, once the AI has written something) or p (once).
     pub fn answer(&self, to: &Arc<Shell>, sid: &str, rid: &str, cwd: &str, buffer: &str, kind: &str) {
         let (d, ctx) = self.predict(sid, rid, cwd, buffer);
-        let worker = lock(&self.worker).clone().filter(|_| d.cands.is_empty() && !buffer.trim().is_empty() && !buffer.starts_with(' ') && !buffer.contains('\n'));
         let mut top = d.top();
         if buffer.is_empty() && kind == "p" {
             top = d.cands.first().map(|c| c.cmd.clone()); // bash 3.2 can't see what's typed, so this is all it gets
         }
-        if let (true, Some(w)) = (kind == "w", &worker) {
-            let (tx, rx) = mpsc::channel();
-            w.submit(Job { to: Reply::Waiting(tx), sid: sid.into(), rid: rid.into(), ctx });
-            let got = rx.recv_timeout(BASH_WAIT).ok();
-            return to.send(&got.unwrap_or_else(|| vec!["S".into(), rid.into(), String::new(), String::new()]));
-        }
         to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref()));
-        if let Some(w) = worker.filter(|_| kind == "P") {
-            w.submit(Job { to: Reply::Shell(to.clone()), sid: sid.into(), rid: rid.into(), ctx });
+        if d.ask.is_some() && !buffer.is_empty() {
+            self.write(Job { to: Some((to.clone(), rid.into())).filter(|_| kind == "P"), sid: sid.into(), ctx });
+        }
+    }
+
+    fn write(&self, job: Job) {
+        if let Some(w) = lock(&self.worker).as_ref() {
+            w.submit(job);
         }
     }
 
     /// For the command line and its menus: what would be offered, and why.
     pub fn query(&self, q: &Value) -> Value {
+        let end = Instant::now() + Duration::from_secs_f64(q["wait"].as_f64().unwrap_or(0.0));
+        let mut asked = false;
+        loop {
+            let (answer, job) = self.look(q);
+            match job.filter(|_| Instant::now() < end && self.ai_there()) {
+                None => return answer,
+                Some(job) if !asked => self.write(job),
+                _ => std::thread::sleep(Duration::from_millis(30)),
+            }
+            asked = true;
+        }
+    }
+
+    /// The answer, and what the AI still has to write for it.
+    fn look(&self, q: &Value) -> (Value, Option<Job>) {
         let mut guard = self.state();
         let st = &mut *guard;
         if q["suggestions"] == true {
-            return json!({"suggestions": st.tree.table()});
+            return (json!({"suggestions": st.tree.table()}), None);
         }
         let known = q["sid"].as_str().and_then(|s| st.sessions.get(s)).map(|s| last(s.history.iter()));
         let before = known.unwrap_or_else(|| q["history"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect());
         let before = before[before.len().saturating_sub(BACK)..].to_vec();
         let ctx = Context { before, cwd: q["cwd"].as_str().map(str::to_owned), buffer: q["buffer"].as_str().unwrap_or("").to_owned() };
-        let d = st.decide(&ctx, None);
+        let d = st.decide(&ctx);
         let cands: Vec<_> = d.cands.iter().take(q["k"].as_u64().unwrap_or(5) as usize).map(|c| {
             json!({"cmd": c.cmd, "share": (c.share * 100.0).round() as i64, "source": c.source, "why": c.step.words()})
         }).collect();
-        json!({
+        let answer = json!({
             "shown": d.show,
             "ai": self.ai_ready(),
             "ai_error": lock(&self.worker).as_ref().map(|w| lock(&w.error).clone()).filter(|e| !e.is_empty()),
             "yours": d.yours,
             "history": ctx.before,
             "candidates": cands,
-        })
-    }
-
-    /// What the AI gets to see: this tab from the start, topped up from the other tabs.
-    fn for_ai(&self, sid: &str) -> Vec<Event> {
-        let mut st = lock(&self.st);
-        let own: Vec<Event> = st.session(sid).history.iter().cloned().collect();
-        match self.cfg.llm.context.as_str() {
-            "none" => return vec![],
-            "recent" => return own[own.len().saturating_sub(10)..].to_vec(),
-            _ => {}
-        }
-        let others = st.timeline.iter().rev().filter(|e| e.session != sid).take(50usize.saturating_sub(own.len()));
-        let mut room = 8000; // characters: Apple's model holds about 4,000 tokens
-        let mut out: Vec<Event> = own.iter().rev().chain(others).take_while(|e| {
-            room -= util::len(&e.cmd) as i64 + 12;
-            room >= 0
-        }).cloned().collect();
-        out.reverse();
-        out
+        });
+        (answer, d.ask.is_some().then(|| Job { to: None, sid: "?".into(), ctx }))
     }
 }
 
 // ---------------------------------------------------------------- the AI model
-// Runs apart from the requests, for when nothing that's known fits.
+// Runs apart from the requests. What it writes is kept for as long as the same changes are staged.
 struct Job {
-    to: Reply,
+    to: Option<(Arc<Shell>, String)>, // who is typing, and their request
     sid: String,
-    rid: String,
     ctx: Context,
-}
-
-impl Job {
-    /// A key was pressed for this, and waits.
-    fn asked(&self) -> bool {
-        matches!(self.to, Reply::Waiting(_))
-    }
 }
 
 #[derive(Default)]
@@ -519,18 +531,19 @@ impl Worker {
             Err(e) => {
                 log(&format!("AI off: {e}"));
                 *lock(&self.jobs) = (vec![], true);
+                lock(&eng.st).tree.ai = false;
                 *lock(&eng.worker) = None;
                 return;
             }
         };
         if lc.provider == "apple" {
-            // The first answer is the slowest; have it happen before anyone waits.
-            let _ = model.ask(&Question { buffer: "ls ".into(), max_tokens: 8, ..Default::default() });
+            // The first answer is the slowest; have it happen before anyone needs one.
+            let _ = model.ask("Files: a.txt (new)");
         }
         self.ready.store(true, Ordering::Relaxed);
         log(&format!("AI ready: {} ({:.1}s)", providers::describe(lc), t.elapsed().as_secs_f64()));
         loop {
-            let job = self.next(PAUSE);
+            let job = self.next();
             let new = Self::handle(&eng, &mut model, job).err().map_or(String::new(), |e| e.0);
             let mut old = lock(&self.error);
             if !new.is_empty() && new != *old {
@@ -540,77 +553,48 @@ impl Worker {
         }
     }
 
-    fn next(&self, pause: Duration) -> Job {
+    fn next(&self) -> Job {
         let mut j = lock(&self.jobs);
         while j.0.is_empty() {
             j = self.wake.wait(j).unwrap_or_else(|e| e.into_inner());
         }
-        // Typing: wait for a pause, so that a burst of keys is one question, not ten.
-        while !j.0.iter().any(Job::asked) {
-            let (g, t) = self.wake.wait_timeout(j, pause).unwrap_or_else(|e| e.into_inner());
-            j = g;
-            if t.timed_out() {
-                break;
-            }
-        }
-        let i = j.0.iter().position(Job::asked).unwrap_or(0);
-        j.0.remove(i)
+        j.0.remove(0)
     }
 
     fn handle(eng: &Engine, model: &mut Provider, job: Job) -> Result<(), links::Problem> {
-        let (lc, buffer) = (&eng.cfg.llm, job.ctx.buffer.as_str());
-        let alive = if let Reply::Shell(s) = &job.to { s.alive.load(Ordering::Relaxed) } else { true };
-        let pane = {
+        for round in 0..OPTIONS {
+            let mut st = eng.state();
+            if let Some((shell, rid)) = &job.to {
+                if st.session(&job.sid).last_rid != *rid || !shell.alive.load(Ordering::Relaxed) {
+                    return Ok(()); // something else was typed already
+                }
+            }
+            let d = st.decide(&job.ctx);
+            if let (Some((shell, rid)), true) = (&job.to, round > 0 || d.ask.is_none()) {
+                let top = d.top();
+                st.offered(&job.sid, &job.ctx.buffer, top.as_deref(), &d.cands);
+                shell.send(&reply_fields(&eng.cfg, rid, &d, top.as_deref()));
+            }
+            drop(st);
+            let Some(ask) = d.ask else { return Ok(()) };
+            let t = Instant::now();
+            let answer = match msggen::staged_changes(&ask.cwd) {
+                Some(changes) => model.ask(&providers::question(&changes, &ask.how, ask.command.as_deref())),
+                None => Ok(None),
+            };
+            log(&format!("ai {}ms -> {}", t.elapsed().as_millis(), if matches!(answer, Ok(Some(_))) { "a message" } else { "nothing" }));
             let mut st = lock(&eng.st);
-            let s = st.session(&job.sid);
-            if s.last_rid != job.rid || !alive || providers::is_destructive(buffer) {
-                return Ok(()); // something else was typed already
+            if st.written.len() > 100 {
+                st.written.clear();
             }
-            s.tmux.clone()
-        };
-        let t = Instant::now();
-        let q = Question {
-            history: eng.for_ai(&job.sid),
-            cwd: job.ctx.cwd.clone(),
-            git: job.ctx.cwd.as_deref().and_then(msggen::git_summary),
-            buffer: buffer.into(),
-            screen: if lc.context == "screen" { screen(pane.as_ref()) } else { String::new() },
-            max_tokens: providers::MAX_TOKENS,
-        };
-        let Some(cmd) = model.ask(&q)?.filter(|c| is_usable(c) && !providers::is_destructive(c)) else { return Ok(()) };
-        let took = t.elapsed().as_millis();
-        let mut st = eng.state();
-        if st.session(&job.sid).last_rid != job.rid {
-            return Ok(());
-        }
-        let d = st.decide(&job.ctx, Some(&cmd));
-        let top = d.top();
-        st.offered(&job.sid, buffer, top.as_deref(), &d.cands);
-        drop(st);
-        if top.is_some() {
-            let fields = reply_fields(&eng.cfg, &job.rid, &d, top.as_deref());
-            match &job.to {
-                Reply::Shell(s) => s.send(&fields),
-                Reply::Waiting(tx) => drop(tx.send(fields)),
+            let failed = answer.as_ref().err().cloned();
+            st.written.insert(ask.key, (Instant::now(), answer.ok().flatten()));
+            if let Some(e) = failed {
+                return Err(e);
             }
         }
-        log(&format!("ai {took}ms buffer={}ch -> {}", util::len(buffer), if top.is_some() { "offered" } else { "doesn't fit" }));
         Ok(())
     }
-}
-
-/// The end of what's on screen, minus lines that look like they hold a secret.
-fn screen(pane: Option<&(String, String)>) -> String {
-    let Some((socket, pane)) = pane else { return String::new() };
-    if !pane.strip_prefix('%').is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())) {
-        return String::new();
-    }
-    let exe = util::which("tmux").unwrap_or_else(|| "/opt/homebrew/bin/tmux".into());
-    let text = util::output(&exe.to_string_lossy(), &["-S", socket, "capture-pane", "-p", "-J", "-S", "-100", "-t", pane], 1.0);
-    let lines: Vec<_> = text.lines().map(str::trim_end).filter(|l| !l.is_empty() && !is_sensitive(l)).collect();
-    let text = lines.join("\n");
-    let skip = util::len(&text).saturating_sub(3000);
-    text.chars().skip(skip).collect()
 }
 
 #[cfg(test)]
@@ -858,23 +842,6 @@ mod tests {
     }
 
     #[test]
-    fn ai_sees_this_tab_topped_up_from_the_others() {
-        let d = Dir::new();
-        let fill = |e: &Engine| {
-            (0..60).for_each(|i| run(e, "one", "/w", &[&format!("echo {i}")]));
-            run(e, "two", "/w", &["make"]);
-        };
-        let e = engine(&d, json!({}));
-        fill(&e);
-        let seen: Vec<_> = e.for_ai("two").into_iter().map(|e| e.cmd).collect();
-        assert_eq!((seen.len(), seen[49].as_str(), seen[48].as_str()), (50, "make", "echo 59"));
-        assert_eq!(e.for_ai("one").len(), 60);
-        assert_eq!(engine(&d, json!({"llm.context": "recent"})).for_ai("one").len(), 10);
-        assert!(engine(&d, json!({"llm.context": "none"})).for_ai("one").is_empty());
-        assert_eq!(engine(&d, json!({"llm.context": "screen"})).for_ai("one").len(), 60);
-    }
-
-    #[test]
     fn commands_from_shells_without_foreshell() {
         let d = Dir::new();
         let hist = d.path().join("hist");
@@ -936,82 +903,101 @@ mod tests {
         }
     }
     fn with_ai(d: &Dir, srv: &Fake) -> Arc<Engine> {
-        *lock(&srv.answer) = IDEA.into();
         let e = engine(d, json!({"llm.provider": "server", "llm.url": srv.url}));
         wait(|| e.ai_ready());
         e
     }
-    const IDEA: &str = "qz -czf backup.tgz backup"; // nothing else starts with this
-
-    #[test]
-    fn zsh_gets_the_ai_answer_later_and_bursts_ask_once() {
-        let (d, srv, w) = (Dir::new(), fake_server(), Wire::default());
-        let (e, shell) = (with_ai(&d, &srv), w.shell());
-        for (i, b) in ["q", "qz", "qz ", "qz -"].iter().enumerate() {
-            e.answer(&shell, "s", &(i + 1).to_string(), "/w", b, "P");
-        }
-        wait(|| w.lines().contains(&vec!["S".into(), "4".into(), IDEA.into()]));
-        assert!(w.lines()[..4].iter().all(|l| l[2].is_empty()) && lock(&srv.seen).len() == 1);
-    }
-
-    #[test]
-    fn the_ai_is_only_asked_when_nothing_fits() {
-        let (d, srv, w) = (Dir::new(), fake_server(), Wire::default());
-        put(&d, "make", "qz -tf old.tgz", 50);
-        let (e, shell) = (with_ai(&d, &srv), w.shell());
-        let seen = lock(&srv.seen).len();
-        e.answer(&shell, "s", "1", "/w", "", "P"); // never on an empty line
-        run(&e, "s", "/w", &["make"]);
-        e.answer(&shell, "s", "2", "/w", "qz ", "P");
-        e.answer(&shell, "s", "3", "/w", "git ", "P");
-        std::thread::sleep(Duration::from_millis(250));
-        assert!(lock(&srv.seen).len() == seen && w.all().len() == 3);
-        assert_eq!(w.all()[1][2..], ["qz -tf old.tgz", "", "qz -tf old.tgz"]);
-        e.answer(&shell, "s", "4", "/w", "qz -c", "P");
-        wait(|| w.all().len() == 5);
-        assert_eq!(w.all()[4][2..], [IDEA, "", IDEA]);
-        e.accepted("s", "5", IDEA);
-        run(&e, "s", "/w", &[IDEA]);
-        assert_eq!(e.store.usage().unwrap().pop().unwrap().source.unwrap(), "ai");
-        assert_eq!(first(&e, "ls", "qz -c"), IDEA); // from now on it's known
-    }
-
-    #[test]
-    fn bash_key_press_waits_for_the_ai_but_the_prompt_never_does() {
-        let (d, srv, w) = (Dir::new(), fake_server(), Wire::default());
-        let e = with_ai(&d, &srv);
-        let ask = |rid: &str, buffer: &str, kind: &str| {
-            e.answer(&w.shell(), "s", rid, "/w", buffer, kind);
-            w.lines().pop().unwrap()[2].clone()
-        };
-        assert_eq!(ask("1", "qz ", "p"), "");
-        assert_eq!(ask("2", "qz ", "w"), IDEA);
-        *lock(&srv.status) = 500;
-        let t = Instant::now();
-        assert_eq!(ask("3", "qzip ", "w"), ""); // a broken model answers empty, promptly
-        assert!(t.elapsed().as_secs() < 2);
-        *lock(&srv.status) = 200;
-        for (typed, answer) in [("qsql ", "qsql --password=hunter2"), ("qz r", "qz r && rm -rf x")] {
-            *lock(&srv.answer) = answer.into();
-            assert_eq!(ask("4", typed, "w"), "", "never a secret or something destructive");
-        }
-    }
-
-    #[test]
-    fn the_screen_is_read_from_tmux_without_secrets() {
-        assert!(screen(None).is_empty() && ["", "%1; rm x", "0", "%"].iter().all(|p| screen(Some(&("/tmp/s".into(), p.to_string()))).is_empty()));
-        let Some(tmux) = util::which("tmux") else { return };
+    /// A repository where a file with this in it is staged.
+    fn repo(text: &str) -> Dir {
         let d = Dir::new();
-        let sock = d.path().join("s").to_string_lossy().into_owned();
-        let tm = |args: &[&str]| util::output(&tmux.to_string_lossy(), &[&["-f", "/dev/null", "-S", &sock], args].concat(), 5.0);
-        tm(&["new-session", "-d", "-x", "80", "-y", "20", "printf 'error: no module x\\nAPI_KEY=abcdef123456\\n'; sleep 20"]);
-        let at = (sock.clone(), tm(&["list-panes", "-F", "#{pane_id}"]));
-        let ok = (0..50).any(|_| {
-            std::thread::sleep(Duration::from_millis(100));
-            screen(Some(&at)).contains("no module x")
-        });
-        let text = screen(Some(&at));
-        tm(&["kill-server"]);
-        assert!(ok && !text.contains("abcdef"), "{text}");
+        git(&d, &["init", "-q"]);
+        stage(&d, text);
+        d
+    }
+    fn git(d: &Dir, args: &[&str]) {
+        assert!(std::process::Command::new("git").arg("-C").arg(d.path()).args(args).output().unwrap().status.success());
+    }
+    fn stage(d: &Dir, text: &str) {
+        std::fs::write(d.path().join("a.py"), text).unwrap();
+        git(d, &["add", "."]);
+    }
+    const AI: &str = "git commit -m \"Fixed the login redirect\"";
+    const FILES: &str = "git commit -m \"add a.py\"";
+
+    #[test]
+    fn the_ai_writes_the_message_before_its_needed() {
+        let (d, srv, w, r) = (Dir::new(), fake_server(), Wire::default(), repo("def login(): pass\n"));
+        let (e, shell, cwd) = (with_ai(&d, &srv), w.shell(), r.path().to_str().unwrap());
+        let seen = || lock(&srv.seen).len();
+        run(&e, "s", cwd, &["ls"]);
+        e.answer(&shell, "s", "1", cwd, "l", "P");
+        assert_eq!(seen(), 0); // nothing to do with a commit
+        run(&e, "s", cwd, &["git add x", "make", "git add x", "make", "git add ."]); // whatever usually comes next
+        wait(|| !lock(&e.st).written.is_empty());
+        let asked = lock(&srv.seen)[0].1["messages"][1]["content"].as_str().unwrap().to_owned();
+        assert!(asked.contains("+ def login(): pass") && asked.contains("past tense verb") && !asked.contains("____"), "{asked}");
+        e.answer(&shell, "s", "2", cwd, "git c", "P");
+        assert_eq!(w.all().pop().unwrap()[2..6], [AI, "", AI, FILES]); // at once, and the other one is the next option
+        e.accepted("s", "1", AI);
+        run(&e, "s", cwd, &[AI]);
+        assert_eq!(e.store.usage().unwrap().pop().unwrap().source.unwrap(), "ai");
+        assert_eq!(seen(), 1); // the same changes are only asked about once
+    }
+
+    #[test]
+    fn until_then_its_made_from_the_files() {
+        let (d, srv, w, r) = (Dir::new(), fake_server(), Wire::default(), repo("one\n"));
+        let (e, shell, cwd) = (with_ai(&d, &srv), w.shell(), r.path().to_str().unwrap());
+        for (i, b) in ["git c", "git co", "git com"].iter().enumerate() {
+            e.answer(&shell, "s", &i.to_string(), cwd, b, "P");
+        }
+        wait(|| w.lines().last().is_some_and(|l| l[1..] == ["2", AI]));
+        assert!(w.lines().iter().any(|l| l[1..] == ["0", FILES]) && lock(&srv.seen).len() == 1, "{:?}", w.lines());
+        // Other changes need another message.
+        *lock(&srv.answer) = "Added \"two\" $(reboot)!".into();
+        stage(&r, "two\n");
+        msggen::forget_staged();
+        let got = e.query(&json!({"cwd": cwd, "buffer": "git c", "wait": 5}));
+        assert_eq!(got["candidates"][0]["cmd"], "git commit -m \"Added \\\"two\\\" \\$(reboot)\""); // it can't run anything
+        assert_eq!(got["candidates"][0]["source"], "ai");
+        // One that's broken isn't asked again and again.
+        (*lock(&srv.status), *lock(&srv.answer)) = (500, "no".into());
+        stage(&r, "three\n");
+        msggen::forget_staged();
+        for _ in 0..3 {
+            assert_eq!(e.query(&json!({"cwd": cwd, "buffer": "git c", "wait": 5}))["candidates"][0]["cmd"], FILES);
+        }
+        assert_eq!(lock(&srv.seen).len(), 3);
+    }
+
+    #[test]
+    fn your_words_with_a_part_by_the_ai() {
+        let (d, srv, r) = (Dir::new(), fake_server(), repo("one\n"));
+        put(&d, "git add {f}", "git commit -m \"{f}: {ai: why it matters}\"", 90);
+        let (e, cwd) = (with_ai(&d, &srv), r.path().to_str().unwrap());
+        let ask = |prev: &str| e.query(&json!({"history": [prev], "cwd": cwd, "buffer": "g", "wait": 5}))["candidates"].clone();
+        let c = ask("git add a.py");
+        assert!(c[0]["cmd"] == "git commit -m \"a.py: Fixed the login redirect\"" && c[1]["cmd"] == FILES, "{c}");
+        let asked = lock(&srv.seen)[0].1["messages"][1]["content"].as_str().unwrap().to_owned();
+        assert!(asked.contains("why it matters") && asked.contains("git commit -m \"a.py: ____\""), "{asked}");
+    }
+
+    #[test]
+    fn without_ai_nothing_of_it_is_left() {
+        let (d, r) = (Dir::new(), repo("one\n"));
+        put(&d, "git add {f}", "git commit -m \"{f}: {ai: why it matters}\"", 90);
+        let cwd = r.path().to_str().unwrap();
+        let gone = |e: &Engine| {
+            let q = e.query(&json!({"history": ["git add a.py"], "cwd": cwd, "buffer": "g", "wait": 1, "k": 30}));
+            q["candidates"][0]["cmd"] == FILES && !e.query(&json!({"suggestions": true})).to_string().contains("{ai:")
+        };
+        assert!(gone(&engine(&d, json!({}))));
+        assert!(gone(&engine(&d, json!({"llm.url": "x", "llm.enabled": false}))));
+        assert!(gone(&engine(&d, json!({"llm.url": "https://ai.example.com/v1", "llm.provider": "server"})))); // they didn't agree to this
+        let e = engine(&d, json!({"llm.url": "http://127.0.0.1:9/v1", "llm.provider": "server"}));
+        wait(|| !e.ai_there()); // it isn't there
+        assert!(gone(&e));
+        let srv = fake_server();
+        assert!(!gone(&with_ai(&d, &srv)));
     }
 }

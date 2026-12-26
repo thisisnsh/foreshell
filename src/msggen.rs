@@ -1,38 +1,51 @@
-//! Commit messages written from what's actually staged: `git add README.md` -> "update readme".
+//! Commit messages from what's actually staged: `git add README.md` -> "update readme". And what's
+//! staged, for the AI to write one.
+use crate::store::is_sensitive;
 use crate::{shellparse, util};
+use regex::Regex;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-type Files = Vec<(char, String)>;
-static CACHE: LazyLock<Mutex<HashMap<String, (Instant, Files)>>> = LazyLock::new(Default::default);
+/// What's staged: how and which files, and git's own description, which differs whenever they do.
+#[derive(Clone, Default)]
+struct Staged {
+    files: Vec<(char, String)>,
+    id: String,
+}
 
-fn git(cwd: &str, args: &[&str]) -> Option<String> {
+static CACHE: LazyLock<Mutex<HashMap<String, (Instant, Staged)>>> = LazyLock::new(Default::default);
+
+fn git(cwd: &str, args: &[&str], ms: u64) -> Option<String> {
     if !std::path::Path::new(cwd).is_dir() {
         return None;
     }
-    let r = util::run(Command::new("git").args(["-C", cwd]).args(args), "", Duration::from_millis(500)).ok()?;
+    let r = util::run(Command::new("git").args(["-C", cwd]).args(args), "", Duration::from_millis(ms)).ok()?;
     (r.code == 0).then_some(r.stdout)
 }
 
-fn staged_files(cwd: &str) -> Files {
+fn staged(cwd: &str) -> Staged {
     if let Some((t, f)) = util::lock(&CACHE).get(cwd) {
         if t.elapsed() < Duration::from_secs(2) {
             return f.clone();
         }
     }
-    let files: Files = git(cwd, &["diff", "--cached", "--name-status", "--no-renames"])
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| Some((l.chars().next()?, l.split_once('\t')?.1.rsplit('\t').next()?.to_owned())))
-        .collect();
+    let id = git(cwd, &["-c", "core.quotepath=off", "diff", "--cached", "--raw", "--no-renames", "--abbrev=40"], 500).unwrap_or_default();
+    // :100644 100644 1234abc 5678def M<tab>path
+    let file = |l: &str| l.split_once('\t').and_then(|(how, path)| Some((how.rsplit(' ').next()?.chars().next()?, path.to_owned())));
+    let now = Staged { files: id.lines().filter_map(file).collect(), id };
     let mut cache = util::lock(&CACHE);
     if cache.len() > 200 {
         cache.clear();
     }
-    cache.insert(cwd.to_owned(), (Instant::now(), files.clone()));
-    files
+    cache.insert(cwd.to_owned(), (Instant::now(), now.clone()));
+    now
+}
+
+/// The same for as long as the same changes are staged. None if there are none.
+pub fn staged_id(cwd: &str) -> Option<String> {
+    Some(staged(cwd).id).filter(|id| !id.is_empty())
 }
 
 /// A command ran, so what's staged may be different now.
@@ -40,32 +53,72 @@ pub fn forget_staged() {
     util::lock(&CACHE).clear();
 }
 
-/// The repository in one line, for the AI: branch, staged and changed files.
-pub fn git_summary(cwd: &str) -> Option<String> {
-    let out = git(cwd, &["status", "--porcelain=v1", "--branch"])?;
-    let mut lines = out.lines();
-    let branch = lines.next().and_then(|l| l.strip_prefix("## ")).map_or("?", |b| b.split("...").next().unwrap_or(b));
-    let (mut staged, mut modified, mut untracked) = (vec![], vec![], 0);
-    for l in lines {
-        let (Some(name), b) = (l.get(3..), l.as_bytes()) else { continue };
-        if b[0] != b' ' && b[0] != b'?' {
-            staged.push(name);
-        }
-        if b[1] == b'M' {
-            modified.push(name);
-        }
-        untracked += (b[0] == b'?') as usize;
+/// The staged changes in a few thousand characters, for the AI: code before docs and tests, and the
+/// files with the most changes first. Without anything that looks like a secret.
+pub fn staged_changes(cwd: &str) -> Option<String> {
+    const ROOM: usize = 3000; // characters: a small model loses the thread in more
+    const FILES: usize = 8;
+    static SECRETS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)(^|/)(\.env[^/]*|\.netrc|\.npmrc|\.pypirc|id_[a-z0-9]+|[^/]*(secret|credential|password)[^/]*|[^/]*\.(pem|key|p12|pfx|keystore|jks|asc|gpg|tfvars|tfstate))$").unwrap());
+    static MADE: LazyLock<Regex> = // by programs
+        LazyLock::new(|| Regex::new(r"(?i)(\.lock|[-.]lock\.(json|yaml)|\.sum|\.min\.\w+|\.map|\.svg|\.ipynb|\.snap)$|(^|/)(dist|vendor|node_modules)/").unwrap());
+    static LAST: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?i)\.(md|txt|rst|html|css|json|ya?ml|toml)$|test|spec").unwrap());
+    static RANDOM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/_=-]{32,}").unwrap()); // could be a key
+    let files = staged(cwd).files;
+    if files.is_empty() {
+        return None;
     }
-    let mut parts = vec![format!("branch {branch}")];
-    for (what, names) in [("staged", staged), ("modified", modified)] {
-        if !names.is_empty() {
-            parts.push(format!("{what}: {}{}", names[..names.len().min(5)].join(", "), if names.len() > 5 { " …" } else { "" }));
+    let how = |c| match c {
+        'A' => "new",
+        'D' => "deleted",
+        _ => "changed",
+    };
+    let names: Vec<_> = files.iter().take(12).map(|(c, f)| format!("{f} ({})", how(*c))).collect();
+    let mut out = format!("Files: {}{}\n", names.join(", "), if files.len() > 12 { format!(" and {} more", files.len() - 12) } else { String::new() });
+
+    let mut read: Vec<_> = files.iter().filter(|(_, f)| !SECRETS.is_match(f) && !MADE.is_match(f) && !f.starts_with('"')).collect();
+    read.sort_by_key(|(_, f)| LAST.is_match(f));
+    let paths: Vec<String> = read.iter().take(40).map(|(_, f)| format!(":(top,literal){f}")).collect();
+    if paths.is_empty() {
+        return Some(out);
+    }
+    let mut args = vec!["-c", "core.quotepath=off", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--"];
+    args.extend(paths.iter().map(String::as_str));
+    let diff = git(cwd, &args, 3000)?;
+    let mut parts: Vec<(bool, usize, String, String)> = vec![];
+    for file in diff.split("\ndiff --git ").map(|f| f.strip_prefix("diff --git ").unwrap_or(f)) {
+        let Some((_, name)) = file.lines().next().and_then(|l| l.split_once(" b/")) else { continue };
+        let (mut text, mut n, mut body) = (String::new(), 0, false);
+        for l in file.lines() {
+            let line = match l.chars().next() {
+                Some('@') => {
+                    body = true; // before this it's about the file
+                    let place = l.splitn(3, "@@").nth(2).unwrap_or("").trim();
+                    if place.is_empty() { continue } else { format!("in {}", util::head(place, 80)) }
+                }
+                Some(c @ ('+' | '-')) if body => format!("{c} {}", util::head(&l[1..].split_whitespace().collect::<Vec<_>>().join(" "), 140)),
+                _ => continue,
+            };
+            if line.len() > 2 && !is_sensitive(&line) && !RANDOM.is_match(&line) {
+                n += 1;
+                if text.len() < 2 * ROOM {
+                    text += &(line + "\n");
+                }
+            }
+        }
+        if n > 0 {
+            parts.push((LAST.is_match(name), usize::MAX - n, name.to_owned(), text));
         }
     }
-    if untracked > 0 {
-        parts.push(format!("{untracked} untracked"));
+    parts.sort();
+    parts.truncate(FILES);
+    let others = parts.len().saturating_sub(1).max(1);
+    for (i, (.., name, text)) in parts.iter().enumerate() {
+        let room = if parts.len() == 1 { ROOM } else if i == 0 { ROOM / 2 } else { ROOM / 2 / others };
+        out += &format!("\n{name}:\n{}\n", util::head(text, room));
     }
-    Some(parts.join("; "))
+    Some(out)
 }
 
 fn nice(path: &str, lower: bool) -> String {
@@ -84,7 +137,7 @@ fn dir(path: &str) -> &str {
 }
 
 pub fn commit_message(cwd: Option<&str>, prev: Option<&str>, lower: bool) -> Option<String> {
-    let mut files = cwd.map(staged_files).unwrap_or_default();
+    let mut files = cwd.map(|c| staged(c).files).unwrap_or_default();
     if files.is_empty() {
         let prev = prev.filter(|p| shellparse::head(p) == "git add")?;
         files = shellparse::words(prev)
@@ -137,5 +190,33 @@ mod tests {
         assert_eq!(m("git add a b c d", true).unwrap(), "update 4 files");
         assert_eq!(m("git add .", true), None);
         assert_eq!(m("ls", true), None);
+    }
+    #[test]
+    fn staged_changes_without_secrets() {
+        let d = crate::testing::Dir::new();
+        let cwd = d.path().to_str().unwrap();
+        let sh = |c: &str| assert!(Command::new("sh").args(["-c", c]).current_dir(cwd).output().unwrap().status.success(), "{c}");
+        sh("git init -q && mkdir src");
+        assert!(staged_id(cwd).is_none() && staged_changes(cwd).is_none() && staged_changes("/nowhere").is_none());
+        for (f, text) in [("README.md", "# hello\nmore\nand more\n"), ("src/a.rs", "fn login() {\n    redirect();\n}\nlet password = \"hunter2hunter2\";\n"), (".env", "NAME=topsecret1\n"), ("Cargo.lock", "locked\n"),
+            ("key.txt", "abc\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQ\n")] {
+            std::fs::write(d.path().join(f), text).unwrap();
+        }
+        sh("git add -A");
+        forget_staged();
+        let (id, text) = (staged_id(cwd).unwrap(), staged_changes(cwd).unwrap());
+        assert!(text.contains("+ fn login() {\n+ redirect();") && text.contains("+ # hello") && text.contains(".env (new)"), "{text}");
+        assert!(text.find("\nsrc/a.rs:").unwrap() < text.find("\nREADME.md:").unwrap()); // code first
+        for no in ["hunter2", "topsecret", "MIIE", "locked", "+++"] {
+            assert!(!text.contains(no), "{no}: {text}");
+        }
+        sh("git -c user.name=a -c user.email=a@b commit -qm x && echo 'fn logout() {}' >> src/a.rs && git add .");
+        forget_staged();
+        let text = staged_changes(&format!("{cwd}/src")).unwrap(); // from a folder in it too
+        assert!(staged_id(cwd).unwrap() != id && text.contains("src/a.rs (changed)") && text.contains("+ fn logout() {}") && !text.contains("hello"), "{text}");
+        let big: String = (0..5000).map(|n| format!("line number {n}\n")).collect();
+        std::fs::write(d.path().join("src/a.rs"), big).unwrap();
+        sh("git add .");
+        assert!(staged_changes(cwd).unwrap().len() < 4000);
     }
 }

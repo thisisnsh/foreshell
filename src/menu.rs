@@ -60,7 +60,7 @@ enum View {
     Pick(usize),
     Form(Form),
     RemoveAll(usize),
-    Confirm(Value), // AI settings that would send commands elsewhere
+    Confirm(Value), // AI settings that would send code elsewhere
 }
 
 enum Note {
@@ -406,7 +406,8 @@ impl App {
             Ok(()) => {
                 self.last = Some(before);
                 self.build();
-                self.note = Note::Good("Removed. Press u to undo. It only comes back if you run it there twice again".into());
+                let again = if links::writer(&o.then).is_some() { "" } else { ". It only comes back if you run it there twice again" };
+                self.note = Note::Good(format!("Removed. Press u to undo{again}"));
             }
         }
     }
@@ -837,7 +838,7 @@ impl App {
                         out.extend([String::new(), paint("2", section)]);
                     }
                     // The top one. In a search, the one that was found.
-                    let top = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().max_by_key(|o| o.count));
+                    let top = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().rev().max_by_key(|o| o.count));
                     let then = fit(top.map_or("", |o| &o.then), w.saturating_sub(left + 7));
                     format!("{}  {}  {then}", pad(&g.when, left), if on { "→".into() } else { paint("2", "→") })
                 }
@@ -893,7 +894,7 @@ impl App {
                     out.push(match links::validate(&json!(v[0]), &json!(v[1]), &json!(1)) {
                         Err(e) => paint("31", &fit(&e.0, w)),
                         Ok(_) if v[3].is_empty() => String::new(),
-                        Ok((when, then, _)) => match links::suggest(&when, &then, &v[3], &mut || Some("update readme".into())) {
+                        Ok((when, then, _)) => match links::suggest(&when, &then, &v[3], &mut || Some("Updated readme".into())) {
                             Some(s) => format!("Suggests  {}", paint("1", &fit(&s, w.saturating_sub(10)))),
                             None => "The example doesn't match, so nothing is suggested".into(),
                         },
@@ -901,7 +902,8 @@ impl App {
                     out.push(String::new());
                 }
                 let help = [("{a}", "one argument, with any name"), ("{user}/{repo}", "parts of one argument"), ("{files...}", "one or more arguments"),
-                    ("...", "anything or nothing, only in the first"), ("{message}", "a commit message, only in the second"), ("{{a}}", "a literal {a}")];
+                    ("...", "anything or nothing, only in the first"), ("{message}", "a commit message from the names of your files, only in the second"),
+                    ("{ai: short}", "a commit message the AI writes, and how, only in the second"), ("{{a}}", "a literal {a}")];
                 out.extend(help.iter().map(|(a, b)| paint("2", &fit(&format!("{a:<15}{b}"), w))));
                 "↑↓ move   enter save   esc back"
             }
@@ -1117,8 +1119,6 @@ mod tests {
         assert!(cfg().llm.timeout == 10.0 && plain(&a, 90, 40).contains("‹ 10 seconds ›"));
         press(&mut a, &[Key::Left; 12]);
         assert_eq!(cfg().llm.timeout, 1.0);
-        press(&mut a, &[Key::Up, Key::Right]);
-        assert_eq!(cfg().llm.context, "screen");
         assert!(!a.key(Key::Char('q')) && !a.key(Key::Esc) && !a.key(Key::Quit));
     }
 
@@ -1313,7 +1313,7 @@ mod tests {
         press(&mut a, &[Key::Esc, Key::Enter, Key::Down, Key::Down, Key::Enter]);
         assert!(!llm().enabled);
         // What's left is about nothing then.
-        assert!(a.rows().last() == Some(&Row::Ai) && !plain(&a, 90, 40).contains("What the AI sees"));
+        assert!(a.rows().last() == Some(&Row::Ai) && !plain(&a, 90, 40).contains("Wait for the AI"));
         press(&mut a, &[Key::End, Key::Down]);
         assert!(plain(&a, 90, 40).contains("› AI model"));
     }

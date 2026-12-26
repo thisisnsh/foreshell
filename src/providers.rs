@@ -1,11 +1,11 @@
-//! AI models foreshell can ask when its own ranking is unsure.
+//! AI models that write commit messages. They never suggest a command.
 //!
 //! * `apple`    Apple's on-device model, through the public FoundationModels framework (macOS 26+)
 //! * `server`   anything that speaks Chat Completions: Ollama, LM Studio, llama.cpp, vLLM, ...
-//! * `command`  any program that reads a prompt on stdin and prints a command line
+//! * `command`  any program that reads a prompt on stdin and prints the message
 use crate::config::{Home, Llm};
 use crate::links::Problem;
-use crate::store::Event;
+use crate::store::is_sensitive;
 use crate::util::{self, RunError};
 use regex::Regex;
 use serde_json::{json, Value};
@@ -16,59 +16,35 @@ use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
-pub const MAX_TOKENS: u64 = 48;
+const MAX_TOKENS: u64 = 40;
 pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
-const SYSTEM: &str = "You predict the next shell command. You are given a terminal session. Reply with exactly one \
-    complete command line and nothing else: no explanation, no markdown, no $ sign. \
-    Prefer the short, common form of a command, with few options.";
+// Tried on real commits with Apple's model. Examples don't belong here: small models copy them.
+const SYSTEM: &str = "You describe what a programmer changed. You get the changed files and a diff: + lines are new, - lines are gone, \
+    and a - line followed by a similar + line was edited. Work out the one main change from the lines themselves. \
+    Name the specific feature, function, setting or page. Reply with only that, on one line, without quotes.";
 
-/// What the model is told.
-#[derive(Default, Clone)]
-pub struct Question {
-    pub history: Vec<Event>,
-    pub cwd: Option<String>,
-    pub git: Option<String>,
-    pub buffer: String,
-    pub screen: String,
-    pub max_tokens: u64,
+/// What to ask: the staged changes, how the message should be, and the command if it says more.
+pub fn question(changes: &str, how: &str, command: Option<&str>) -> String {
+    let place = command.map_or(String::new(), |c| format!("\nIt goes in the blank ____ of this command, so don't repeat the rest: {c}"));
+    format!("{changes}\nWrite the commit message: {how}.{place}")
 }
 
-impl Question {
-    fn text(&self) -> String {
-        let os = if cfg!(target_os = "macos") { "macOS" } else { "Linux" };
-        let mut t = format!("# zsh session on {os}. Each line starting with $ is a command the user ran.\n");
-        for e in &self.history {
-            t += &format!("$ {}", e.cmd);
-            if let Some(x) = e.exit.filter(|x| *x != 0) {
-                t += &format!("  # exit {x}");
-            }
-            t.push('\n');
-        }
-        let home = util::home_dir().to_string_lossy().into_owned();
-        let cwd = self.cwd.as_ref().map(|c| format!("cwd {}", c.strip_prefix(&home).map_or(c.clone(), |r| format!("~{r}"))));
-        let place: Vec<String> = cwd.into_iter().chain(self.git.as_ref().map(|g| format!("git {g}"))).collect();
-        if !place.is_empty() {
-            t += &format!("# {}\n", place.join("; "));
-        }
-        if !self.screen.is_empty() {
-            t += &format!("\nThe end of the terminal screen:\n{}\n", self.screen);
-        }
-        if self.buffer.is_empty() {
-            t + "\nWhat command does the user run next?"
-        } else {
-            t + &format!("\nThe user has typed: {0}\nReply with the full command, starting with exactly: {0}", self.buffer)
-        }
-    }
-}
-
-/// The command line in a model's reply, if it continues what was typed.
-pub fn clean(text: &str, buffer: &str) -> Option<String> {
-    static THINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<think>.*?</think>").unwrap());
+/// The message in a model's reply. It ends up in quotes on someone's command line, so it's one
+/// line of plain text.
+pub fn clean(text: &str) -> Option<String> {
+    static THINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<think>.*?(</think>|$)").unwrap());
+    static LABEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)^(commit )?message:\s*|^git commit -m\s*"#).unwrap());
     let text = THINK.replace_all(text, "");
-    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```") && !l.starts_with('#'))?;
-    let line = line.strip_prefix("$ ").unwrap_or(line);
-    let line = line.strip_prefix('`').and_then(|l| l.strip_suffix('`')).map_or(line, str::trim);
-    (line.starts_with(buffer) && line.trim_end() != buffer.trim_end()).then(|| line.to_owned())
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("```"))?;
+    let line = LABEL.replace(line, "");
+    let mut line: &str = line.trim();
+    for q in ['"', '\'', '`', '*'] {
+        line = line.strip_prefix(q).and_then(|l| l.strip_suffix(q)).unwrap_or(line).trim();
+    }
+    // Shells look for ! even in double quotes.
+    let line: String = line.chars().filter(|c| !c.is_control() && *c != '!').collect();
+    let line = line.trim().trim_end_matches('.').trim_end();
+    (!line.is_empty() && util::len(line) <= 120 && !is_sensitive(line)).then(|| line.to_owned())
 }
 
 pub enum Provider {
@@ -99,12 +75,12 @@ impl Provider {
         }
     }
 
-    pub fn ask(&mut self, q: &Question) -> Result<Option<String>, Problem> {
+    pub fn ask(&mut self, q: &str) -> Result<Option<String>, Problem> {
         let text = match self {
             Provider::Apple(a) => a.ask(q)?,
             Provider::Server(s) => s.ask(q)?,
             Provider::Command(c, timeout) => {
-                let input = format!("{SYSTEM}\n\n{}\n", q.text());
+                let input = format!("{SYSTEM}\n\n{q}\n");
                 match util::run(Command::new("/bin/sh").args(["-c", c]), &input, Duration::from_secs_f64(*timeout)) {
                     Ok(o) if o.code == 0 => o.stdout,
                     Ok(o) => return Err(format!("the model command failed ({}): {}", o.code, util::head(o.stderr.trim(), 200)).into()),
@@ -113,7 +89,7 @@ impl Provider {
                 }
             }
         };
-        Ok(clean(&text, &q.buffer))
+        Ok(clean(&text))
     }
 }
 
@@ -167,10 +143,10 @@ impl Server {
         Ok(d["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(str::to_owned)).collect())
     }
 
-    fn ask(&self, q: &Question) -> Result<String, Problem> {
+    fn ask(&self, q: &str) -> Result<String, Problem> {
         let body = json!({
-            "model": self.model, "stream": false, "temperature": 0, "max_tokens": q.max_tokens,
-            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": q.text()}],
+            "model": self.model, "stream": false, "temperature": 0, "max_tokens": MAX_TOKENS,
+            "messages": [{"role": "system", "content": SYSTEM}, {"role": "user", "content": q}],
         });
         let d = self.call("POST", "/chat/completions", Some(body))?;
         let m = &d["choices"][0]["message"];
@@ -278,9 +254,9 @@ impl Apple {
         Ok(exe)
     }
 
-    fn ask(&mut self, q: &Question) -> Result<String, Problem> {
+    fn ask(&mut self, q: &str) -> Result<String, Problem> {
         let gone = |_| Problem::from("Apple's model helper stopped unexpectedly.");
-        let line = json!({"system": SYSTEM, "prompt": q.text(), "max_tokens": q.max_tokens}).to_string() + "\n";
+        let line = json!({"system": SYSTEM, "prompt": q, "max_tokens": MAX_TOKENS}).to_string() + "\n";
         if self.proc.as_mut().map_or(true, |p| p.0.try_wait().map_or(true, |s| s.is_some())) {
             self.close();
             let mut cmd = Command::new(&self.exe);
@@ -320,8 +296,7 @@ impl Drop for Apple {
 }
 
 // -------------------------------------------------------------------- safety
-/// An AI guess should never be one key away from losing something. foreshell still completes
-/// these from people's own history, just not from a model's imagination.
+/// Something should be lost only by commands that people run themselves again and again.
 pub fn is_destructive(cmd: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
@@ -358,6 +333,7 @@ pub fn choose(lc: &Value, what: &str, arg: Option<&str>, model: Option<&str>, ke
     let mut new = lc.clone();
     let mut put = |k: &str, v: Value| new[k] = v;
     put("enabled", json!(true));
+    put("sees", json!(CHANGES));
     put("key_env", json!(some(key_env)));
     put("model", json!(model));
     put("url", Value::Null);
@@ -385,24 +361,41 @@ fn is_local(address: &str) -> bool {
     Server::new(address, None, 1.0).is_ok_and(|s| matches!(s.base.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")))
 }
 
+/// What people agreed to send. Up to 0.2 that was their commands, and never their code.
+pub const CHANGES: &str = "changes";
+
+/// May it see code? A program can send what it gets anywhere too.
+pub fn agreed(lc: &Llm) -> bool {
+    lc.provider == "apple" || (lc.provider == "server" && !is_remote(lc)) || lc.sees.as_deref() == Some(CHANGES)
+}
+
 pub fn remote_warning(lc: &Llm) -> String {
-    format!("{} is not on this computer. It will receive the commands you run, folder names and git file names as you type.",
+    format!("{} is not on this computer. When a commit could be next, it will receive the changes you staged, so parts of your code, and the names of those files.",
         lc.url.as_deref().unwrap_or(""))
 }
+
+const EXAMPLE: &str = "Files: settings.py (changed)\n\nsettings.py:\n- TIMEOUT = 10\n+ TIMEOUT = 30\n";
 
 /// Ask it one easy question. Returns the answer, if it was usable, and the time it took.
 pub fn try_out(home: &Home, lc: &Llm) -> Result<(Option<String>, Duration), Problem> {
     let mut m = Provider::load(home, lc)?;
     let t = Instant::now();
-    let history = vec![Event { cmd: "mkdir backup".into(), ..Default::default() }];
-    let answer = m.ask(&Question { history, buffer: "tar ".into(), max_tokens: MAX_TOKENS, ..Default::default() })?;
+    let answer = m.ask(&question(EXAMPLE, "short, in past tense", None))?;
     Ok((answer, t.elapsed()))
+}
+
+/// Is there an AI, as far as that can be told without asking it something?
+pub fn works(home: &Home, lc: &Llm) -> bool {
+    lc.enabled && agreed(lc) && (lc.provider != "apple" || Apple::state(home) == "ready")
 }
 
 /// "on: ..." or "off: ..." with the reason.
 pub fn status(home: &Home, lc: &Llm) -> String {
     if !lc.enabled {
         return "off (turned off)".into();
+    }
+    if !agreed(lc) {
+        return format!("off: it writes commit messages now, so {} would receive your staged changes. To agree:  foreshell settings ai on", describe(lc));
     }
     let state = if lc.provider == "apple" { Apple::state(home) } else { "ready" };
     match APPLE_STATES.iter().find(|s| s.0 == state) {
@@ -436,18 +429,16 @@ mod tests {
 
     #[test]
     fn replies_are_cleaned() {
-        for (text, buffer, want) in [
-            ("git status", "git s", Some("git status")),
-            ("```sh\n$ git status\n```", "git s", Some("git status")),
-            ("`ls -la`", "", Some("ls -la")),
-            ("<think>hm\nls</think>\nls -la", "ls", Some("ls -la")),
-            ("Sure! Run git status", "git s", None),
-            ("git s", "git s", None),
-            ("", "", None),
-            ("`", "", Some("`")),
-            ("# a comment\nls", "", Some("ls")),
+        for (text, want) in [
+            ("Fixed the login redirect", "Fixed the login redirect"),
+            ("```\n\"Fixed the login redirect.\"\n```\nmore", "Fixed the login redirect"),
+            ("<think>hm\nls</think>\nCommit message: `Added $HOME`", "Added $HOME"),
+            ("git commit -m \"Fixed it\"", "Fixed it"),
+            ("Added a \"quoted\" word!\x1b", "Added a \"quoted\" word"),
+            ("<think>and nothing else", ""), ("", ""), ("\"\"", ""), ("Set password=hunter2hunter2", ""),
+            (&"long ".repeat(40), ""),
         ] {
-            assert_eq!(clean(text, buffer).as_deref(), want, "{text}");
+            assert_eq!(clean(text).unwrap_or_default(), want, "{text}");
         }
     }
 
@@ -470,25 +461,37 @@ mod tests {
     }
 
     #[test]
+    fn code_only_goes_where_people_said() {
+        for (cfg, want) in [
+            (json!({"provider": "apple"}), true), (json!({"provider": "server"}), true), (json!({"provider": "server", "url": "https://x.example/v1"}), false),
+            (json!({"provider": "command", "command": "x"}), false),
+            (choose(&json!({}), "command", Some("x"), None, None).unwrap(), true), (choose(&json!({}), "server", Some("https://x.example/v1"), None, None).unwrap(), true),
+        ] {
+            assert_eq!(agreed(&lc(cfg.clone())), want, "{cfg}");
+        }
+        assert!(status(&Dir::new().home(), &lc(json!({"provider": "command", "command": "x"}))).contains("To agree"));
+    }
+
+    #[test]
     fn servers() {
         let (d, srv) = (Dir::new(), fake_server());
-        let q = Question { history: vec![Event { cmd: "mkdir backup".into(), ..Default::default() }], buffer: "tar ".into(), ..Default::default() };
+        let q = &question("Files: a.py (new)", "short", Some("git commit -m \"a: ____\""));
         let mut m = Provider::load(&d.home(), &lc(json!({"provider": "server", "url": srv.url}))).unwrap();
-        assert_eq!(m.ask(&q).unwrap().unwrap(), "tar -czf backup.tgz backup");
+        assert_eq!(m.ask(q).unwrap().unwrap(), "Fixed the login redirect");
         {
             let seen = util::lock(&srv.seen);
             let (head, body) = seen.last().unwrap();
             assert!(head.starts_with("POST /v1/chat/completions ") && !head.to_lowercase().contains("authorization"));
-            assert!(body["model"] == "tiny" && body["messages"][1]["content"].as_str().unwrap().contains("$ mkdir backup\n"));
+            assert!(body["model"] == "tiny" && body["messages"][1]["content"].as_str().unwrap().contains("a.py (new)\nWrite the commit message: short.\nIt goes in"));
         }
         let keyed = |k: &str| Provider::load(&d.home(), &lc(json!({"provider": "server", "url": srv.url, "model": "tiny", "key_env": k}))).unwrap();
-        assert!(keyed("FS_NOT_SET").ask(&q).unwrap_err().0.contains("FS_NOT_SET"));
-        keyed("HOME").ask(&q).unwrap();
+        assert!(keyed("FS_NOT_SET").ask(q).unwrap_err().0.contains("FS_NOT_SET"));
+        keyed("HOME").ask(q).unwrap();
         assert!(util::lock(&srv.seen).last().unwrap().0.contains(&format!("Bearer {}", util::env("HOME").unwrap())));
         *util::lock(&srv.status) = 500;
-        assert!(m.ask(&q).unwrap_err().0.contains("500"));
+        assert!(m.ask(q).unwrap_err().0.contains("500"));
         *util::lock(&srv.status) = 302; // never followed: the key would go along
-        assert!(m.ask(&q).unwrap_err().0.contains("302"));
+        assert!(m.ask(q).unwrap_err().0.contains("302"));
         let gone = Provider::load(&d.home(), &lc(json!({"provider": "server", "url": "http://127.0.0.1:9/v1"})));
         assert!(gone.err().unwrap().0.contains("can't reach"));
     }
@@ -496,15 +499,15 @@ mod tests {
     #[test]
     fn commands() {
         let d = Dir::new();
-        let run = |c: &str, t: f64, buffer: &str| {
+        let run = |c: &str, t: f64| {
             Provider::load(&d.home(), &lc(json!({"provider": "command", "command": c, "timeout": t})))
                 .unwrap()
-                .ask(&Question { buffer: buffer.into(), ..Default::default() })
+                .ask("x")
         };
-        assert_eq!(run("cat >/dev/null; echo '$ ls -la'", 8.0, "ls").unwrap().unwrap(), "ls -la");
-        assert!(run("exit 3", 8.0, "").unwrap_err().0.contains("failed (3)"));
+        assert_eq!(run("cat >/dev/null; echo Fixed it", 8.0).unwrap().unwrap(), "Fixed it");
+        assert!(run("exit 3", 8.0).unwrap_err().0.contains("failed (3)"));
         let t = Instant::now();
-        assert!(run("sleep 20 & sleep 20", 0.3, "").unwrap_err().0.contains("longer"));
+        assert!(run("sleep 20 & sleep 20", 0.3).unwrap_err().0.contains("longer"));
         assert!(t.elapsed().as_secs() < 3);
     }
 

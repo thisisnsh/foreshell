@@ -54,7 +54,6 @@ _fs_connect() {
   if [[ -S $FORESHELL_SOCK ]] && zsocket $FORESHELL_SOCK 2>/dev/null; then
     _fs_fd=$REPLY
     _fs_send C || return 1
-    [[ -n $TMUX && -n $TMUX_PANE ]] && _fs_send "T$_fs_US$_fs_sid$_fs_US${TMUX%%,*}$_fs_US$TMUX_PANE"
     return 0
   fi
   _fs_spawn
@@ -235,6 +234,7 @@ _fs_apply() {
   local -a f
   f=( "$@" )
   f=( "${(@)f//$_fs_RS/$_fs_NL}" )                 # a quoted part can have several lines
+  _fs_valid && [[ $f[3] != "$BUFFER"* ]] && return 0   # someone is typing along what's there
   _fs_sugg=$f[3] _fs_mode=$f[4]
   _fs_opts=( "${(@)f[5,-1]}" )
   _fs_render
@@ -248,7 +248,7 @@ _fs_apply() {
 _fs_kindle() {  # there is grey text: light it, or keep it burning
   local -i step=16 LIGHTING=16
   (( _fs_sel )) && { _fs_lit=-1; return 0 }
-  if [[ $_fs_flicked != "$_fs_sugg" ]]; then       # not again when the AI agrees with it
+  if [[ $_fs_flicked != "$_fs_sugg" ]]; then       # not again when it stays the same
     _fs_flicked=$_fs_sugg _fs_flame=() _fs_heat=() _fs_rest=0 _fs_burning=0 _fs_lit=-1
     (( ++_fs_flick ))
     [[ $_fs_flicker != off ]] && _fs_lit=$(( ($#_fs_sugg - $#BUFFER) / LIGHTING + 1 )) step=0

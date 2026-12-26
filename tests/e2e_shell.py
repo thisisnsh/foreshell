@@ -2,7 +2,7 @@
 
     python tests/e2e_shell.py zsh [--omz]
     python tests/e2e_shell.py bash [--shell /path/to/bash]
-    add --llm to check the AI model you have configured by default (Apple's) as well
+    add --llm to have Apple's model write the commit message, instead of a stand-in
 
 It starts without history, or with that of FORESHELL_HOME, which is only read. Each run works
 on its own copy with its own daemon, so several can run at the same time. Needs pyte, and
@@ -130,7 +130,8 @@ def main():
         a.backup(b)
         a.close(), b.close()
     llm = "--llm" in sys.argv
-    Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": False, "dismiss": "esc"}}))
+    ai = {} if llm else {"provider": "command", "sees": "changes", "command": "cat >/dev/null; sleep 1.5; echo Fixed the thing"}
+    Path(home, "config.json").write_text(json.dumps({"llm": ai, "suggestions": {"flicker": False, "dismiss": "esc"}}))
     Path(home, "suggestions.json").write_text(json.dumps(
         [{"when": "echo {a} {b}", "then": "printf %s {a}", "count": 400, "ts": 1},
          {"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "count": 600, "ts": 2}]))
@@ -273,9 +274,23 @@ def main():
         t.send("\x1b[C", wait=0.3)
         ok &= check("→ fills in all of it", t.lines()[-1].strip() == "s/yy/cd/'" and t.screen.cursor.x > 5, str(t.lines()[-3:]))
         t.send("\x03", wait=0.4)
-        if llm:
-            t.send("ffmpeg -i in.mov ", wait=6)
-            ok &= check("AI completes a command you've never run", len(t.ghost()) > 2, f"ghost={t.ghost()!r}")
+        (repo / "a.py").write_text("def login(): return redirect('/home')\n")
+        t.send("git add a.py\r", wait=0.3)
+        t.send("git c", wait=0.3)
+        if not llm:
+            ok &= check("a commit has a message from the files first", t.ghost().lower() == 'ommit -m "add readme and a.py"', t.ghost())
+        t.pump(6 if llm else 2)
+        ok &= check("and then the one the AI wrote", len(t.ghost()) > 20 and "a.py" not in t.ghost() if llm else t.ghost() == 'ommit -m "Fixed the thing"', t.ghost())
+        t.send("\x1b[B", wait=0.3)
+        ok &= check("the other one is the next option", t.ghost().lower() == 'ommit -m "add readme and a.py"', t.ghost())
+        t.send("\x15", wait=0.3)
+        if not llm:
+            (repo / "b.py").write_text("x = 1\n")
+            t.send("git add b.py\r", wait=0.3)
+            t.send('git commit -m "a', wait=0.1)
+            t.send("\x7f\x7f", wait=0.2)
+            t.send('"A' if "Add" in t.ghost() else '"a', wait=2.2)
+            ok &= check("the AI doesn't get in the way of typing along", ", a.py and b.py" in t.ghost(), t.cursor_line())
             t.send("\x15", wait=0.3)
         t.send("git st", wait=0.5)
         t.send("\r", wait=0.8)
@@ -433,10 +448,13 @@ def main():
             t.send("una\x1b[C", wait=0.6)
             ok &= check("a command with several lines is one suggestion", any(l.endswith("sed 's/zz/ab/") for l in t.lines()[-2:]) and "s/yy/cd/'" in t.lines()[-1], str(t.lines()[-3:]))
             t.send("\x03", wait=0.4)
-            if llm:
-                t.send("ffmpeg -i in.mov \x1b[C", wait=6)
-                ok &= check("AI completes a command you've never run", len(t.cursor_line()) > 22, t.cursor_line())
-                t.send("\x15", wait=0.3)
+            (repo / "a.py").write_text("def login(): return redirect('/home')\n")
+            t.send("git add a.py\r", wait=6 if llm else 2.5)
+            t.send("git c\x1b[C", wait=0.6)
+            ok &= check("the AI wrote the commit message", 'git commit -m "' in t.cursor_line() and "a.py" not in t.cursor_line().lower() if llm else t.cursor_line().endswith('git commit -m "Fixed the thing"'), t.cursor_line())
+            t.send("\x1b[C", wait=0.6)
+            ok &= check("→ again gives the one from the files", t.cursor_line().lower().endswith('add readme and a.py"'), t.cursor_line())
+            t.send("\x03", wait=0.3)
     t.close()
     subprocess.run([BIN, "stop", "-q"], env=env)
     print("\n".join("    | " + l for l in t.lines()[-8:]))

@@ -91,22 +91,19 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "enabled": "auto",  // on when the model works on this machine; or true, false
             // apple    Apple's on-device model (macOS 26+, nothing to download)
             // server   any Chat Completions server: Ollama, LM Studio, llama.cpp, ...  (url)
-            // command  any program: prompt on stdin, command line on stdout            (command)
+            // command  any program: prompt on stdin, message on stdout                 (command)
             "provider": "apple",
             "model": null,
             "url": null,
             "key_env": null,    // the NAME of the environment variable with an API key, never the key
             "command": null,
             "timeout": 8,       // seconds
-            // none | recent: the last 10 commands | session: everything run in this tab
-            // screen: that and what's on screen, where the terminal can tell us (tmux)
-            "context": "session",
+            "sees": null,       // "changes": they agreed that it gets their staged changes
         },
     })
 });
 
-/// A file from 0.2 or older in today's words: the closest of what there is now. Where that
-/// isn't clear, the AI gets to see less rather than more.
+/// A file from 0.2 or older in today's words: the closest of what there is now.
 fn today(mut over: Value) -> Value {
     if let Some(s) = over.get_mut("suggestions").and_then(Value::as_object_mut) {
         if let Some(Value::String(how)) = s.get("flicker") {
@@ -118,11 +115,6 @@ fn today(mut over: Value) -> Value {
             Some("esc-esc") => s.insert("dismiss".into(), json!("esc")),
             _ => None,
         };
-    }
-    if let Some(l) = over.get_mut("llm").and_then(Value::as_object_mut) {
-        if l.get("screen") == Some(&json!(true)) && l.get("context").map_or(true, |c| c == "session") {
-            l.insert("context".into(), json!("screen"));
-        }
     }
     over
 }
@@ -195,7 +187,7 @@ pub struct Llm {
     pub key_env: Option<String>,
     pub command: Option<String>,
     pub timeout: f64,
-    pub context: String,
+    pub sees: Option<String>,
 }
 
 impl Cfg {
@@ -222,7 +214,7 @@ impl Llm {
             key_env: text("key_env"),
             command: text("command"),
             timeout: v["timeout"].as_f64().or(DEFAULTS["llm"]["timeout"].as_f64()).unwrap_or(8.0).max(0.1),
-            context: text("context").unwrap_or_default(),
+            sees: text("sees"),
         }
     }
 }
@@ -261,9 +253,7 @@ mod tests {
             json!({"suggestions": {"dismiss": "esc", "list": "always"}}));
         assert_eq!(saved(r#"{"suggestions": {"flicker": "off", "dismiss": "left-left"}}"#), json!({"suggestions": {"flicker": false}}));
         assert_eq!(saved(r#"{"llm": {"screen": true, "threshold": 0.8, "wait_ms": 1, "timeout": 20}}"#),
-            json!({"llm": {"context": "screen", "timeout": 20}}));
-        // It saw the screen but not the commands: now it can't have one without the other.
-        assert_eq!(saved(r#"{"llm": {"screen": true, "context": "none", "threshold": 0.3}}"#), json!({"llm": {"context": "none"}}));
+            json!({"llm": {"timeout": 20}}));
         assert_eq!(saved(r#"{"suggestions": {"flicker": false}}"#), json!({"suggestions": {"flicker": false}}));
     }
 }

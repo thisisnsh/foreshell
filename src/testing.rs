@@ -45,7 +45,7 @@ pub fn fake_server() -> Fake {
     let f = Fake {
         url: format!("http://{}/v1", l.local_addr().unwrap()),
         seen: Default::default(),
-        answer: Arc::new(Mutex::new("tar -czf backup.tgz backup".into())),
+        answer: Arc::new(Mutex::new("Fixed the login redirect".into())),
         status: Arc::new(Mutex::new(200)),
     };
     let (seen, answer, status) = (f.seen.clone(), f.answer.clone(), f.status.clone());

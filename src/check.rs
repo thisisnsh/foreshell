@@ -135,6 +135,10 @@ fn check_ai(home: &Home) -> Row {
     if !lc.enabled {
         return row("AI", Level::Off, "off (optional)", &[]);
     }
+    if !providers::agreed(&lc) {
+        let text = "off, it writes commit messages now, so it would receive your staged changes";
+        return row("AI", Level::Off, text, &[("if that's fine", &format!("{me} settings ai on"))]);
+    }
     let text = match lc.provider.as_str() {
         "apple" => "Apple's model, on this Mac".into(),
         _ => providers::describe(&lc) + if providers::is_remote(&lc) { ", not on this computer" } else { "" },

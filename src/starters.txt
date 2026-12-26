@@ -4,6 +4,7 @@
 80 | git clone {login}:{user}/{repo}.git | cd {repo}
 80 | git clone {url} {dir} | cd {dir}
 45 | git init | git add .
+85 | git add ... | git commit -m "{ai: short summary of the main change, starting with a past tense verb like Added, Fixed, Removed or Changed, sentence case, specific, under 60 characters, no period}"
 85 | git add ... | git commit -m "{message}"
 15 | git add ... | git status
 35 | git commit ... | git push
