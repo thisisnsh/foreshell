@@ -6,23 +6,23 @@ class Foreshell < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.3.0/foreshell-aarch64-apple-darwin.tar.gz"
-      sha256 "41a3666b72c97a0f7d9feacde1ada97d1808e8e82b57236a402969c3ee3e6c3a"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.4.0/foreshell-aarch64-apple-darwin.tar.gz"
+      sha256 "95a0e97fa18e8dec7763547686e1d36fc5255f691489c7a118cd4508abb712b4"
     end
     on_intel do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.3.0/foreshell-x86_64-apple-darwin.tar.gz"
-      sha256 "c681fc99c000515581a9309a31827b49edd707cb786d6d2050de29f009622d47"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.4.0/foreshell-x86_64-apple-darwin.tar.gz"
+      sha256 "dd26f5c5536167dea35fd40deb95816b23dca5397c04dea37b779ae2c5927cc5"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.3.0/foreshell-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "ea1a35903317a471cbefb6357f507b3ebbc9a24bce2d7f6ae29ebb3766721cd6"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.4.0/foreshell-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "e1898cf3bbfe0ae6abec86f914d7e8cb676fc6c7782c517e8d6170c6c5cb7046"
     end
     on_intel do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.3.0/foreshell-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "80eaf774e415905336f2646b0f20ed0d4d6864ac21a751f4e1349181e14b9ae5"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.4.0/foreshell-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "7777c6cd951ffa8f5e2c04573af5cc09d2df16a794f889a7b1d7d36f8f5d8348"
     end
   end
 
@@ -43,6 +43,7 @@ class Foreshell < Formula
   test do
     assert_match version.to_s, shell_output("#{bin}/foreshell --version")
     ENV["FORESHELL_HOME"] = testpath/"fs"
+    mkdir "photos"
     assert_match "cd photos", shell_output("#{bin}/foreshell predict --after 'mkdir photos'")
   end
 end
