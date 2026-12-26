@@ -29,6 +29,10 @@ const ENDINGS: [(&str, &[&str]); 5] = [
     ("bash sh zsh", &["sh", "bash", "zsh"]),
     ("unzip", &["zip"]),
 ];
+pub fn endings(program: &str) -> &'static [&'static str] {
+    ENDINGS.iter().find(|e| e.0.split(' ').any(|p| p == program)).map_or(&[][..], |e| e.1)
+}
+
 /// Rarely what someone is looking for, so they go last.
 const MADE: [&str; 8] = ["node_modules", "target", "dist", "build", "vendor", "venv", "__pycache__", "coverage"];
 /// Options of ssh and scp with a value.
@@ -266,9 +270,10 @@ fn wanted(args: &[sp::Tok], word: &Word, cwd: &Path) -> Vec<(List, Kind)> {
             }
             lists
         }
+        "touch" if v.is_empty() => vec![], // wait for the start of a new name
         _ if FOLDERS.contains(&program) => if plain.is_empty() { path(true, false, &[]) } else { vec![] },
         _ => {
-            let endings = ENDINGS.iter().find(|e| e.0.split(' ').any(|p| p == program)).map_or(&[][..], |e| e.1);
+            let endings = endings(program);
             let first = plain.is_empty();
             if !endings.is_empty() && !first && to == 0 {
                 return vec![]; // for the script, and only it knows

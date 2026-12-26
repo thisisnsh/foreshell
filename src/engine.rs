@@ -149,15 +149,17 @@ fn history_tree(home: &Home, links: &Links, events: &[Event], usage: &[Usage]) -
     t
 }
 
-/// The engine as `foreshell eval` runs it: from nothing, without the AI, and without looking at
-/// folders, which have changed since.
+/// Replay without the AI or live folder checks. Optionally apply today's rules from the start.
 pub struct Replay(State);
 
 impl Replay {
-    pub fn new(home: &Home) -> Replay {
-        let links = Links::open(&home.dir().join("none"));
-        let tree = Tree::new(starters::follow_ups(home), vec![], vec![]);
-        Replay(State { tree, sessions: HashMap::new(), links, written: HashMap::new() })
+    pub fn new(home: &Home, with_taught: bool) -> Result<Replay, String> {
+        let links = if with_taught { Links::open(&home.links()) } else { Links::default() };
+        if let Some(error) = links.error {
+            return Err(error);
+        }
+        let tree = Tree::new(starters::follow_ups(home), links.items.clone(), links.removed.clone());
+        Ok(Replay(State { tree, sessions: HashMap::new(), links, written: HashMap::new() }))
     }
 }
 
@@ -746,6 +748,51 @@ mod tests {
     }
 
     // ---------------------------------------------------- what is suggested
+    #[test]
+    fn learned_paths_survive_reload_and_stay_in_their_tab() {
+        let d = Dir::new();
+        let cwd = d.path().to_str().unwrap();
+        for file in ["a", "b", "first tab", "second"] {
+            std::fs::write(d.path().join(file), "").unwrap();
+        }
+        let e = engine(&d, json!({}));
+        run(&e, "train", cwd, &["touch a", "cat a", "touch b", "cat b"]);
+        run(&e, "left", cwd, &["touch 'first tab'", "ls"]);
+        run(&e, "right", cwd, &["touch second", "ls"]);
+        for instance in [&e, &engine(&d, json!({}))] {
+            let guess = |sid| instance.predict(sid, "1", cwd, "cat ").0.top().unwrap();
+            assert_eq!(guess("left"), "cat 'first tab'");
+            assert_eq!(guess("right"), "cat second");
+            assert!(instance.predict("right", "2", cwd, "touch ").0.top().is_none());
+        }
+        let exported = crate::know::export(&d.home()).unwrap();
+        assert!(exported["learned"].as_array().unwrap().iter().any(|x|
+            x["when"] == "touch {file}" && x["then"] == "cat {file}"
+        ), "{exported}");
+    }
+
+    #[test]
+    fn replay_can_compare_the_same_history_with_and_without_current_rules() {
+        use crate::eval::Guess;
+        let d = Dir::new();
+        let mut mine = Links::open(&d.home().links());
+        mine.teach("make {target}", "echo built {target}", None).unwrap();
+        mine.prefer("make {target}", Some("echo preferred {target}")).unwrap();
+        mine.remove("mkdir {dir}", "cd {dir}").unwrap();
+        let first = |with_taught, prev: &str, typed| {
+            let before = [Event { cmd: prev.into(), ..Default::default() }];
+            Replay::new(&d.home(), with_taught).unwrap().first(&before, None, typed)
+        };
+        assert_eq!(first(false, "mkdir demo", "c").as_deref(), Some("cd demo"));
+        assert_ne!(first(true, "mkdir demo", "c").as_deref(), Some("cd demo"));
+        assert_ne!(first(false, "make demo", "e").as_deref(), Some("echo preferred demo"));
+        assert_eq!(first(true, "make demo", "e").as_deref(), Some("echo preferred demo"));
+        assert_eq!(first(true, "make demo", "echo b").as_deref(), Some("echo built demo"));
+        std::fs::write(d.home().links(), "invalid").unwrap();
+        assert!(Replay::new(&d.home(), true).is_err());
+        assert!(Replay::new(&d.home(), false).is_ok());
+    }
+
     #[test]
     fn something_is_offered_once_you_type_and_nothing_before() {
         let d = Dir::new();

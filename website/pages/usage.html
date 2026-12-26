@@ -28,6 +28,8 @@ foreshell stats</pre><button type="button">Copy</button></div>
 <p>The first two open menus in the terminal, where you can change settings, choose an AI model, and add, change or delete suggestions. For scripts, each setting and suggestion also has a command, below. <kbd>Tab</kbd> goes from one to the other. In suggestions, type to find a command and press <kbd>Enter</kbd> to change what follows it. The last one shows how much typing you've saved, and what to improve.</p></section>
 <section id="usage-suggestions"><h2>Suggestions</h2>
 <p>A suggestion says “after this command, offer that one”. foreshell learns them by itself, starting from common ones and your shell history, and you can add your own.</p>
+<p>If you often create a file and then read it, foreshell can learn <code>touch {file}</code> → <code>cat {file}</code>. After <code>touch notes</code>, it can offer <code>cat notes</code> even if you've never used that name. The name can carry over past a quick <code>ls</code> or <code>pwd</code> in the same tab. It keeps meaningful choices like <code>make test</code> and <code>npm run build</code> distinct. This works with AI off.</p>
+<p>For a new <code>rm</code> or <code>rmdir</code> target, automatic learning requires a repeated pattern. Type the verb and a space first. The target must be a single file or directory from the immediately preceding command, in the current directory, with no flags or wildcards. Symlinks are excluded.</p>
 <div class="code"><pre>foreshell suggestions
 foreshell teach
 foreshell teach 'mkdir {a}' 'cd {a}'
@@ -36,7 +38,7 @@ foreshell suggestions unprefer 'git add ...'
 foreshell teach 'cp {from} {to}' 'diff {from} {to}'
 
 # delete one
-foreshell suggestions remove 'git add ...' 'git push'</pre><button type="button">Copy</button></div>
+foreshell suggestions remove 'git add ...' 'git status'</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Write</th><th>To match</th></tr></thead><tbody>
 <tr><td class="m">{a}</td><td>One argument. Use any name you like.</td></tr><tr><td class="m">{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td class="m">{files...}</td><td>One or more arguments</td></tr><tr><td class="m">...</td><td>Anything or nothing, in the first command only</td></tr><tr><td class="m">{message}</td><td>A commit message made from the names of your staged files, in the second command only. With nothing staged, you get the command up to there.</td></tr><tr><td class="m">{ai: short, past tense}</td><td>A commit message that the AI writes from your staged changes, and how you want it. In the message of a <code>git commit</code> only.</td></tr></tbody></table>
 <p>Run <code>foreshell teach</code> to open a form, or press <kbd>+</kbd> inside a group. Use <kbd>e</kbd> to edit a suggestion. A new suggestion gets a head start and keeps learning from what you run.</p>
@@ -46,6 +48,11 @@ foreshell suggestions remove 'git add ...' 'git push'</pre><button type="button"
 <section id="usage-pick"><h2>How it picks one</h2>
 <p>foreshell combines recent habits with what usually comes after your last few commands. A pattern seen only once has little influence. Your current tab, folder, package and repository matter, along with whether the last command succeeded.</p>
 <p>Choosing another option or dismissing a suggestion helps next time. When several choices share a beginning, you might see just that part, like <code>npm run</code>.</p></section>
+<section id="usage-retrain"><h2>Retrain with an agent</h2>
+<p>When your habits change, check <code>foreshell stats</code> for commands you still type by hand. You can ask a coding agent you trust with local files to look for gaps and teach new patterns.</p>
+<div class="code"><pre class="wrap">Follow the training steps at https://foreshell.dev/llms.txt on my existing install. Look for recent patterns I still type by hand. Work locally and never run or share my history. Keep my preferences and removals. Use foreshell teach with templates only for new gaps. Compare the same foreshell predict checks before and after, report any regressions and remind me how to use foreshell report.</pre><button type="button">Copy</button></div>
+<p>The comparison counts how often the expected command came first on the examples tested. Check <code>foreshell stats</code> after a few days to see how much typing you've actually saved.</p>
+<p>With at least 50 recorded commands, <code>foreshell eval</code> replays your history and scores the newest 20% by default. Add <code>--with-taught</code> to include your current rules throughout the replay. That can overstate gains if you learned the rules from those same commands.</p></section>
 <section id="usage-move"><h2>Export and import suggestions</h2>
 <div class="code"><pre>foreshell suggestions export my-suggestions.json
 foreshell suggestions import my-suggestions.json</pre><button type="button">Copy</button></div>
@@ -79,4 +86,7 @@ foreshell settings ai off</pre><button type="button">Copy</button></div>
 <p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
-<tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell teach</td><td>Teach a follow-up</td></tr><tr><td class="m">foreshell update [VERSION]</td><td>Install the latest or a specific version</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>
+<tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell teach</td><td>Teach a follow-up</td></tr><tr><td class="m">foreshell update [VERSION]</td><td>Install the latest or a specific version</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr>
+<tr><td class="m">foreshell eval [--with-taught]</td><td>Replays history to measure suggestions, optionally including your rules</td></tr>
+<tr><td class="m">foreshell report [TITLE]</td><td>Opens a <a href="help.html#help-bug">GitHub bug report</a> for you to review</td></tr>
+<tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

@@ -2,6 +2,8 @@
 //!
 //! Each score says how often the second command follows the first, for people in general. The
 //! likeliest are worth two uses, so habits soon pass them. Nothing destructive belongs in either.
+//! Reuse names from the command when possible. Leave personal choices like editors, file names
+//! and push destinations for the person's history or completions in the current folder.
 use crate::config::Home;
 use crate::links::{self, Links};
 use crate::shellparse::{self, bare};
@@ -130,7 +132,11 @@ mod tests {
         assert!(all.len() == FOLLOW_UPS.len() + 1 && all[0].uses == 5.0 && all.last().unwrap().uses == 10.0);
         for (prev, want) in [
             ("chmod +x ./run.sh", "./run.sh"), ("chmod +x run.sh", "./run.sh"), ("chmod +x /usr/local/bin/x.sh", ""),
-            ("tar -xzvf app.tar.gz", "cd app"), ("git tag -a v1.2 -m 'one two'", "git push origin v1.2"),
+            ("tar -xzvf app.tar.gz", "cd app"), ("git tag -a v1.2 -m 'one two'", "git show v1.2"),
+            ("git remote add fork https://example.com/my/app", "git remote get-url fork"),
+            ("gh repo create team/app --private --clone", "cd app"),
+            ("ssh-keygen -t ed25519 -f 'my key' -C example", "cat 'my key'.pub"),
+            ("python3 -m venv 'my env'", "source 'my env'/bin/activate"),
             ("conda create -n ml python=3.12", "conda activate ml"), ("docker run -d --name web -p 80:80 nginx", "docker logs -f web"),
             ("npx create-next-app@latest shop --ts", "cd shop"), ("kubectl rollout restart deployment api", "kubectl rollout status deployment api"),
             ("git checkout main", "git pull"), ("git clone https://github.com/me/app.git", "cd app"),
@@ -138,6 +144,18 @@ mod tests {
             let got: Vec<_> = all.iter().filter_map(|t| suggest(&t.when, &t.then, prev, &mut || None)).collect();
             assert!(if want.is_empty() { got.is_empty() } else { got.iter().any(|c| c == want) }, "{prev}: {got:?}");
         }
+    }
+
+    #[test]
+    fn personal_choices_are_left_to_history() {
+        let after = |prev: &str| FOLLOW_UPS.iter().filter_map(|f| suggest(&f.when, &f.then, prev, &mut || None)).collect::<Vec<_>>();
+        assert!(after("touch notes.txt").is_empty());
+        assert!(after("ssh-keygen -t ed25519").is_empty());
+        for prev in ["git switch -c feature", "git tag v2", "git remote add fork url"] {
+            assert!(!after(prev).iter().any(|c| c.starts_with("git push ")), "{prev}");
+        }
+        assert!(BARE.iter().any(|c| c == "pip install -r"));
+        assert!(!BARE.iter().any(|c| c.starts_with("pip install -r ") || c.starts_with("source ~/")));
     }
 
     #[test]

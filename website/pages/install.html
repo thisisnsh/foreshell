@@ -18,9 +18,10 @@
 <ul><li>macOS or Linux</li><li>zsh 5.3 or newer, or bash 3.2 or newer</li></ul>
 <p>Nothing else. foreshell is a single program.</p>
 <p>It works in any terminal app, including Terminal, iTerm2, Ghostty, Alacritty, kitty and the one in VS Code. To use it over SSH, install it on the machine you connect to.</p></section>
-<section id="install-agent"><h2>Let your coding agent do it</h2>
-<p>Paste this into Claude Code, Codex, Cursor or another agent that can run commands:</p>
-<div class="code"><pre class="wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell and fix anything it reports.</pre><button type="button">Copy</button></div></section>
+<section id="install-agent"><h2>Install and train with an agent</h2>
+<p>foreshell learns on its own. A coding agent can look for patterns it still misses and teach a few extra suggestions. Paste this into Claude Code, Codex, Cursor or another agent you trust with local files.</p>
+<div class="code"><pre class="wrap">{{agent}}</pre><button type="button">Copy</button></div>
+<p>The <a href="llms.txt">training steps</a> ask the agent to filter history locally and count how often the right command comes first on the same examples before and after. Already installed? <a href="usage.html#usage-retrain">Use the retraining prompt</a>.</p></section>
 <section id="install-changes"><h2>What the installer does</h2>
 <ol><li>Puts the program in <code>~/.foreshell/bin</code>, with a link to it in <code>~/.local/bin</code>. Homebrew keeps it in its own folder instead.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Starts a small background process that answers your shell.</li></ol>
 <p>It also reads your shell history, to know what you usually run. To leave the history alone, install with Homebrew and run <code>foreshell install --no-import</code>.</p>

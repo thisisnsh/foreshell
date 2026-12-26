@@ -8,13 +8,18 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const FILES: [&str; 8] = ["cd", "source", "cat", "vim", "open", "python3", "base64", "rm"];
+const FILES: &[&str] = &["cd", "source", "cat", "bat", "less", "more", "head", "tail", "wc", "vim", "open", "python3", "base64", "rm", "rmdir"];
+const READERS: &[&str] = &["cat", "bat", "less", "more", "head", "tail", "wc"];
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Probe { Any, Directory, File, RemoveFile, RemoveDir }
+
 /// Files can come and go without a command being run.
 const FRESH: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 pub struct Here {
-    known: HashMap<String, HashMap<String, bool>>, // folder, command
+    known: HashMap<String, HashMap<(String, Probe), bool>>, // folder, command
     scripts: HashMap<String, Option<HashSet<String>>>,
     names: Lists,
     at: Option<Instant>,
@@ -25,7 +30,7 @@ pub struct Here {
 #[derive(Default)]
 pub struct Checks {
     scripts: bool,
-    paths: HashSet<(String, bool)>,
+    paths: HashSet<(String, Probe)>,
     names: HashSet<List>,
 }
 
@@ -34,8 +39,9 @@ impl Checks {
         let mut here = Here::default();
         if self.scripts { here.scripts.insert(folder.into(), scripts(folder)); }
         let known = here.known.entry(folder.into()).or_default();
-        for (path, directory) in self.paths {
-            known.insert(format!("{directory}:{path}"), exists(folder, &path, directory));
+        for (path, probe) in self.paths {
+            let ok = exists(folder, &path, probe);
+            known.insert((path, probe), ok);
         }
         here.names = self.names.into_iter().map(|l| (l.clone(), l.read())).collect();
         here
@@ -48,16 +54,19 @@ fn target(cmd: &str) -> Option<(String, usize)> {
     if !FILES.contains(&cmd.split_whitespace().next()?) { return None; }
     let toks = sp::lex(cmd);
     let program = toks.first().filter(|t| !t.op && FILES.contains(&t.value.as_str()))?.value.as_str();
+    let mut skip = false;
     for t in &toks[1..] {
+        if std::mem::take(&mut skip) { continue; }
         match t.value.as_str() {
             "<" if t.op => continue,
             _ if t.op => return None, // `cat > new.txt`, `cat | …`
             "-m" | "-c" if program == "python3" => return None,
+            "-n" | "-c" if matches!(program, "head" | "tail") => skip = true,
             "-" => return None,
             v if v.starts_with('-') => continue,
             v => {
                 let unclear = v.contains("://") || v.contains(['$', '`', '?', '[', '{']) || (v.starts_with('~') && !(v == "~" || v.starts_with("~/")));
-                let file = program == "cd" || v.contains(['.', '/']);
+                let file = matches!(program, "cd" | "rm" | "rmdir") || READERS.contains(&program) || v.contains(['.', '/']);
                 return (file && !unclear).then(|| (v.to_owned(), t.start));
             }
         }
@@ -65,7 +74,7 @@ fn target(cmd: &str) -> Option<(String, usize)> {
     None
 }
 
-fn exists(folder: &str, path: &str, directory: bool) -> bool {
+fn exists(folder: &str, path: &str, probe: Probe) -> bool {
     let full = match path.strip_prefix('~') {
         Some(rest) => util::home_dir().join(rest.trim_start_matches('/')),
         None => Path::new(folder).join(path),
@@ -76,7 +85,10 @@ fn exists(folder: &str, path: &str, directory: bool) -> bool {
             d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).any(|n| n.len() >= a.len() + b.len() && n.starts_with(a) && n.ends_with(b))
         }),
         _ if path.contains('*') => true,
-        _ if directory => full.is_dir(),
+        _ if probe == Probe::Directory => full.is_dir(),
+        _ if probe == Probe::File => full.is_file(),
+        _ if probe == Probe::RemoveFile => full.symlink_metadata().is_ok_and(|m| m.is_file()),
+        _ if probe == Probe::RemoveDir => full.symlink_metadata().is_ok_and(|m| m.is_dir()),
         _ => full.exists(),
     }
 }
@@ -208,21 +220,36 @@ impl Here {
             return script.starts_with('-') || all.map_or(true, |a| a.contains(script)); // can't read it: no telling
         }
         let Some((path, _)) = target(cmd) else { return true };
+        let probe = match cmd.split_whitespace().next() {
+            Some("cd" | "rmdir") => Probe::Directory,
+            Some(p) if READERS.contains(&p) => Probe::File,
+            _ => Probe::Any,
+        };
+        self.check(folder, path, probe)
+    }
+
+    /// Check the actual entry, not the destination of a symlink.
+    pub fn removable(&mut self, folder: &str, path: String, dir: bool) -> bool {
+        if !folder.starts_with('/') { return false; }
+        self.refresh();
+        self.check(folder, path, if dir { Probe::RemoveDir } else { Probe::RemoveFile })
+    }
+
+    fn check(&mut self, folder: &str, path: String, probe: Probe) -> bool {
         let known = self.known.entry(folder.to_owned()).or_default();
-        let directory = cmd.starts_with("cd ");
-        let key = format!("{directory}:{path}");
+        let key = (path, probe);
         if let Some(todo) = &mut self.pending {
             if !known.contains_key(&key) {
-                todo.paths.insert((path, directory));
+                todo.paths.insert(key);
                 return true;
             }
         }
-        *known.entry(key).or_insert_with(|| exists(folder, &path, directory))
+        *known.entry(key).or_insert_with_key(|(path, probe)| exists(folder, path, *probe))
     }
 
     /// The part before the file, to offer when the file isn't here: `base64 -i`
     pub fn start<'a>(&self, cmd: &'a str) -> Option<&'a str> {
-        let (_, at) = target(cmd).filter(|_| !cmd.starts_with("cd ") && !cmd.starts_with("rm "))?;
+        let (_, at) = target(cmd).filter(|_| !cmd.starts_with("cd ") && !cmd.starts_with("rm ") && !cmd.starts_with("rmdir "))?;
         Some(cmd[..at].trim_end())
     }
 }

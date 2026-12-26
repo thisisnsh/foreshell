@@ -23,6 +23,10 @@ NEXT = {"install": "Next: install foreshell", HUB: "Next: compare the tools", "u
 GITHUB = "https://github.com/thisisnsh/foreshell"
 INSTALL = "curl -fsSL https://foreshell.dev/install.sh | sh"
 BREW = f"brew tap thisisnsh/foreshell {GITHUB}\nbrew install thisisnsh/foreshell/foreshell\nforeshell install"
+AGENT = ("Read https://foreshell.dev/llms.txt. Show me what will change, then install and check foreshell. "
+         "Follow the training steps to find repeated patterns in my history locally. Never run or share "
+         "my history. Use foreshell teach with templates for missed patterns. Compare the same foreshell predict checks "
+         "before and after. Show me the results, keys, basic commands and how to report a bug.")
 
 # 16x16 pixel picture: '#' solid, '+' ghost
 ART = {
@@ -108,6 +112,7 @@ def load(name):
     src = (HERE / "pages" / f"{name}.html").read_text()
     meta = dict(re.findall(r"<!-- (\w+): (.*?) -->\n", src))
     body = re.sub(r"<!-- \w+: .*? -->\n", "", src).replace("{{install}}", INSTALL).replace("{{brew}}", BREW)
+    body = body.replace("{{agent}}", html.escape(AGENT))
     body = body.replace("{{guides}}", "<ul>" + "".join(f'<li><a href="{g}.html">{t}</a></li>' for g, t in GUIDES.items() if g != name) + "</ul>")
     if "head" in meta:
         h, p = (s.strip() for s in meta["head"].split(" | "))

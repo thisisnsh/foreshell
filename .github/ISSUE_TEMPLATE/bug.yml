@@ -1,0 +1,35 @@
+name: Bug report
+description: Tell us what went wrong with foreshell.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This issue will be public. Use made-up filenames and commands that reproduce
+        the problem. Keep your history, private paths, tokens and other secrets out.
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What happened?
+      description: What did you expect to happen instead?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+      description: Include the commands you typed and the keys you pressed, if you can.
+  - type: input
+    id: shell
+    attributes:
+      label: Shell and terminal
+      placeholder: zsh in iTerm2
+  - type: input
+    id: release
+    attributes:
+      label: foreshell version
+      description: Run `foreshell --version` to check.
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      placeholder: Linux x86_64

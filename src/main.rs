@@ -11,12 +11,14 @@ mod menu;
 mod msggen;
 mod names;
 mod providers;
+mod report;
 mod settings;
 mod setup;
 mod shellparse;
 mod starters;
 mod stats;
 mod store;
+mod templates;
 #[cfg(test)]
 mod testing;
 mod tree;
@@ -150,11 +152,22 @@ enum Cmd {
     },
     /// Delete every recorded command that contains TEXT
     Forget { text: String },
-    /// Measure how often it's right, on your own recent history. For working on foreshell
-    #[command(hide = true)]
+    /// Open a GitHub bug report for you to review and submit
+    Report {
+        /// Optional public title. The link also includes the foreshell version, OS and architecture
+        title: Option<String>,
+        /// Print the link without opening a browser
+        #[arg(long)]
+        print: bool,
+    },
+    /// Measure prediction accuracy by replaying your recent history
     Eval {
+        /// Fraction of history to score, from 0.01 to 0.9
         #[arg(long, default_value_t = 0.2)]
         holdout: f64,
+        /// Apply today's taught suggestions, preferences and removals throughout the replay
+        #[arg(long)]
+        with_taught: bool,
     },
     /// Start the background process. The shell does this by itself
     #[command(hide = true)]
@@ -312,6 +325,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
         ("predict", "what it would suggest, and why"),
         ("stats", "keystrokes saved, and what you use most"),
         ("forget TEXT", "delete recorded commands with that text"),
+        ("report", "open a bug report on GitHub"),
         ("uninstall", "remove it"),
     ] {
         say!("    foreshell {cmd:<14}{}", c("2", what));
@@ -355,7 +369,7 @@ fn uninstall(home: &Home, purge: bool) -> Done {
 }
 
 // ----------------------------------------------------------------- measuring
-fn eval(home: &Home, holdout: f64) -> Done {
+fn eval(home: &Home, holdout: f64, with_taught: bool) -> Done {
     let events = Store::open(&home.db())?.all()?;
     if events.len() < 50 {
         return oops("this needs at least 50 commands of history");
@@ -363,8 +377,12 @@ fn eval(home: &Home, holdout: f64) -> Done {
     if !(0.01..=0.9).contains(&holdout) {
         return oops("--holdout is a share from 0.01 to 0.9");
     }
-    step(&format!("replaying {} commands, scoring the newest {:.0}% as unseen", util::commas(events.len() as i64), holdout * 100.0));
-    let mut now = engine::Replay::new(home);
+    let mut now = engine::Replay::new(home, with_taught)?;
+    let mode = if with_taught { "with your current suggestions, preferences and removals" } else { "as unseen" };
+    step(&format!("replaying {} commands, scoring the newest {:.0}% {mode}", util::commas(events.len() as i64), holdout * 100.0));
+    if with_taught {
+        say!("  Rules based on these commands can make the score optimistic.");
+    }
     for (k, v) in eval::evaluate(&events, holdout, &mut now) {
         let v = if k.ends_with('%') { format!("{v:.1}") } else { v.to_string() };
         say!("  {k:<50} {v:>6}");
@@ -674,7 +692,18 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after, "wait": 8}))
         }
         Cmd::Forget { text } => forget(home, &text),
-        Cmd::Eval { holdout } => eval(home, holdout),
+        Cmd::Report { title, print } => {
+            let url = report::issue_url(title.as_deref());
+            if print {
+                say!("{url}");
+            } else if report::open(&url) {
+                say!("Review and submit the bug report on GitHub. Leave out any private details.");
+            } else {
+                say!("Couldn't open a browser. Open this link to report the bug on GitHub.\n{url}");
+            }
+            Ok(0)
+        }
+        Cmd::Eval { holdout, with_taught } => eval(home, holdout, with_taught),
         Cmd::Start { quiet } => started(quiet),
         Cmd::Stop { quiet } => {
             daemon::stop(home);
@@ -773,6 +802,6 @@ mod tests {
     #[test]
     fn the_help_has_what_people_need_and_no_more() {
         let shown: Vec<_> = Cli::command().get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name().to_owned()).collect();
-        assert_eq!(shown, ["install", "uninstall", "settings", "update", "version", "teach", "suggestions", "stats", "predict", "forget"]);
+        assert_eq!(shown, ["install", "uninstall", "settings", "update", "version", "teach", "suggestions", "stats", "predict", "forget", "report", "eval"]);
     }
 }

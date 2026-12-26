@@ -4,7 +4,7 @@
 use crate::links::{self, Link};
 use crate::starters::{self, Follow};
 use crate::store::is_usable;
-use crate::{here::Here, providers, shellparse as sp};
+use crate::{here::Here, providers, shellparse as sp, templates};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
@@ -13,6 +13,8 @@ use std::ops::Bound;
 const HERE: f64 = 3.0;
 /// About twice lately. Once could be chance.
 const TWICE: f64 = 1.5;
+/// Two imported observations of a shared argument, allowing for decay.
+const REUSED: f64 = 1.45;
 /// Evidence a sparse sequence borrows from its parent.
 const PRIOR: f64 = 4.0;
 pub const LIMIT: usize = 40;
@@ -187,6 +189,15 @@ struct Row {
     cmd: String,
     count: f64,
     from: Option<usize>, // the common follow-up it is
+    pattern: Option<u32>, // the actual learned slots for display and export
+    bound: f64, // observations that reused an operand, excluding starter weights
+}
+
+struct Prepared {
+    before: Vec<String>,
+    ai: bool,
+    changes: Changes,
+    follows: HashMap<String, Row>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -217,7 +228,8 @@ pub struct Tree {
     warm: HashMap<String, Warm>,
     prefix: String,
     matching: Vec<u32>,
-    prepared: Option<(String, bool, Changes, HashMap<String, f64>)>,
+    prepared: Option<Prepared>,
+    fresh: HashMap<u32, usize>, // only recall literal destinations once typing the name
     cmds: Names,
     kinds: Names,
     patterns: Names,
@@ -242,8 +254,13 @@ pub struct Tree {
     pub ai: bool,
 }
 
-/// The same kind of command: the program, its sub-command and its flags, but not its arguments.
-pub fn kind(cmd: &str) -> String {
+/// Keep positions and fixed arguments when binding values from this command.
+fn kind(cmd: &str) -> String {
+    templates::shape(cmd, &sp::lex(cmd)).map_or_else(|| action(cmd), |s| s.when)
+}
+
+/// Older commands only supply context. Both `git add .` and `git add src` are staging.
+fn action(cmd: &str) -> String {
     let mut k = sp::head(cmd);
     for t in sp::lex(cmd).iter().filter(|t| t.op || t.value.starts_with('-')) {
         k.push(' ');
@@ -299,14 +316,13 @@ impl Tree {
         }
         let cmd = sp::bare(cmd);
         self.n += 1;
-        let (n, id) = (self.n, self.cmds.id(&cmd));
-        if self.runs.len() < id as usize {
-            self.know(&cmd);
-        }
-        if self.runs[id as usize - 1] == 0 {
-            self.sorted.insert(cmd.clone(), id);
-        }
-        self.runs[id as usize - 1] += 1;
+        let n = self.n;
+        let raw = self.record(&cmd);
+        let tokens = sp::lex(&cmd);
+        let id = if let Some(start) = templates::shape(&cmd, &tokens).and_then(|s| s.start(&cmd, &tokens)) {
+            self.fresh.insert(raw, start.len() + 1);
+            self.record(start)
+        } else { raw };
         self.prefix.clear();
         self.prepared = None;
         self.warm.clear();
@@ -324,25 +340,45 @@ impl Tree {
         if self.runs.len() < last as usize {
             self.know(before.last().unwrap()); // it ran, but it isn't something to suggest
         }
-        let kinds: Vec<u32> = before.iter().rev().skip(1).take(2).map(|c| self.kinds.id(&kind(c))).collect();
-        for depth in 0..=kinds.len() {
-            let mut b = Branch { last, before: [0; 2], folder: 0 };
-            b.before[..depth].copy_from_slice(&kinds[..depth]);
-            for folder in [Some(0), folder].into_iter().flatten() {
-                self.branches.entry(Branch { folder, ..b }).or_default().weighted(id, HALF, n, weight);
-            }
-        }
+        let mut bridged = false;
         if let Some(prev) = before.last() {
-            let pattern = self.patterns.id(&sp::abstracted(&cmd, prev));
-            let kind = self.kinds.id(&kind(prev));
-            if let Some(exit) = exit {
+            // Prefer the immediate predecessor. Look past a brief inspection
+            // only when the follow-up actually reused the earlier operand.
+            let mut pattern = sp::abstracted(&cmd, prev);
+            let mut source = prev.as_str();
+            if !pattern.contains(sp::SLOT) {
+                if let Some(earlier) = templates::recent(&before) {
+                    let alternative = sp::abstracted(&cmd, earlier);
+                    if alternative.contains(sp::SLOT) && !self.risky[raw as usize - 1] {
+                        pattern = alternative;
+                        source = earlier;
+                        bridged = true;
+                    }
+                }
+            }
+            let kind = self.kinds.id(&kind(source));
+            // Success/failure should never cast a second vote for a stale path.
+            if let Some(exit) = exit.filter(|_| !pattern.contains(sp::SLOT)) {
                 self.outcomes.entry((kind, exit == 0)).or_default().add(id, HALF, n);
             }
+            let pattern = self.patterns.id(&pattern);
             let k = self.after.entry(kind).or_default();
             k.uses.weighted(pattern, HALF, n, weight);
-            k.example.clone_from(prev);
-            for (i, _) in self.removed.iter().enumerate().filter(|(_, x)| ts > x.ts && applies(x, prev)) {
+            k.example = source.to_owned();
+            for (i, _) in self.removed.iter().enumerate().filter(|(_, x)| ts > x.ts && applies(x, source)) {
                 *self.again.entry((i, pattern)).or_default() += 1;
+            }
+        }
+        // A name carried across an inspection belongs to the earlier
+        // command. Don't teach a literal shortcut after every subsequent ls.
+        if !bridged {
+            let kinds: Vec<u32> = before.iter().rev().skip(1).take(2).map(|c| self.kinds.id(&action(c))).collect();
+            for depth in 0..=kinds.len() {
+                let mut b = Branch { last, before: [0; 2], folder: 0 };
+                b.before[..depth].copy_from_slice(&kinds[..depth]);
+                for folder in [Some(0), folder].into_iter().flatten() {
+                    self.branches.entry(Branch { folder, ..b }).or_default().weighted(id, HALF, n, weight);
+                }
             }
         }
         self.recent.add(id, RECENT.0, n);
@@ -369,6 +405,15 @@ impl Tree {
         }
     }
 
+    fn record(&mut self, cmd: &str) -> u32 {
+        let id = self.cmds.id(cmd);
+        if self.runs.len() < id as usize { self.know(cmd); }
+        let runs = &mut self.runs[id as usize - 1];
+        if *runs == 0 { self.sorted.insert(cmd.to_owned(), id); }
+        *runs += 1;
+        id
+    }
+
     fn know(&mut self, cmd: &str) {
         self.runs.push(0);
         self.risky.push(providers::is_destructive(cmd));
@@ -378,7 +423,12 @@ impl Tree {
         let k = prev.map_or(0, |p| self.kinds.id(&kind(&sp::bare(p))));
         if !is_usable(cmd) { return; }
         self.warm.clear();
-        let value = self.feedback.entry(k).or_default().entry(sp::bare(cmd)).or_insert((0.0, self.n));
+        let mut key = sp::bare(cmd);
+        if let Some(p) = prev {
+            let pattern = sp::abstracted(&key, &sp::bare(p));
+            if pattern.contains(sp::SLOT) { key = pattern; }
+        }
+        let value = self.feedback.entry(k).or_default().entry(key).or_insert((0.0, self.n));
         *value = ((value.0 * fade(self.n - value.1, 40.0) + amount).clamp(-2.5, 2.5), self.n);
     }
 
@@ -392,9 +442,14 @@ impl Tree {
             for id in ids {
                 let Some(cmd) = sp::instantiate(self.patterns.text(id), prev) else { continue };
                 let count = k.uses.get(id, HALF);
+                let bound = if self.patterns.text(id).contains(sp::SLOT) { count } else { 0.0 };
                 match rows.iter_mut().find(|r| r.cmd == cmd) {
-                    Some(r) => r.count += count,
-                    None => rows.push(Row { cmd, count, from: None }),
+                    Some(r) => {
+                        if bound > 0.0 { r.pattern = Some(id); }
+                        r.count += count;
+                        r.bound += bound;
+                    }
+                    None => rows.push(Row { cmd, count, from: None, pattern: Some(id), bound }),
                 }
             }
         }
@@ -406,7 +461,7 @@ impl Tree {
                     let had = r.from.map_or(0.0, |i| self.common[i].uses);
                     (r.count, r.from) = (r.count + (count - had).max(0.0), r.from.or(Some(i)));
                 }
-                None => rows.push(Row { cmd, count, from: Some(i) }),
+                None => rows.push(Row { cmd, count, from: Some(i), pattern: None, bound: 0.0 }),
             }
         }
         rows
@@ -418,7 +473,7 @@ impl Tree {
         let program = |when: &str| prev.strip_prefix(when.split(' ').next().unwrap_or("")).is_some_and(|r| r.is_empty() || r.starts_with(' '));
         let fit = |(i, f): (usize, &Follow)| {
             let cmd = links::suggest(&f.when, &f.then, prev, &mut || Some("m".into())).filter(|_| program(&f.when))?;
-            Some((i, sp::bare(&cmd)))
+            templates::suitable(&cmd).then(|| (i, sp::bare(&cmd)))
         };
         let all: Vec<_> = self.common.iter().enumerate().filter(|(_, f)| program(&f.when) && self.usable(&f.then)).filter_map(fit).collect();
         let closer = |a: usize, b: usize| a != b && self.common[a].then == self.common[b].then && self.common[a].when.len() > self.common[b].when.len();
@@ -553,13 +608,21 @@ impl Tree {
         }
         let before: Vec<String> = before.iter().map(|c| sp::bare(c)).collect();
         let prev = before.last().map(String::as_str);
-        let key = prev.unwrap_or("");
-        if !self.prepared.as_ref().is_some_and(|(p, ai, ..)| p == key && *ai == self.ai) {
-            let ch = prev.map_or_else(Changes::default, |p| self.changes(p));
-            let rows = prev.map_or_else(Vec::new, |p| self.after_kind(p));
-            self.prepared = Some((key.to_owned(), self.ai, ch, rows.into_iter().map(|r| (r.cmd, r.count)).collect()));
+        if !self.prepared.as_ref().is_some_and(|p| p.before == before && p.ai == self.ai) {
+            let changes = prev.map_or_else(Changes::default, |p| self.changes(p));
+            let mut follows: HashMap<_, _> = prev.map_or_else(Vec::new, |p| self.after_kind(p))
+                .into_iter().filter(|r| r.bound == 0.0 || templates::suitable(&r.cmd)).map(|r| (r.cmd.clone(), r)).collect();
+            if let Some(earlier) = templates::recent(&before) {
+                let past = self.changes(earlier);
+                for mut r in self.after_kind(earlier) {
+                    if r.bound == 0.0 || !templates::suitable(&r.cmd) || past.gone(&r.cmd) || providers::is_destructive(&r.cmd) { continue; }
+                    r.count = past.count(&r.cmd, r.bound) * 0.75;
+                    follows.entry(r.cmd.clone()).or_insert(r);
+                }
+            }
+            self.prepared = Some(Prepared { before: before.clone(), ai: self.ai, changes, follows });
         }
-        let (_, _, ch, follows) = self.prepared.as_ref().unwrap();
+        let Prepared { changes: ch, follows, .. } = self.prepared.as_ref().unwrap();
         let roots = if let Some(f) = folder.filter(|_| self.here.is_some()) {
             self.scopes.entry(f.to_owned()).or_insert_with(|| crate::here::roots(f)).clone()
         } else { [None, None] };
@@ -584,7 +647,7 @@ impl Tree {
         self.prefix.push_str(from);
         for id in &self.matching {
             let cmd = self.cmds.text(*id);
-            if !fits(cmd) { continue; }
+            if !fits(cmd) || self.fresh.get(id).is_some_and(|start| typed.len() <= *start) { continue; }
             have.insert(cmd.to_owned());
             items.push(Item { cmd: cmd.to_owned(), id: Some(*id), runs: self.runs[*id as usize - 1], common: None, score: 0.0, step: Step::Rest, count: [0.0; 6] });
         }
@@ -610,17 +673,22 @@ impl Tree {
                 }
             }
         }
-        let risky = |x: &Item| {
-            let is = || x.id.map_or_else(|| providers::is_destructive(&x.cmd), |id| self.risky[id as usize - 1]);
-            x.runs < 2 && !ch.set.contains_key(&x.cmd) && is()
-        };
-        items.retain(|x| !ch.gone(&x.cmd) && !risky(x));
+        let failed = signals.exit.is_some_and(|e| e != 0);
+        items.retain(|x| {
+            if ch.gone(&x.cmd) { return false; }
+            if x.runs >= 2 || ch.set.contains_key(&x.cmd) { return true; }
+            let risky = x.id.map_or_else(|| providers::is_destructive(&x.cmd), |id| self.risky[id as usize - 1]);
+            if !risky { return true; }
+            if failed || !follows.get(&x.cmd).is_some_and(|r| r.bound >= REUSED) { return false; }
+            let Some((path, dir)) = prev.and_then(|p| templates::removal(p, &x.cmd, typed)) else { return false; };
+            self.here.as_mut().is_some_and(|h| h.removable(folder.unwrap_or_default(), path, dir))
+        });
 
         // 2. What works here
         let mut starts: BTreeMap<String, u32> = BTreeMap::new();
         if let (Some(h), Some(folder)) = (&mut self.here, folder) {
             items.retain(|x| {
-                if there.contains_key(&x.cmd) {
+                if there.contains_key(&x.cmd) && !follows.contains_key(&x.cmd) {
                     return true;
                 }
                 if x.runs == 0 && x.common.is_some() && x.cmd.starts_with("make ") && !h.makes(folder, &x.cmd) {
@@ -640,7 +708,7 @@ impl Tree {
 
         // 3. How often each one ran, at each step
         let folder = folder.and_then(|f| self.folders.find(f));
-        let kinds: Vec<Option<u32>> = before.iter().rev().skip(1).take(2).map(|c| self.kinds.find(&kind(c))).collect();
+        let kinds: Vec<Option<u32>> = before.iter().rev().skip(1).take(2).map(|c| self.kinds.find(&action(c))).collect();
         let last = prev.map_or(Some(0), |p| self.cmds.find(p));
         let uses = |depth: usize, folder: u32| -> Option<&Uses> {
             let mut b = Branch { last: last?, before: [0; 2], folder };
@@ -664,7 +732,7 @@ impl Tree {
                     ch.count(&x.cmd, count)
                 } else { count };
             }
-            let after = follows.get(&x.cmd).copied().unwrap_or_default();
+            let after = follows.get(&x.cmd).map_or(0.0, |r| r.count);
             x.count[3] = if prev.is_some() { ch.count(&x.cmd, after) } else { 0.0 };
             let lately = x.id.map_or(0.0, |id| self.recent.get(id, RECENT.0) * RECENT.1 + self.habit.get(id, HABIT));
             let here = get(mine);
@@ -695,13 +763,15 @@ impl Tree {
             for (sum, n) in totals.iter_mut().zip(x.count) { *sum += n; }
         }
         let cold = !items.iter().any(|x| x.runs >= 2);
-        let failed = signals.exit.is_some_and(|e| e != 0);
+        // Seeing the same value on both sides is stronger evidence than
+        // mere adjacency. Two imported observations weigh just under 1.5.
+        let carried = items.iter().any(|x| follows.get(&x.cmd).is_some_and(|r| r.bound >= REUSED));
         let previous = prev.map(sp::head).unwrap_or_default();
         for x in &mut items {
             let mut p = x.count[4] / totals[4].max(1e-12);
             if x.step == Step::Rest && x.runs >= 2 { x.step = Step::Recent; }
             for (i, why, prior) in [
-                (3, Step::Kind, if cold && !failed { 0.5 } else { PRIOR }),
+                (3, Step::Kind, if cold && !failed { 0.5 } else if carried && !failed { 1.0 } else { PRIOR }),
                 (2, Step::Last, PRIOR), (1, Step::Last2, 6.0), (0, Step::Last3, 6.0),
                 (5, Step::Outcome, if failed { 1.0 } else { 6.0 }),
             ] {
@@ -710,13 +780,18 @@ impl Tree {
                 let support = if i < 3 { n.min(1.0) * n } else { n };
                 // One observation still helps, but singletons in overlapping
                 // contexts are usually the same event, not independent votes.
-                let weak = n < 1.45 && !(cold && i == 3);
+                let weak = n < 1.45 && !((cold || carried) && i == 3);
                 let weight = support / (support + prior) * if weak { 0.15 } else { 1.0 };
                 let fraction = x.count[i] / n;
                 if fraction > 0.0 && (fraction >= p || (i == 2 && x.count[i] >= TWICE)) { x.step = why; }
                 p += weight * (fraction - p);
             }
-            if let Some((bias, at)) = k.and_then(|k| self.feedback.get(&k)?.get(&x.cmd)) {
+            let correction = k.and_then(|k| {
+                let by_cmd = self.feedback.get(&k)?;
+                let pattern = follows.get(&x.cmd).and_then(|r| r.pattern).map(|id| self.patterns.text(id));
+                pattern.and_then(|p| by_cmd.get(p)).or_else(|| by_cmd.get(&x.cmd))
+            });
+            if let Some((bias, at)) = correction {
                 let adjustment = bias * fade(self.n - *at, 40.0);
                 p *= adjustment.exp();
                 if adjustment > 0.4 { x.step = Step::Feedback; }
@@ -749,7 +824,7 @@ impl Tree {
         }
         items.sort_unstable_by(compare);
         let shown = |x: &Item| {
-            let after = follows.get(&x.cmd).copied().unwrap_or_default();
+            let after = follows.get(&x.cmd).map_or(0.0, |r| r.count);
             Found { cmd: x.cmd.clone(), step: x.step, share: x.score / total, runs: x.runs,
                 yours: ch.set.get(&x.cmd).map(|s| s.1), forms: self.forms(prev, &x.cmd, after.max(x.count[2])) }
         };
@@ -819,11 +894,11 @@ impl Tree {
             let ch = self.changes(&prev);
             let mut rows = self.after_kind(&prev);
             for cmd in ch.set.keys().filter(|c| !rows.iter().any(|r| r.cmd == **c)).cloned().collect::<Vec<_>>() {
-                rows.push(Row { cmd, count: 0.0, from: None });
+                rows.push(Row { cmd, count: 0.0, from: None, pattern: None, bound: 0.0 });
             }
             let learned: HashMap<String, f64> = rows.iter().map(|r| (r.cmd.clone(), r.count)).collect();
             rows.iter_mut().for_each(|r| r.count = ch.count(&r.cmd, r.count));
-            rows.retain(|r| !ch.gone(&r.cmd) && (r.count >= TWICE || r.from.is_some() || ch.set.contains_key(&r.cmd)));
+            rows.retain(|r| !ch.gone(&r.cmd) && (r.count >= TWICE || r.bound >= REUSED || r.from.is_some() || ch.set.contains_key(&r.cmd)));
             rows.sort_by(|a, b| ch.priority.get(&b.cmd).cmp(&ch.priority.get(&a.cmd)).then(b.count.total_cmp(&a.count)).then(a.cmd.cmp(&b.cmd)));
             rows.truncate(ROWS);
             if id > 0 && typo(id, n, &rows) {
@@ -838,6 +913,10 @@ impl Tree {
                 .iter()
                 .flat_map(|r| {
                     let ran = learned[&r.cmd];
+                    let template = || {
+                        let pattern = r.pattern.map_or(r.cmd.as_str(), |id| self.patterns.text(id));
+                        links::generalize(&prev, &r.cmd, pattern)
+                    };
                     let kind = |i: usize| if ran - self.common[i].uses >= 0.5 { "learned" } else { "common" };
                     let mut forms = self.forms(Some(&prev), &r.cmd, ran);
                     // Those everyone has are only listed after what they usually follow.
@@ -845,7 +924,7 @@ impl Tree {
                     if !forms.is_empty() {
                         let mut out: Vec<_> = forms.into_iter().map(|f| row(f.when, f.then, if f.yours.is_some() { "yours" } else { kind(r.from.unwrap_or(0)) }, f.yours, f.count)).collect();
                         if r.from.is_none() && ran >= TWICE {
-                            let (when, then) = links::generalize(&prev, &r.cmd);
+                            let (when, then) = template();
                             out.push(row(when, then, "learned", None, ran));
                         }
                         return out;
@@ -854,18 +933,18 @@ impl Tree {
                     let (when, then) = match (mine, r.from) {
                         (Some(x), _) => (x.when.clone(), x.then.clone()),
                         (_, Some(i)) => (self.common[i].when.clone(), self.common[i].then.clone()),
-                        _ => links::generalize(&prev, &r.cmd),
+                        _ => template(),
                     };
                     let from = if mine.is_some() { "yours" } else { r.from.map_or("learned", kind) };
                     vec![row(when, then, from, mine.map(|x| x.id), r.count)]
                 })
                 .collect();
             options.sort_by_key(|o| (o.2["preferred"] != true, -o.2["count"].as_i64().unwrap_or(0)));
-            if options.iter().all(|(w, t, _)| had.contains(&(w.clone(), t.clone()))) {
-                continue;
-            }
+            // A specific starter (e.g. editing a shell profile) can also
+            // match a broad learned template. List and export each rule once.
+            options.retain(|(w, t, _)| had.insert((w.clone(), t.clone())));
+            if options.is_empty() { continue; }
             let title = if id == 0 { when } else { options[0].0.clone() };
-            had.extend(options.iter().map(|(w, t, _)| (w.clone(), t.clone())));
             out.push(json!({"when": title, "options": options.into_iter().map(|o| o.2).collect::<Vec<_>>()}));
         }
         out
@@ -963,6 +1042,119 @@ mod tests {
         assert_eq!(top(&mut t, "/w", &["cp one two"], "d"), "diff one two");
         again(&mut t, 3, "/w", &["mkdir zz", "ls"]); // a habit passes what's common
         assert_eq!(top(&mut t, "/w", &["mkdir photos"], ""), "ls");
+    }
+
+    #[test]
+    fn learns_a_relationship_not_a_default_filename() {
+        let mut t = Tree::default();
+        assert!(t.after_kind("touch new").is_empty());
+        again(&mut t, 3, "/w", &["pwd", "touch nishant", "cat nishant"]);
+        assert_eq!(top(&mut t, "/w", &["pwd"], "tou"), "touch");
+        assert_eq!(top(&mut t, "/w", &[], "touch "), "");
+        assert_eq!(top(&mut t, "/w", &[], "touch nis"), "touch nishant");
+        assert_eq!(top(&mut t, "/w", &["touch 'a b'"], "c"), "cat 'a b'");
+        assert_eq!(top(&mut t, "/w", &["touch x", "ls"], "cat "), "cat x");
+        assert_eq!(top(&mut t, "/w", &["touch y", "ls"], "cat "), "cat y");
+        assert_ne!(top(&mut t, "/w", &["touch x", "cd sub"], "cat "), "cat x");
+        let list = t.table();
+        assert!(list.iter().any(|g| g["when"] == "touch {file}" && g["options"][0]["then"] == "cat {file}"), "{list:?}");
+        assert!(!format!("{list:?}").contains("nishant"));
+    }
+
+    #[test]
+    fn corrections_follow_the_operand() {
+        let mut t = Tree::default();
+        for file in ["a", "b", "c"] {
+            for reader in ["cat", "cut"] {
+                t.learn(&[&format!("touch {file}")], None, &format!("{reader} {file}"), 1.0);
+            }
+        }
+        assert_eq!(top(&mut t, "/w", &["touch d"], "c"), "cut d");
+        t.feedback(Some("touch d"), "cut d", -1.0);
+        assert_eq!(top(&mut t, "/w", &["touch e"], "c"), "cat e");
+    }
+
+    #[test]
+    fn displaying_a_rule_does_not_invent_a_binding_from_its_last_example() {
+        let mut t = Tree::default();
+        for name in ["a", "b", "c"] {
+            t.learn(&[&format!("touch {name}")], None, "cat README", 1.0);
+        }
+        t.learn(&["touch README"], None, "ls", 1.0);
+        assert_eq!(t.table()[0]["options"][0]["then"], "cat README");
+    }
+
+    #[test]
+    fn learns_from_imports_and_brief_inspections() {
+        let mut t = Tree::default();
+        for name in ["a", "b", "c"] {
+            t.observe(&[&format!("touch {name}"), "ls -la"], None, &format!("wc -l {name}"), 1.0, None, false);
+        }
+        assert_eq!(top(&mut t, "/w", &["touch src/new", "pwd", "ls"], "wc"), "wc -l src/new");
+        assert_eq!(top(&mut t, "/w", &["touch src/new"], "wc"), "wc -l src/new");
+        assert!(t.after_kind("ls -la").is_empty());
+        t.removed.push(link(0, "touch {file}", "wc -l {file}", 0, 2.0));
+        assert_ne!(top(&mut t, "/w", &["touch other", "ls"], "wc"), "wc -l other");
+    }
+
+    #[test]
+    fn distinguish_stable_actions_and_reused_operands() {
+        let mut t = Tree::default();
+        for (a, b, c, want) in [
+            ("cp a b", "diff b a", "cp x y", "diff y x"),
+            ("echo hi > a", "cat a", "echo bye > 'a b'", "cat 'a b'"),
+            ("touch a", "head -n 10 a", "touch b", "head -n 10 b"),
+            ("touch dev", "npm run dev", "touch z", "npm run dev"),
+            ("touch test", "make test", "touch q", "make test"),
+            ("touch status", "git status", "touch note", "git status"),
+            ("git switch -c api", "git push -u upstream api", "git switch -c other", "git push -u upstream other"),
+            ("brew info x", "brew install x", "brew info app", "brew install app"),
+            ("gh pr view 1", "gh pr diff 1", "gh pr view 23", "gh pr diff 23"),
+        ] {
+            t.learn(&[a], None, b, 1.0);
+            assert!(t.after_kind(c).iter().any(|r| r.cmd == want), "{a} then {b} after {c}");
+        }
+        t.learn(&["npm run dev"], None, "open http://localhost", 1.0);
+        assert!(t.after_kind("npm run lint").is_empty());
+        assert!(t.after_kind("touch a b").is_empty());
+        again(&mut t, 3, "/w", &["vim x.py", "python3 x.py"]);
+        assert_eq!(top(&mut t, "/w", &["vim src/job.py"], "py"), "python3 src/job.py");
+        assert_ne!(top(&mut t, "/w", &["vim notes.txt"], "py"), "python3 notes.txt");
+        t.common.push(common("vim ~/.zshrc", "source ~/.zshrc", 1.0));
+        let list = t.table();
+        let rules = list.iter().flat_map(|g| g["options"].as_array().unwrap());
+        assert_eq!(rules.filter(|r| r["then"] == "python3 {file}").count(), 1);
+    }
+
+    #[test]
+    fn newly_bound_removals_require_explicit_intent_and_a_real_entry() {
+        let d = crate::testing::Dir::new();
+        let w = d.path().to_str().unwrap();
+        std::fs::write(d.path().join("new"), "").unwrap();
+        std::fs::create_dir(d.path().join("sub")).unwrap();
+        std::os::unix::fs::symlink("new", d.path().join("link")).unwrap();
+        let mut t = Tree { here: Some(Here::default()), ..Tree::default() };
+        run(&mut t, w, &["touch a", "rm a"]);
+        assert_eq!(top(&mut t, w, &["touch new"], "rm "), "");
+        run(&mut t, w, &["touch b", "rm b"]);
+        assert_eq!(top(&mut t, w, &["touch new"], "rm "), "rm new");
+        for p in ["", "r", "rm"] {
+            assert!(!t.rank(&["touch new"], Some(w), p).iter().any(|x| x.cmd == "rm new"));
+        }
+        for a in ["touch missing", "touch link", "touch sub", "touch *", "touch ../new", "touch $HOME", "touch -- -rf"] {
+            assert_eq!(top(&mut t, w, &[a], "rm "), "", "{a}");
+        }
+        assert_eq!(top(&mut t, w, &["touch new", "ls"], "rm "), "");
+        assert!(t.predict(&["touch new"], Some(w), "rm ", Signals { exit: Some(1), ..Default::default() }).is_empty());
+        for name in ["a", "b"] {
+            run(&mut t, w, &[&format!("mkdir {name}"), &format!("rmdir {name}")]);
+            run(&mut t, w, &[&format!("touch {name}"), &format!("rm -rf {name}")]);
+            run(&mut t, w, &[&format!("cp from {name}"), &format!("cat {name}")]);
+        }
+        assert_eq!(top(&mut t, w, &["mkdir sub"], "rmdir "), "rmdir sub");
+        assert_eq!(top(&mut t, w, &["touch new"], "rm -rf "), "");
+        assert_eq!(top(&mut t, w, &["cp from sub"], "cat sub"), "cat sub/"); // can keep navigating
+        assert!(!t.rank(&["cp from sub"], Some(w), "c").iter().any(|x| x.cmd == "cat sub"));
     }
 
     #[test]

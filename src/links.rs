@@ -193,6 +193,15 @@ fn match_word(tmpl: &str, word: &str) -> Option<Vec<(String, String)>> {
             }
         }
     }
+    // A single stem before a file extension may include directories.
+    // In multi-part patterns like {owner}/{repo}, keep the boundaries.
+    if let [Piece::Text(start), Piece::Var(name), Piece::Text(end)] = pieces.as_slice() {
+        if start.is_empty() && end.starts_with('.') && !end.contains('/') {
+            let stem = word.strip_suffix(end)?;
+            if stem.is_empty() || stem.starts_with('-') || stem.ends_with('/') { return None; }
+            return Some(vec![(name.to_string(), stem.to_owned())]);
+        }
+    }
     let mut got = Vec::new();
     walk(&pieces, word, &mut got).then_some(got)
 }
@@ -346,6 +355,7 @@ pub fn count_of(row: &Value) -> Value {
 }
 
 /// Someone's own suggestions. The file is read again when it changes on disk.
+#[derive(Default)]
 pub struct Links {
     path: PathBuf,
     pub items: Vec<Link>,
@@ -522,7 +532,7 @@ impl Links {
 }
 
 // ------------------------------------------------------- learned suggestions
-fn esc(s: &str) -> String {
+pub(crate) fn esc(s: &str) -> String {
     let (mut out, mut last) = (String::new(), 0);
     for v in vars(s).iter().filter(|v| !v.literal) {
         out.push_str(&format!("{}{{{}}}", &s[last..v.start], &s[v.start..v.end]));
@@ -531,15 +541,24 @@ fn esc(s: &str) -> String {
     out + &s[last..]
 }
 
-/// ("git checkout -b x", "git push origin x") -> ("git checkout -b {a}", "git push origin {a}")
-pub fn generalize(prev: &str, cmd: &str) -> (String, String) {
+/// Render a learned rule using the syntax accepted by teach and import.
+pub fn generalize(prev: &str, cmd: &str, pattern: &str) -> (String, String) {
     let (ptoks, ctoks) = (sp::lex(prev), sp::lex(cmd));
+    // Show and export the same positions the predictor actually learned.
+    if let Some(shape) = crate::templates::shape(prev, &ptoks) {
+        if let Some(then) = sp::instantiate(&esc(pattern), &shape.when) {
+            let then = if sp::head(cmd) == "git commit" {
+                sp::message_tokens(&then).first().map_or_else(|| then.clone(), |t| format!("{}\"{{message}}\"", &then[..t.start]))
+            } else { then };
+            return (shape.when, then);
+        }
+    }
     let mut names: Vec<(&str, String)> = vec![];
     let when = if ptoks.iter().any(|t| t.op) {
         esc(prev)
     } else {
         let n_head = sp::head(prev).split_whitespace().count();
-        let reused = |v: &str| ctoks.iter().skip(1).any(|t| !t.op && t.value == v && util::len(v) > 1 && !v.starts_with('-'));
+        let reused = |v: &str| pattern.contains(sp::SLOT) && ctoks.iter().skip(1).any(|t| !t.op && t.value == v && util::len(v) > 1 && !v.starts_with('-'));
         let (mut parts, mut seen): (Vec<String>, usize) = (vec![], 0);
         for t in &ptoks {
             if t.value.starts_with('-') || seen < n_head {
@@ -632,6 +651,7 @@ mod tests {
             ("test {a} {a}", "ok {a}", "test x x", "ok x"),
             ("test {a} {a}", "ok {a}", "test x y", ""),
             ("make {t} && ls", "cat {t}", "make a && ls", "cat a"),
+            ("vim {name}.py", "python3 {name}.py", "vim src/main.py", "python3 src/main.py"),
             ("tar -xzf {n}.tar.gz", "cd {n}", "tar -xzf a.b.tar.gz", "cd a.b"),
         ] {
             validate(&json!(when), &json!(then), &json!(50)).unwrap();
@@ -711,16 +731,16 @@ mod tests {
     #[test]
     fn learned_ones_use_the_same_syntax() {
         for (prev, cmd, when, then) in [
-            ("mkdir api", "cd api", "mkdir {a}", "cd {a}"),
-            ("git checkout -b x1", "git push -u origin x1", "git checkout -b {a}", "git push -u origin {a}"),
-            ("cp aa bb", "diff bb aa", "cp {a} {b}", "diff {b} {a}"),
-            ("git add README.md", "git commit -m \"docs\"", "git add ...", "git commit -m \"{message}\""),
+            ("mkdir api", "cd api", "mkdir {dir}", "cd {dir}"),
+            ("git checkout -b x1", "git push -u origin x1", "git checkout -b {branch}", "git push -u origin {branch}"),
+            ("cp aa bb", "diff bb aa", "cp {from} {to}", "diff {to} {from}"),
+            ("git add README.md", "git commit -m \"docs\"", "git add {file}", "git commit -m \"{message}\""),
             ("git clone https://x.io/me/app.git", "cd app", "git clone https://x.io/me/{a}.git", "cd {a}"),
             ("cd src && ls", "pwd", "cd src && ls", "pwd"),
             ("awk '{print}' f1", "cat f1", "awk ... {a}", "cat {a}"),
             ("echo '{x}' && ls", "pwd", "echo '{{x}}' && ls", "pwd"),
         ] {
-            assert_eq!(generalize(prev, cmd), (when.into(), then.into()));
+            assert_eq!(generalize(prev, cmd, &sp::abstracted(cmd, prev)), (when.into(), then.into()));
             validate(&json!(when), &json!(then), &json!(50)).unwrap();
             let want = if then.contains("{message}") { "git commit -m \"update readme\"" } else { cmd };
             assert_eq!(try_it(when, then, prev).unwrap(), want);

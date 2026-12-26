@@ -11,9 +11,7 @@
 20 | git commit ... | git status
 20 | git status | git add .
 20 | git status | git diff
-20 | git diff ... | git add .
-15 | git checkout -b {branch} | git push -u origin {branch}
-15 | git switch -c {branch} | git push -u origin {branch}
+20 | git diff ... | git add
 45 | git checkout main | git pull
 45 | git checkout master | git pull
 45 | git switch main | git pull
@@ -24,11 +22,12 @@
 25 | git stash | git pull
 25 | git merge ... | git push
 25 | git reset ... | git status
-70 | git remote add {name} {url} | git push -u {name} main
-75 | git tag {tag} | git push origin {tag}
-75 | git tag -a {tag} ... | git push origin {tag}
+35 | git remote add {name} {url} | git remote get-url {name}
+25 | git tag {tag} | git show {tag}
+25 | git tag -a {tag} ... | git show {tag}
 15 | git push ... | gh pr create
 80 | gh repo clone {user}/{repo} | cd {repo}
+70 | gh repo create {user}/{repo} ... --clone | cd {repo}
 70 | gh repo create {repo} ... --clone | cd {repo}
 50 | gh pr create ... | gh pr view --web
 40 | gh auth login ... | gh auth status
@@ -51,7 +50,7 @@
 85 | uv venv | source .venv/bin/activate
 85 | uv venv {env} | source {env}/bin/activate
 80 | uv init {app} | cd {app}
-50 | source {env}/bin/activate | pip install -r requirements.txt
+35 | source {env}/bin/activate | pip install
 85 | conda create -n {env} ... | conda activate {env}
 85 | conda create --name {env} ... | conda activate {env}
 80 | django-admin startproject {app} | cd {app}
@@ -102,7 +101,6 @@
 65 | tar xvf {name}.tar.gz | cd {name}
 65 | tar xzvf {name}.tar.gz | cd {name}
 65 | unzip {name}.zip | cd {name}
-35 | touch {file} | code {file}
 80 | chmod +x ./{file} | ./{file}
 75 | chmod +x {name}.{type} | ./{name}.{type}
 80 | vim ~/.zshrc | source ~/.zshrc
@@ -113,7 +111,7 @@
 80 | nano ~/.bashrc | source ~/.bashrc
 45 | code ~/.zshrc | source ~/.zshrc
 80 | ssh-copy-id {host} | ssh {host}
-55 | ssh-keygen ... | cat ~/.ssh/id_ed25519.pub
+55 | ssh-keygen -t {kind} -f {file} ... | cat {file}.pub
 50 | aws configure | aws sts get-caller-identity
 45 | tmux ls | tmux attach
 45 | crontab -e | crontab -l

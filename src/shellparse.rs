@@ -182,22 +182,32 @@ pub fn without_prefix(toks: &[Tok]) -> &[Tok] {
     &toks[toks.iter().take_while(|t| is_assignment(&t.value) || PREFIX_WORDS.contains(&t.value.as_str())).count()..]
 }
 
-/// The command's verb: the program, plus the sub-command for tools that have them.
-pub fn head(s: &str) -> String {
-    let toks = lex(s);
-    let ws: Vec<&str> = toks.iter().skip_while(|t| t.op).take_while(|t| !t.op).map(|t| t.value.as_str()).collect();
-    let i = ws.iter().take_while(|w| is_assignment(w) || PREFIX_WORDS.contains(w)).count();
-    let Some(prog) = ws.get(i) else { return String::new() };
-    if !prog.contains(' ') && SUBCOMMAND_TOOLS.contains(&format!(" {prog} ")) {
+/// The program and optional subcommand. Use their positions to exclude
+/// them and their prefixes from learned argument substitutions.
+fn verb(ts: &[Tok]) -> Option<(usize, Option<usize>)> {
+    let start = ts.iter().position(|t| !t.op)?;
+    let words = &ts[start..];
+    let i = ts.len() - without_prefix(words).len();
+    let program = ts.get(i)?.value.as_str();
+    if !program.contains(' ') && SUBCOMMAND_TOOLS.contains(&format!(" {program} ")) {
+        let end = ts[i..].iter().position(|t| t.op).map_or(ts.len(), |n| i + n);
         let mut j = i + 1;
-        while let Some(w) = ws.get(j) {
-            if !w.starts_with('-') {
-                return format!("{prog} {w}");
-            }
-            j += 1 + VALUE_FLAGS.contains(w) as usize; // `git -C path status`: skip the value too
+        while j < end {
+            let word = ts[j].value.as_str();
+            if !word.starts_with('-') { return Some((i, Some(j))); }
+            j += 1 + VALUE_FLAGS.contains(&word) as usize; // git -C path status
         }
     }
-    prog.to_string()
+    Some((i, None))
+}
+
+pub fn head(s: &str) -> String {
+    let ts = lex(s);
+    match verb(&ts) {
+        Some((i, Some(j))) => format!("{} {}", ts[i].value, ts[j].value),
+        Some((i, None)) => ts[i].value.clone(),
+        None => String::new(),
+    }
 }
 
 // Templates: the next command written relative to the previous one. Slots look like
@@ -225,18 +235,32 @@ pub fn base(s: &str) -> &str {
 
 /// `next` as a template whose arguments may point into `prev`.
 pub fn abstracted(next: &str, prev: &str) -> String {
-    let pw = words(prev);
-    let (mut out, mut at, mut first) = (String::new(), 0, true);
-    for t in lex(next).iter().filter(|t| !t.op) {
-        if std::mem::take(&mut first) || t.value.chars().nth(1).is_none() || t.value.starts_with('-') || pw.len() < 2 {
-            continue; // never the program name
-        }
-        let last = &pw[pw.len() - 1].value;
-        let slot = if t.value == *last {
+    use crate::templates::{literal, shape};
+    let (pw, nw) = (lex(prev), lex(next));
+    let (source, target) = (shape(prev, &pw), shape(next, &nw));
+    // A coincidence with the name of a program, subcommand or flag
+    // does not turn it into a variable. Unknown tools keep the old
+    // whole-word heuristic, limited to simple shell commands.
+    let operands = |ts: &[Tok]| {
+        if ts.iter().any(|t| t.op) { return ts.len(); }
+        verb(ts).map_or(ts.len(), |(i, j)| j.unwrap_or(i) + 1)
+    };
+    let (from, to) = (operands(&pw), operands(&nw));
+    let eligible = |i: usize| source.as_ref().map_or_else(
+        || i >= from && literal(&pw[i], prev) && pw[i].value.chars().nth(1).is_some(),
+        |s| s.accepts(i),
+    );
+    let mut out = String::new();
+    let mut at = 0;
+    for (i, t) in nw.iter().enumerate().skip(1) {
+        let accepts = target.as_ref().map_or_else(|| i >= to && literal(t, next), |s| s.accepts(i));
+        if !accepts || pw.len() < 2 { continue; }
+        let last = pw.len() - 1;
+        let slot = if eligible(last) && t.value == pw[last].value {
             "last".into()
-        } else if let Some(k) = pw[1..].iter().position(|p| p.value == t.value) {
-            format!("p{}", k + 1)
-        } else if t.value == base(last) {
+        } else if let Some(k) = (1..last).find(|&k| eligible(k) && pw[k].value == t.value) {
+            format!("p{k}")
+        } else if source.is_none() && eligible(last) && t.value == base(&pw[last].value) {
             "base".into()
         } else {
             continue;
@@ -244,6 +268,13 @@ pub fn abstracted(next: &str, prev: &str) -> String {
         out.push_str(&next[at..t.start].replace(SLOT, ""));
         out.push_str(&format!("{SLOT}{slot}{SLOT}"));
         at = t.end;
+    }
+    // The next new name has no source. Learn just as far as we can fill.
+    if let Some(start) = target.and_then(|s| s.start(next, &nw)) {
+        if at <= start.len() {
+            out.push_str(&start[at..].replace(SLOT, ""));
+            return out;
+        }
     }
     out.push_str(&next[at..].replace(SLOT, ""));
     out
@@ -266,7 +297,7 @@ pub fn instantiate(tmpl: &str, prev: &str) -> Option<String> {
     if !tmpl.contains(SLOT) {
         return Some(tmpl.to_owned());
     }
-    let pw = words(prev);
+    let pw = lex(prev);
     let mut out = String::new();
     for (i, part) in tmpl.split(SLOT).enumerate() {
         match part {

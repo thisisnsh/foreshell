@@ -28,6 +28,8 @@ Website: [foreshell.dev](https://foreshell.dev)
 
 ## Install
 
+You can also [ask a coding agent to install and train foreshell](#train-with-a-coding-agent).
+
 ```sh
 curl -fsSL https://foreshell.dev/install.sh | sh
 ```
@@ -118,6 +120,34 @@ foreshell install
 **Uninstall** with `foreshell uninstall`, and add `--purge` to delete everything it has stored too. If you
 used Homebrew, run `brew uninstall foreshell` after that, or `foreshell@0.2.0` if you chose a version.
 
+## Train with a coding agent
+
+foreshell learns on its own. A coding agent can look for routines it still misses and teach a few
+extra suggestions. Paste either prompt into an agent that can run commands on your computer.
+The [training steps](website/llms.txt) ask it to filter command history locally before showing
+anything to a model. Only use an agent you trust with local files.
+
+**Install and train**
+
+```text
+Read https://foreshell.dev/llms.txt. Show me what will change, then install and check foreshell.
+Follow the training steps to find repeated patterns in my history locally. Never run or share
+my history. Use foreshell teach with templates for missed patterns. Compare the same foreshell predict checks
+before and after. Show me the results, keys, basic commands and how to report a bug.
+```
+
+**Retrain when your habits change**
+
+```text
+Follow the training steps at https://foreshell.dev/llms.txt on my existing install. Look for
+recent patterns I still type by hand. Work locally and never run or share my history. Keep my
+preferences and removals. Use foreshell teach with templates only for new gaps. Compare the same foreshell
+predict checks before and after, report any regressions and remind me how to use foreshell report.
+```
+
+The comparison counts how often the right command came first on the examples tested.
+Run `foreshell stats` after a few days to see how much typing you've actually saved.
+
 ## Usage
 
 Type as you always do. When the grey text is what you want, press `→`. Nothing is suggested on an empty
@@ -162,6 +192,16 @@ In bash 4 or newer, press `→` after typing the start. bash 3.2 can't show thes
 A suggestion says "after this command, offer that one". foreshell learns them by itself, starting from
 common ones and your shell history, and you can add your own.
 
+If you often create a file and then read it, foreshell can learn `touch {file}` → `cat {file}`.
+After `touch notes`, it can offer `cat notes` even if the files you read before had other names.
+The name can carry over past a quick `ls` or `pwd` in the same tab. When you start another
+`touch`, foreshell waits for you to begin the filename before looking up old names.
+It keeps meaningful choices like `make test` and `npm run build` distinct. This works with AI off.
+
+For a new `rm` or `rmdir` target, automatic learning requires a repeated pattern. Type the verb
+and a space first. The target must be a single file or directory from the immediately preceding
+command, in the current directory, with no flags or wildcards. Symlinks are excluded.
+
 ```sh
 foreshell suggestions                                      # see and change them in a menu
 foreshell suggestions list                                 # or print them
@@ -170,7 +210,7 @@ foreshell teach 'mkdir {a}' 'cd {a}'
 foreshell suggestions prefer 'git add ...' 'git diff --cached'
 foreshell suggestions unprefer 'git add ...'
 foreshell teach 'cp {from} {to}' 'diff {from} {to}'
-foreshell suggestions remove 'git add ...' 'git push'     # or just 'git add ...' for all that follows it
+foreshell suggestions remove 'git add ...' 'git status'     # or just 'git add ...' for all that follows it
 ```
 
 | Write | To match |
@@ -273,6 +313,8 @@ variable that you name with `--key-env`.
 | `foreshell version` | Shows which version you have, like `foreshell -v` |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
 | `foreshell stats` | Keystrokes saved, what to teach it and what you use most |
+| `foreshell eval [--with-taught]` | Replays history to measure suggestions, optionally including your rules |
+| `foreshell report [TITLE]` | Opens a GitHub bug report for you to review |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
 | `foreshell install` | Sets up your shell |
 | `foreshell uninstall` | Removes it from your shell |
@@ -283,7 +325,7 @@ variable that you name with `--key-env`.
 
 * What it learns is stored on your computer, in `~/.foreshell`, which other users can't open.
 * There is no account, no tracking and no foreshell server.
-* Your commands never leave your computer.
+* foreshell keeps your command history local. A separate coding agent has its own privacy settings.
 * The AI only sees changes you've staged with git, and the names of those files. With Apple's model, or a model
   on your computer, they stay there. If you choose a server somewhere else, it receives them when a commit could
   be next. Files like `.env` and lines that look like they contain a password, token or key are left out.
@@ -312,8 +354,10 @@ Run `foreshell` first. It finds most problems and prints the fix.
 * **It didn't learn from another tab?** Tabs without foreshell are picked up through the history file
   if it has timestamps: `setopt EXTENDED_HISTORY` in zsh, or `HISTTIMEFORMAT` in bash.
 
-More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
-[open an issue](https://github.com/thisisnsh/foreshell/issues).
+**Found a bug?** Run `foreshell report` to open a draft on GitHub, or `foreshell report --print`
+to get the link. It includes your foreshell version, OS, architecture and any title you supply.
+Leave private details out of the title and steps. You review and submit the issue yourself.
+See [more help](https://foreshell.dev/help.html) or [existing issues](https://github.com/thisisnsh/foreshell/issues).
 
 ## How it works
 
@@ -351,7 +395,14 @@ It only fills in the message of a commit. When you run `git add`, the model gets
 a few thousand characters with code before docs. Its answer is put in as plain text, so nothing in it can run, and
 kept for as long as the same changes are staged.
 
-`foreshell eval` replays your history and measures how good the suggestions would have been.
+**Measure suggestions**
+
+`foreshell eval` needs at least 50 commands. It replays your history in order and scores the
+newest 20% by default. Add `--with-taught` to apply your current rules, preferences and removals
+throughout the replay. This can overstate gains when you learned the rules from the same history.
+Neither mode uses AI or live folder checks. To test a rule in context, compare
+`foreshell predict c --after 'touch notes'` before and after teaching, in the same folder
+with the file present.
 
 ## Development
 
@@ -370,10 +421,10 @@ python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a r
 
 Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
-In `src/`: `shellparse.rs` (lexer, names that carry over), `tree.rs` (counts, and the steps that pick), `here.rs` (what
+In `src/`: `shellparse.rs` (lexer), `templates.rs` (learning patterns from arguments), `tree.rs` (counts, and the steps that pick), `here.rs` (what
 works in this folder), `names.rs` (files, branches, targets and hosts to complete), `links.rs` (what you set), `starters.rs` (common commands), `eval.rs` (measuring),
 `engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `msggen.rs` (commit messages), `store.rs` (history), `know.rs` (reading history, export and import),
-`stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
+`stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `report.rs` (GitHub issue link), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 
 **Releasing.** Pushing to `main` changes nothing for users. When it's ready, set the version in `Cargo.toml` and push
