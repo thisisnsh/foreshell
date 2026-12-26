@@ -12,9 +12,16 @@ fn version(s: &str) -> Result<&str, &'static str> {
     }
 }
 
-fn brew(old: &str, wanted: Option<&str>) -> Result<PathBuf, String> {
+/// The tap this was installed from. Before thisisnsh/tap, the formulas were only in the main repository.
+fn tap(exe: &Path) -> &'static str {
+    let receipt = exe.ancestors().nth(2).and_then(|keg| std::fs::read(keg.join("INSTALL_RECEIPT.json")).ok());
+    let receipt: serde_json::Value = receipt.and_then(|r| serde_json::from_slice(&r).ok()).unwrap_or_default();
+    if receipt["source"]["tap"] == "thisisnsh/tap" { "thisisnsh/tap" } else { "thisisnsh/foreshell" }
+}
+
+fn brew(tap: &str, old: &str, wanted: Option<&str>) -> Result<PathBuf, String> {
     let name = wanted.map_or("foreshell".into(), |v| format!("foreshell@{v}"));
-    let target = format!("thisisnsh/foreshell/{name}");
+    let target = format!("{tap}/{name}");
     let run = |args: &[&str]| -> Result<(), String> {
         match Command::new("brew").args(args).status() {
             Ok(s) if s.success() => Ok(()),
@@ -57,7 +64,7 @@ pub fn run(home: &Home, requested: Option<&str>) -> Done {
         if old != "foreshell" && !old.starts_with("foreshell@") {
             return Err("Unknown Homebrew formula".into());
         }
-        let new = brew(old, wanted)?;
+        let new = brew(tap(&exe), old, wanted)?;
         if entry.is_symlink() {
             let tmp = home.bin().join(format!("upgrade-{}", std::process::id()));
             std::os::unix::fs::symlink(&new, &tmp)?;

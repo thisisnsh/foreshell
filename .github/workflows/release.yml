@@ -6,7 +6,7 @@
 # two Mac lines under build, and have draft run this instead of looking for the Mac programs:
 #   gh release create "$TAG" --draft --verify-tag --generate-notes
 # If a release turns out bad, make an earlier one the latest again. Whoever has the bad
-# one already goes back with FORESHELL_VERSION or foreshell@VERSION, see the README:
+# one already goes back with FORESHELL_VERSION or foreshell@VERSION, see docs/install.md:
 #   gh workflow run release.yml -f tag=v0.2.0
 name: Release
 on:
@@ -87,3 +87,19 @@ jobs:
           git push origin HEAD:main
       - name: Put the website of this release live
         run: gh workflow run website.yml --ref main -f ref="$TAG"
+      # The formulas above stay for whoever installed from this repository. Everyone else gets them from
+      # thisisnsh/homebrew-tap. TAP_KEY is a deploy key that can only write there.
+      - uses: actions/checkout@v7
+        with:
+          repository: thisisnsh/homebrew-tap
+          ssh-key: ${{ secrets.TAP_KEY }}
+          path: tap
+      - name: Update the tap
+        run: |
+          packaging/tap.sh tap
+          cd tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add Formula
+          git diff --cached --quiet || git commit -m "foreshell $TAG"
+          git push

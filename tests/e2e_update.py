@@ -87,6 +87,11 @@ if [ "$1" = --prefix ]; then echo "$HOME/release"; fi
         self.entry.symlink_to(old)
         self.update()
         self.assertIn("upgrade thisisnsh/foreshell/foreshell", self.log.read_text())
+        (old.parents[1] / "INSTALL_RECEIPT.json").write_text('{"source":{"tap":"thisisnsh/tap"}}')
+        self.entry.unlink()
+        self.entry.symlink_to(old)
+        self.update()
+        self.assertIn("upgrade thisisnsh/tap/foreshell", self.log.read_text())
 
 
 if __name__ == "__main__":
