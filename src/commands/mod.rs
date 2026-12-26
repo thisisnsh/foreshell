@@ -21,8 +21,9 @@ mod terraform;
 mod tmux;
 pub mod transfer;
 
-use crate::sources::names::List;
+use crate::sources::names::{List, Name};
 use completion::{Input, Kind};
+use std::path::Path;
 
 fn tool(i: &Input, resource: Option<crate::sources::tools::Resource>) -> Vec<(List, Kind)> {
     if i.quoted() {
@@ -36,6 +37,38 @@ fn tool(i: &Input, resource: Option<crate::sources::tools::Resource>) -> Vec<(Li
         None if i.path_start() > 0 => i.path(false, false, &[]),
         None => vec![],
     }
+}
+
+/// What has to be true for a command from the history to be offered again.
+pub struct Need {
+    pub lists: Vec<List>,
+    pub path: Option<String>,
+    /// Gets the lists, and if there's something at the path. Not asked if a list couldn't be read.
+    pub fits: Box<dyn Fn(&[Vec<Name>], bool) -> bool>,
+}
+
+/// Names in the history go stale: files are committed, branches deleted, processes gone.
+pub fn still(cmd: &str, cwd: &Path) -> Vec<Need> {
+    let program = cmd.split(' ').next().unwrap_or("");
+    if !matches!(program, "git" | "kill" | "tmux") {
+        return vec![];
+    }
+    let tokens = crate::shellparse::lex(cmd);
+    let args: Vec<&str> = tokens.iter().skip(1).take_while(|t| !t.op).map(|t| t.value.as_str()).collect();
+    match program {
+        "git" => git::still(&args, cwd),
+        "kill" => kill::still(&args, cwd),
+        _ => tmux::still(&args, cwd),
+    }
+}
+
+/// One of the names a tool has. An empty list may also mean that it couldn't say.
+fn listed(resource: crate::sources::tools::Resource, cwd: &Path, tool: &str, is: impl Fn(&str) -> bool + 'static) -> Vec<Need> {
+    vec![Need {
+        lists: vec![List::Tool(resource, cwd.to_owned(), tool.into())],
+        path: None,
+        fits: Box::new(move |l, _| l[0].is_empty() || l[0].iter().any(|n| is(&n.text))),
+    }]
 }
 
 type Handler = fn(&Input) -> Vec<(List, Kind)>;

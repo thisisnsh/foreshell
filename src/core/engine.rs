@@ -226,7 +226,6 @@ impl State {
         }
         let (cwd, prev) = (ctx.cwd.as_deref(), ctx.before.last().map(String::as_str));
         let lower = self.tree.lower();
-        let mut from_files: Option<Option<String>> = None;
         let mut staged: Option<Option<String>> = None;
         let mut signals = ctx.git.as_ref().map(|s| s.signals).unwrap_or_default();
         signals.exit = ctx.exit;
@@ -244,11 +243,14 @@ impl State {
                 _ => "next",
             };
             let mut texts: Vec<(String, &'static str)> = vec![];
+            let scope = msggen::scope(&f.cmd);
             for form in &f.forms {
                 let mut source = source;
                 let text = match links::writer(&form.then) {
                     None => Some(String::new()), // it's all the person's words
-                    Some(Writer::Files) => from_files.get_or_insert_with(|| msggen::commit_message(ctx.git.as_ref(), prev, lower)).clone(),
+                    Some(Writer::Files) => scope.and_then(|s| msggen::commit_message(ctx.git.as_ref(), s, lower)),
+                    // It sees what's staged, so it can't tell about anything else.
+                    Some(Writer::Ai(_)) if scope != Some(msggen::Scope::Staged) => None,
                     Some(Writer::Ai(how)) => {
                         source = "ai";
                         let id = staged.get_or_insert_with(|| ctx.git.as_ref().and_then(msggen::Staged::id)).clone();
@@ -574,13 +576,7 @@ impl Engine {
 
     // ------------------------------------------------------------- predict
     pub fn predict(&self, sid: &str, rid: &str, cwd: &str, buffer: &str) -> (Decision, Context) {
-        // A short prefix may be any command starting with g. Use the prompt
-        // worker's snapshot if available, but never wait for Git on that key.
-        let git = if !buffer.is_empty() && "git ".starts_with(buffer) {
-            msggen::cached(cwd)
-        } else {
-            crate::commands::git::snapshot(cwd, buffer)
-        };
+        let git = crate::commands::git::snapshot(cwd, buffer);
         let mut st = self.state();
         let s = st.session(sid);
         s.last_rid = rid.into();
@@ -647,6 +643,9 @@ impl Engine {
                 );
             }
         }
+        if kind == "P" && ctx.git.is_none() && crate::commands::git::may_commit(buffer) && crate::sources::cache::roots(cwd)[1].is_some() {
+            return self.when_staged_is_known(to, rid, ctx);
+        }
         if d.ask.is_some() && !buffer.is_empty() {
             self.write(Job {
                 to: (kind == "P").then(|| (to.clone(), rid.into())),
@@ -654,6 +653,31 @@ impl Engine {
                 ctx,
             });
         }
+    }
+
+    /// Git needs longer than someone who's typing should wait. Until it's done the message is
+    /// left open, as one that's about something else is worse than none.
+    fn when_staged_is_known(self: &Arc<Self>, to: &Arc<Shell>, rid: &str, mut ctx: Context) {
+        let (eng, shell, rid) = (Arc::downgrade(self), Arc::downgrade(to), rid.to_owned());
+        std::thread::spawn(move || {
+            ctx.git = ctx.cwd.as_deref().map(msggen::staged);
+            let (Some(eng), Some(shell)) = (eng.upgrade(), shell.upgrade()) else { return };
+            let mut st = eng.state();
+            if st.session(&ctx.sid).last_rid != rid {
+                return;
+            }
+            let (mut st, d) = eng.checked(st, &ctx);
+            if st.session(&ctx.sid).last_rid != rid {
+                return;
+            }
+            let top = d.top();
+            st.offered(&ctx.sid, &ctx.buffer, top.as_deref(), &d.cands);
+            drop(st);
+            shell.send(&reply_fields(&eng.cfg, &rid, &d, top.as_deref(), SCROLL));
+            if d.ask.is_some() {
+                eng.write(Job { to: Some((shell, rid)), sid: ctx.sid.clone(), ctx });
+            }
+        });
     }
 
     fn write(&self, job: Job) {
@@ -1037,6 +1061,55 @@ mod tests {
         std::fs::write(repo.path().join("b.py"), "").unwrap();
         git(&["add", "."]); // right after, so not from what was remembered
         assert_eq!(offered().to_lowercase(), "git commit -m \"add a.py and b.py\"");
+    }
+
+    #[test]
+    fn diffs_are_of_files_that_changed() {
+        let (d, r) = (Dir::new(), Dir::new());
+        let e = engine(&d, json!({}));
+        let cwd = r.path().to_str().unwrap();
+        git(&r, &["init", "-q"]);
+        for f in ["a.py", "b.py", "c.py"] {
+            std::fs::write(r.path().join(f), "1\n").unwrap();
+        }
+        git(&r, &["add", "."]);
+        git(&r, &["-c", "user.name=a", "-c", "user.email=a@b", "commit", "-qm", "x"]);
+        run(&e, "s", cwd, &["git diff a.py", "git diff b.py", "git diff a.py", "git diff b.py", "git diff a.py", "git diff b.py"]);
+        std::fs::write(r.path().join("c.py"), "2\n").unwrap();
+        run(&e, "s", cwd, &["ls"]);
+        let offered = |buffer: &str| -> Vec<String> { e.predict("s", "1", cwd, buffer).0.cands.into_iter().map(|c| c.cmd).filter(|c| c.contains(".py")).collect() };
+        assert_eq!(offered("git diff "), ["git diff c.py"]);
+        assert!(e.predict("s", "1", cwd, "git diff").0.cands.iter().all(|c| c.cmd != "git diff --cached")); // nothing is staged
+        assert_eq!(e.predict("s", "1", cwd, "git diff ").0.top().unwrap(), "git diff c.py");
+        git(&r, &["add", "c.py"]);
+        run(&e, "s", cwd, &["git add c.py"]);
+        assert!(offered("git diff").iter().all(|c| c == "git diff --cached c.py"), "{:?}", offered("git diff"));
+        assert!(offered("git diff ").is_empty());
+    }
+
+    #[test]
+    fn the_message_is_about_everything_staged() {
+        let (d, r) = (Dir::new(), Dir::new());
+        let e = engine(&d, json!({}));
+        let cwd = r.path().to_str().unwrap();
+        let top = |buffer: &str| e.predict("s", "1", cwd, buffer).0.cands.into_iter().map(|c| c.cmd).find(|c| c.starts_with("git commit -m")).unwrap_or_default();
+        git(&r, &["init", "-q"]);
+        for f in ["a.py", "b.py"] {
+            std::fs::write(r.path().join(f), "1\n").unwrap();
+            git(&r, &["add", f]);
+            run(&e, "s", cwd, &[&format!("git add {f}")]);
+        }
+        for buffer in ["g", "gi", "git ", "git c", "git commit -m", "git commit -m \""] {
+            msggen::forget_staged(); // as if it was typed a while later
+            assert_eq!(top(buffer), "git commit -m \"add a.py and b.py\"", "{buffer}");
+        }
+        std::fs::write(r.path().join("c.py"), "1\n").unwrap();
+        git(&r, &["add", "."]);
+        run(&e, "s", cwd, &["git add ."]);
+        assert_eq!(top("g"), "git commit -m \"add a.py, b.py and c.py\"");
+        git(&r, &["reset", "-q", "a.py", "c.py"]);
+        run(&e, "s", cwd, &["git reset a.py c.py"]);
+        assert_eq!(top("git commit -m"), "git commit -m \"add b.py\"");
     }
 
     #[test]

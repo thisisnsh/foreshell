@@ -1,9 +1,9 @@
-//! Commit messages from what's actually staged: `git add README.md` -> "update readme". And what's
-//! staged, for the AI to write one.
+//! Commit messages from what's actually staged, never from what was typed: after `git add a` and
+//! `git add b` it's about both. And what's staged, for the AI to write one.
 use crate::store::is_sensitive;
-use crate::{shellparse, util};
+use crate::{shellparse as sp, util};
 use regex::Regex;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 pub struct Staged {
     pub signals: crate::tree::Signals,
     files: Vec<(char, String)>,
+    edited: Option<Vec<(char, String)>>, // not staged, for `git commit -a`. None if there's no telling
     id: String,
 }
 
@@ -32,14 +33,36 @@ pub fn cached(cwd: &str) -> Option<Staged> {
     util::lock(&CACHE).get(cwd).filter(|(t, _)| t.elapsed() < Duration::from_secs(2)).map(|(_, s)| s.clone())
 }
 
+/// The same as `staged`, but only waits a moment, as someone is typing. It's remembered once it's there.
+pub fn staged_soon(cwd: &str) -> Option<Staged> {
+    const MOMENT: Duration = Duration::from_millis(120);
+    static BUSY: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+    if let Some(s) = cached(cwd) {
+        return Some(s);
+    }
+    if !util::lock(&BUSY).insert(cwd.to_owned()) {
+        return None; // git is slow here, and the first one to ask gets to know
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let of = cwd.to_owned();
+    std::thread::spawn(move || {
+        let now = staged(&of);
+        util::lock(&BUSY).remove(&of);
+        let _ = tx.send(now);
+    });
+    rx.recv_timeout(MOMENT).ok()
+}
+
 pub fn staged(cwd: &str) -> Staged {
     let epoch = EPOCH.load(Ordering::Acquire);
     if let Some(s) = cached(cwd) { return s; }
     if crate::sources::cache::roots(cwd)[1].is_none() { return Staged::default(); }
     let raw = git(cwd, &["-c", "core.quotepath=off", "diff", "--cached", "--raw", "--no-renames", "--abbrev=40"], 500);
     let mut signals = crate::tree::Signals { staged: raw.as_ref().map(|id| !id.is_empty()), ..Default::default() };
+    let mut edited = None;
     if raw.is_some() {
-        if let Some(status) = git(cwd, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=no", "--ignore-submodules=all"], 150) {
+        if let Some(status) = git(cwd, &["--no-optional-locks", "-c", "core.quotepath=off", "status", "--porcelain=v2", "--branch", "--untracked-files=no", "--ignore-submodules=all"], 150) {
+            let edited = edited.insert(vec![]);
             for line in status.lines() {
                 if let Some(counts) = line.strip_prefix("# branch.ab ") {
                     if let Some((ahead, behind)) = counts.split_once(' ') {
@@ -47,7 +70,13 @@ pub fn staged(cwd: &str) -> Staged {
                         signals.behind = behind != "-0";
                     }
                 } else if line.starts_with("1 ") || line.starts_with("2 ") {
-                    signals.dirty |= line.as_bytes().get(3).is_some_and(|c| *c != b'.');
+                    let how = line.as_bytes().get(3).map_or('.', |c| *c as char);
+                    signals.dirty |= how != '.';
+                    // 1 .M N... 100644 100644 100644 1234abc 5678def path, and a 2 has one more before it
+                    let fields = if line.starts_with('1') { 9 } else { 10 };
+                    if let Some(path) = line.splitn(fields, ' ').nth(fields - 1).filter(|_| how != '.') {
+                        edited.push((how, path.split('\t').next().unwrap_or(path).to_owned()));
+                    }
                 }
             }
         }
@@ -55,7 +84,7 @@ pub fn staged(cwd: &str) -> Staged {
     let id = raw.unwrap_or_default();
     // :100644 100644 1234abc 5678def M<tab>path
     let file = |l: &str| l.split_once('\t').and_then(|(how, path)| Some((how.rsplit(' ').next()?.chars().next()?, path.to_owned())));
-    let now = Staged { signals, files: id.lines().filter_map(file).collect(), id };
+    let now = Staged { signals, files: id.lines().filter_map(file).collect(), edited, id };
     let mut cache = util::lock(&CACHE);
     if cache.len() > 200 {
         cache.clear();
@@ -108,13 +137,20 @@ pub fn staged_changes(cwd: &str) -> Option<String> {
         _ => "changed",
     };
     let names: Vec<_> = files.iter().take(12).map(|(c, f)| format!("{f} ({})", how(*c))).collect();
+    // A small model writes about whatever it saw last unless it's told.
+    let one = |c| files.iter().all(|f| f.0 == c);
+    let note = match files.len() {
+        1 => String::new(),
+        n => format!("\nThis commit has {n} files. Read every one, and cover all of them in the message: what they do together, or each change, joined with \"and\".{}\n",
+            if one('A') { " Every file is new." } else if one('D') { " Every file is deleted." } else { "" }),
+    };
     let mut out = format!("Files: {}{}\n", names.join(", "), if files.len() > 12 { format!(" and {} more", files.len() - 12) } else { String::new() });
 
     let mut read: Vec<_> = files.iter().filter(|(_, f)| !SECRETS.is_match(f) && !MADE.is_match(f) && !f.starts_with('"')).collect();
     read.sort_by_key(|(_, f)| LAST.is_match(f));
     let paths: Vec<String> = read.iter().take(40).map(|(_, f)| format!(":(top,literal){f}")).collect();
     if paths.is_empty() {
-        return Some(out);
+        return Some(out + &note);
     }
     let mut args = vec!["-c", "core.quotepath=off", "diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "-U0", "--"];
     args.extend(paths.iter().map(String::as_str));
@@ -146,12 +182,18 @@ pub fn staged_changes(cwd: &str) -> Option<String> {
     }
     parts.sort();
     parts.truncate(FILES);
-    let others = parts.len().saturating_sub(1).max(1);
-    for (i, (.., name, text)) in parts.iter().enumerate() {
-        let room = if parts.len() == 1 { ROOM } else if i == 0 { ROOM / 2 } else { ROOM / 2 / others };
-        out += &format!("\n{name}:\n{}\n", util::head(text, room));
+    // An equal share for each, and what the short ones leave goes to the others.
+    let mut sizes: Vec<usize> = parts.iter().map(|p| util::len(&p.3)).collect();
+    sizes.sort();
+    let (mut left, mut share) = (ROOM, ROOM);
+    for (i, size) in sizes.iter().enumerate() {
+        share = left / (sizes.len() - i);
+        left -= share.min(*size);
     }
-    Some(out)
+    for (.., name, text) in &parts {
+        out += &format!("\n{name}:\n{}\n", util::head(text, share));
+    }
+    Some(out + &note)
 }
 
 fn nice(path: &str, lower: bool) -> String {
@@ -169,17 +211,39 @@ fn dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
-pub fn commit_message(snapshot: Option<&Staged>, prev: Option<&str>, lower: bool) -> Option<String> {
-    let mut files = snapshot.map(|s| s.files.clone()).unwrap_or_default();
-    if snapshot.is_some_and(|s| s.signals.staged == Some(false)) { return None; }
-    if files.is_empty() {
-        let prev = prev.filter(|p| shellparse::head(p) == "git add")?;
-        files = shellparse::words(prev)
-            .into_iter()
-            .skip(2)
-            .filter(|t| !t.value.starts_with('-') && t.value != "." && t.value != "*")
-            .map(|t| ('M', t.value))
-            .collect();
+/// What a commit takes.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Scope {
+    Staged,
+    All, // `-a`: also what's edited
+}
+
+/// None if it's something else: `--amend`, only some files, or another repository.
+pub fn scope(cmd: &str) -> Option<Scope> {
+    let toks = sp::lex(cmd);
+    let words: Vec<&str> = sp::without_prefix(&toks).iter().map(|t| t.value.as_str()).collect();
+    let ["git", "commit", rest @ ..] = words.as_slice() else { return None };
+    let mut all = false;
+    for (i, w) in rest.iter().enumerate() {
+        match *w {
+            "--amend" | "-p" | "--patch" | "-i" | "--include" | "-o" | "--only" => return None,
+            "--all" => all = true,
+            w if w.starts_with("--") => {}
+            w if w.starts_with('-') => all |= w[1..].split('m').next().is_some_and(|f| f.contains('a')),
+            _ if i > 0 && rest[i - 1].starts_with('-') => {} // the message, or the value of a flag
+            _ => return None,
+        }
+    }
+    Some(if all { Scope::All } else { Scope::Staged })
+}
+
+/// From the names of the files that go into the commit. None if there aren't any, or if it isn't known.
+pub fn commit_message(snapshot: Option<&Staged>, scope: Scope, lower: bool) -> Option<String> {
+    let now = snapshot?;
+    let mut files = now.files.clone();
+    if scope == Scope::All {
+        let new = now.edited.as_ref()?.iter().filter(|e| !now.files.iter().any(|f| f.1 == e.1));
+        files.extend(new.cloned());
     }
     let verb_of = |c| match c {
         'A' => "add",
@@ -215,15 +279,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn messages_from_git_add() {
-        let m = |c: &str, lower| commit_message(None, Some(c), lower);
-        assert_eq!(m("git add README.md", true).unwrap(), "update readme");
-        assert_eq!(m("git add README.md", false).unwrap(), "Update README");
-        assert_eq!(m("git add a.py b.py .env", true).unwrap(), "update a.py, b.py and .env");
-        assert_eq!(m("git add s/a s/b s/t/c s/d", true).unwrap(), "update s");
-        assert_eq!(m("git add a b c d", true).unwrap(), "update 4 files");
-        assert_eq!(m("git add .", true), None);
-        assert_eq!(m("ls", true), None);
+    fn messages_from_the_files() {
+        let m = |files: &[(char, &str)], lower| {
+            let now = Staged { files: files.iter().map(|f| (f.0, f.1.to_owned())).collect(), ..Default::default() };
+            commit_message(Some(&now), Scope::Staged, lower)
+        };
+        let edited = |names: &str| names.split(' ').map(|n| ('M', n.to_owned())).collect::<Vec<_>>();
+        let u = |names: &str| m(&edited(names).iter().map(|f| (f.0, f.1.as_str())).collect::<Vec<_>>(), true).unwrap();
+        assert_eq!(u("README.md"), "update readme");
+        assert_eq!(m(&[('M', "README.md")], false).unwrap(), "Update README");
+        assert_eq!(u("a.py b.py .env"), "update a.py, b.py and .env");
+        assert_eq!(u("s/a s/b s/t/c s/d"), "update s");
+        assert_eq!(u("a b c d"), "update 4 files");
+        assert_eq!(m(&[('A', "a"), ('A', "b")], true).unwrap(), "add a and b");
+        assert_eq!(m(&[], true), None);
+        assert_eq!(commit_message(None, Scope::Staged, true), None); // no guessing
+    }
+    #[test]
+    fn what_a_commit_takes() {
+        for (cmd, want) in [
+            ("git commit -m \"", Some(Scope::Staged)), ("git commit --no-verify -m \"", Some(Scope::Staged)), ("git commit -S -m \"", Some(Scope::Staged)),
+            ("git commit -am \"", Some(Scope::All)), ("git commit -a -m \"", Some(Scope::All)), ("git commit --all -m \"", Some(Scope::All)),
+            ("git commit --amend -m \"", None), ("git commit a.py -m \"", None), ("git -C web commit -m \"", None), ("git push", None),
+        ] {
+            assert_eq!(scope(cmd), want, "{cmd}");
+        }
+    }
+    #[test]
+    fn edited_files_are_only_for_commit_all() {
+        let d = crate::testing::Dir::new();
+        let cwd = d.path().to_str().unwrap();
+        let sh = |c: &str| assert!(Command::new("sh").args(["-c", c]).current_dir(cwd).output().unwrap().status.success(), "{c}");
+        sh("git init -q && touch a.py 'b c.py' d.py e.py && git add . && git -c user.name=a -c user.email=a@b commit -qm x");
+        sh("echo 1 > a.py && echo 1 > 'b c.py' && git rm -q --cached e.py && git add a.py && touch new.py");
+        forget_staged();
+        let now = staged(cwd);
+        assert_eq!(commit_message(Some(&now), Scope::Staged, true).unwrap(), "update a.py and e.py");
+        assert_eq!(commit_message(Some(&now), Scope::All, true).unwrap(), "update a.py, e.py and b c.py");
     }
     #[test]
     fn staged_changes_without_secrets() {

@@ -19,6 +19,7 @@ pub enum List {
     Make(PathBuf),
     Hosts,
     Branches(PathBuf), // the current one first
+    Refs(PathBuf),     // and remote branches and tags
     Remotes(PathBuf),
     Changed(PathBuf), // and new files
     Edited(PathBuf),
@@ -36,9 +37,10 @@ pub struct Name {
 
 // ------------------------------------------------------------------ reading
 impl List {
-    pub fn read(&self) -> Vec<Name> {
+    /// None if there was no telling, like when git took too long.
+    pub fn read(&self) -> Option<Vec<Name>> {
         let plain = |v: Vec<String>| v.into_iter().map(|text| Name { text, ..Name::default() }).collect();
-        match self {
+        Some(match self {
             List::Tool(r,cwd,tool)=>plain(super::tools::read(*r,cwd,tool)),
             List::Keywords(items) => plain(items.iter().map(|s|s.to_string()).collect()),
             List::Scripts(dir) => { let mut items: Vec<_> = scripts(dir).unwrap_or_default().into_iter().collect(); items.sort(); plain(items) },
@@ -46,32 +48,33 @@ impl List {
             List::Make(dir) => plain(targets(dir).unwrap_or_default()),
             List::Hosts => plain(hosts(&util::home_dir().join(".ssh"))),
             List::Branches(dir) => {
-                let all = git(dir, &["for-each-ref", "--sort=-committerdate", "--count=100", "--format=%(HEAD)%(refname:short)", "refs/heads/"], "\n");
+                let all = git(dir, &["for-each-ref", "--sort=-committerdate", "--count=100", "--format=%(HEAD)%(refname:short)", "refs/heads/"], "\n")?;
                 let mut all: Vec<_> = all.iter().filter_map(|b| Some(Name { text: b.get(1..)?.to_owned(), current: b.starts_with('*'), ..Name::default() })).collect();
                 all.sort_by_key(|b| !b.current);
                 all
             }
             List::Remotes(dir) => {
-                let mut all = git(dir, &["remote"], "\n");
+                let mut all = git(dir, &["remote"], "\n")?;
                 all.sort_by_key(|r| r != "origin");
                 plain(all)
             }
-            List::Changed(dir) => plain(git(dir, &["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--directory", "--no-empty-directory"], "\0")),
-            List::Edited(dir) => plain(git(dir, &["ls-files", "-z", "--modified"], "\0")),
-            List::Staged(dir) => plain(git(dir, &["diff", "--cached", "--name-only", "--relative", "--no-ext-diff", "-z"], "\0")),
-        }
+            List::Changed(dir) => plain(git(dir, &["ls-files", "-z", "--modified", "--others", "--exclude-standard", "--directory", "--no-empty-directory"], "\0")?),
+            List::Edited(dir) => plain(git(dir, &["ls-files", "-z", "--modified"], "\0")?),
+            List::Staged(dir) => plain(git(dir, &["diff", "--cached", "--name-only", "--no-renames", "--relative", "--no-ext-diff", "-z"], "\0")?),
+            List::Refs(dir) => plain(git(dir, &["for-each-ref", "--format=%(refname:short)", "refs/heads/", "refs/remotes/", "refs/tags/"], "\n")?),
+        })
     }
 }
 
-fn git(dir: &Path, args: &[&str], between: &str) -> Vec<String> {
+fn git(dir: &Path, args: &[&str], between: &str) -> Option<Vec<String>> {
     if crate::sources::cache::roots(&dir.to_string_lossy())[1].is_none() {
-        return vec![];
+        return None;
     }
     // As a repository can say what to run when git looks for changes.
     let r = util::run(Command::new("git").arg("-C").arg(dir).args(["--no-optional-locks", "-c", "core.fsmonitor=false"]).args(args), "", Duration::from_millis(300));
-    let text = r.ok().filter(|r| r.code == 0).map(|r| r.stdout).unwrap_or_default();
+    let text = r.ok().filter(|r| r.code == 0)?.stdout;
     let mut seen = HashSet::new();
-    text.split(between).filter(|s| !s.is_empty() && !s.contains('\u{fffd}') && seen.insert(*s)).take(1000).map(str::to_owned).collect()
+    Some(text.split(between).filter(|s| !s.is_empty() && !s.contains('\u{fffd}') && seen.insert(*s)).take(MOST).map(str::to_owned).collect())
 }
 
 /// What's in a folder, what changed last first. Another thread looks, as a disk or server that
@@ -192,7 +195,7 @@ pub fn has_target(targets: &[Name], cmd: &str) -> bool {
     cmd.split_whitespace().nth(1).map_or(true, |t| targets.iter().any(|n| n.text == t))
 }
 
-pub type Lists = HashMap<List, Vec<Name>>;
+pub type Lists = HashMap<List, Option<Vec<Name>>>;
 
 /// The scripts of the closest package.json, looking up to the top of the repository.
 pub fn scripts(folder: &Path) -> Option<HashSet<String>> {
@@ -210,5 +213,7 @@ pub fn scripts(folder: &Path) -> Option<HashSet<String>> {
     Some(HashSet::new())
 }
 
+/// Of what git has. A list this long may not have everything.
+pub const MOST: usize = 1000;
 const ENTRIES: usize = 4000;
 const PATIENCE: Duration = Duration::from_millis(150);

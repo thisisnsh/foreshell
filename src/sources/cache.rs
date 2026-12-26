@@ -40,11 +40,15 @@ impl Checks {
             let ok = exists(folder, &path, probe);
             known.insert((path, probe), ok);
         }
-        here.names = self.names.into_iter().map(|l| {
-            let disabled=matches!(&l,List::Tool(r,_,_) if r.setting().is_some_and(|key| !enabled.iter().any(|v|v==key)));
-            let names=if disabled {vec![]} else {l.read()};
-            (l,names)
-        }).collect();
+        let read = |l: &List| {
+            let disabled = matches!(l, List::Tool(r, _, _) if r.setting().is_some_and(|key| !enabled.iter().any(|v| v == key)));
+            if disabled { Some(vec![]) } else { l.read() }
+        };
+        // Someone is typing, so ask git and the others at the same time.
+        here.names = std::thread::scope(|s| {
+            let all: Vec<_> = self.names.into_iter().map(|l| s.spawn(move || { let names = read(&l); (l, names) })).collect();
+            all.into_iter().filter_map(|t| t.join().ok()).collect()
+        });
         here
     }
 }
@@ -127,7 +131,7 @@ impl Here {
         self.scripts.entry(folder.to_owned()).or_insert_with(|| names::scripts(Path::new(folder))).as_ref()
     }
 
-    /// A list of what's there. None if it's to be read first.
+    /// A list of what's there. None if it's to be read first, or couldn't be.
     fn names(&mut self, list: &List) -> Option<&Vec<names::Name>> {
         if let Some(todo) = &mut self.pending {
             if !self.names.contains_key(list) {
@@ -135,8 +139,8 @@ impl Here {
                 return None;
             }
         }
-        if matches!(list, List::Tool(..)) { return self.names.get(list); }
-        Some(self.names.entry(list.clone()).or_insert_with(|| list.read()))
+        if matches!(list, List::Tool(..)) { return self.names.get(list)?.as_ref(); }
+        self.names.entry(list.clone()).or_insert_with(|| list.read()).as_ref()
     }
 
     /// Everything here that what's typed could go on with, the best first.
@@ -172,6 +176,22 @@ impl Here {
             }
         }
         crate::commands::transfer::allows(cmd, |path, probe| self.check(folder, path, probe))
+    }
+
+    /// Is what it's about still there? `git diff a.py` isn't worth much once a.py is committed.
+    pub fn current(&mut self, cmd: &str, folder: &str) -> bool {
+        if !folder.starts_with('/') {
+            return true;
+        }
+        let wanted = crate::commands::still(cmd, Path::new(folder));
+        // Ask for everything first, so that all of it is read at once.
+        let mut ok = true;
+        for need in wanted {
+            let lists: Vec<_> = need.lists.iter().map(|l| self.names(l).filter(|n| n.len() < names::MOST).cloned()).collect();
+            let exists = need.path.map(|p| self.check(folder, p, Probe::Entry));
+            ok &= lists.into_iter().collect::<Option<Vec<_>>>().map_or(true, |l| (need.fits)(&l, exists.unwrap_or(false)));
+        }
+        ok
     }
 
     pub fn works(&mut self, cmd: &str, folder: &str) -> bool {
@@ -211,6 +231,44 @@ impl Here {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn git_names_that_are_still_current() {
+        let d = crate::testing::Dir::new();
+        let w = d.path();
+        let sh = |c: &str| assert!(std::process::Command::new("sh").args(["-c", c]).current_dir(w).output().unwrap().status.success(), "{c}");
+        sh("git init -q -b main && mkdir sub && touch old.py edited.py staged.py gone.py 'a b.py' sub/x.py sub/y.py && git add . && git -c user.name=a -c user.email=a@b commit -qm x");
+        sh("git branch topic && git tag v1.0 && git update-ref refs/remotes/origin/theirs HEAD");
+        sh("echo 1 > edited.py && echo 1 > 'a b.py' && echo 1 > sub/x.py && rm gone.py && echo 1 > staged.py && git add staged.py && mkdir -p new/in && touch new/in/z.py");
+        let (top, sub) = (w.to_str().unwrap(), w.join("sub"));
+        let sub = sub.to_str().unwrap();
+        let own = format!("kill {}", std::process::id());
+        for (cmd, folder, current) in [
+            ("git diff", top, true), ("git diff edited.py", top, true), ("git diff ./edited.py", top, true), ("git diff 'a b.py'", top, true), ("git diff gone.py", top, true),
+            ("git diff old.py", top, false), ("git diff staged.py", top, false), ("git diff missing.py", top, false), ("git diff edited.py old.py", top, false),
+            ("git diff --stat old.py | cat", top, false), ("git diff -- old.py", top, false), ("git diff -- edited.py", top, true),
+            ("git diff --cached staged.py", top, true), ("git diff --staged edited.py", top, false), ("git diff --staged old.py", top, false),
+            ("git diff --cached", sub, true), ("git diff sub", top, true), ("git diff sub/", top, true), ("git diff sub/y.py", top, false), ("git diff .", top, true), ("git diff *.py", top, true),
+            ("git diff x.py", sub, true), ("git diff y.py", sub, false), ("git diff ../edited.py", sub, true), ("git diff ../old.py", sub, false), ("git -C .. diff old.py", sub, false),
+            ("git diff topic", top, true), ("git diff v1.0", top, true), ("git diff origin/theirs", top, true), ("git diff merged", top, false),
+            ("git diff HEAD old.py", top, true), ("git diff HEAD~1", top, true), ("git diff main..topic", top, true), ("git diff --no-index old.py staged.py", top, true),
+            ("git add edited.py", top, true), ("git add old.py", top, false), ("git add new", top, true), ("git add new/in/z.py", top, true), ("git add new/no.py", top, false), ("git add .", top, true), ("git add -f old.log", top, true),
+            ("git restore edited.py", top, true), ("git restore old.py", top, false), ("git restore --staged staged.py", top, true), ("git restore --staged edited.py", top, false), ("git restore --source HEAD~1 old.py", top, true),
+            ("git checkout -- edited.py", top, true), ("git checkout -- old.py", top, false), ("git checkout topic", top, true), ("git checkout theirs", top, true), ("git checkout merged", top, false), ("git checkout -b merged", top, true), ("git checkout -", top, true),
+            ("git merge topic", top, true), ("git merge merged", top, false), ("git merge theirs", top, false), ("git rebase -i HEAD~3", top, true), ("git branch -d topic", top, true), ("git branch -d merged", top, false),
+            ("git diff old.py", "/", true), ("git log old.py", top, true), ("ls old.py", top, true),
+            (&own, top, true), ("kill 999999999", top, false), ("kill -9 999999999", top, false), ("kill %1", top, true),
+        ] {
+            // Nothing is ruled out before it's known, and then all of it is.
+            let mut h = Here::default();
+            h.defer();
+            assert!(h.current(cmd, folder), "{cmd}");
+            if let Some(checks) = h.take_checks() {
+                h.merge(checks.resolve(folder, &[]));
+            }
+            assert_eq!(h.current(cmd, folder), current, "{cmd} in {folder}");
+        }
+    }
 
     #[test]
     fn only_what_works_in_the_folder() {

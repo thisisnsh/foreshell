@@ -495,8 +495,8 @@ impl Tree {
     fn messages(&self, prev: Option<&str>, bare: &str) -> impl Iterator<Item = &'static Follow> + '_ {
         let same = |a: &str, b: &str| links::writer(a).is_some() && links::by_ai(a) == links::by_ai(b);
         let changed: Vec<&Link> = prev.map_or(vec![], |p| self.removed.iter().chain(&self.set).filter(|x| applies(x, p)).collect());
-        // Only what's staged is looked at, and these commit more.
-        let staged = !sp::lex(bare).iter().any(|t| ["--all", "--amend"].contains(&&*t.value) || (t.value.starts_with('-') && !t.value.starts_with("--") && t.value.contains('a')));
+        // The AI only gets to see what's staged.
+        let staged = crate::commands::git::commit::scope(bare) == Some(crate::commands::git::commit::Scope::Staged);
         let commit = bare.ends_with('"') && sp::head(bare) == "git commit";
         starters::MESSAGES.iter().filter(move |m| commit && self.usable(&m.then) && (staged || !links::by_ai(&m.then)) && !changed.iter().any(|x| same(&x.then, &m.then)))
     }
@@ -694,7 +694,7 @@ impl Tree {
         let mut starts: BTreeMap<String, u32> = BTreeMap::new();
         if let (Some(h), Some(folder)) = (&mut self.here, folder) {
             items.retain(|x| {
-                if !h.allows(&x.cmd, folder) {return false;}
+                if !h.allows(&x.cmd, folder) || !there.contains_key(&x.cmd) && !h.current(&x.cmd, folder) { return false; }
                 if there.contains_key(&x.cmd) && !follows.contains_key(&x.cmd) {
                     return true;
                 }

@@ -20,8 +20,8 @@ const MAX_TOKENS: u64 = 40;
 pub const OLLAMA_URL: &str = "http://localhost:11434/v1";
 // Tried on real commits with Apple's model. Examples don't belong here: small models copy them.
 const SYSTEM: &str = "You describe what a programmer changed. You get the changed files and a diff: + lines are new, - lines are gone, \
-    and a - line followed by a similar + line was edited. Work out the one main change from the lines themselves. \
-    Name the specific feature, function, setting or page. Reply with only that, on one line, without quotes.";
+    and a - line followed by a similar + line was edited. Work out from the lines themselves what the commit does as a whole. \
+    Name the specific features, functions, settings or pages, not the files. Reply with only that, on one line, without quotes.";
 
 /// What to ask: the staged changes, how the message should be, and the command if it says more.
 pub fn question(changes: &str, how: &str, command: Option<&str>) -> String {

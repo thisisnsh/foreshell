@@ -228,7 +228,7 @@ mod tests {
     use std::process::Command;
 
     fn offer(typed: &str, cwd: &Path) -> Vec<String> {
-        completions(typed, cwd.to_str().unwrap(), |l| Some(l.read()))
+        completions(typed, cwd.to_str().unwrap(), |l| l.read())
     }
     fn put(d: &Path, names: &[&str]) {
         for n in names {
@@ -332,7 +332,7 @@ mod tests {
         std::fs::write(w.join("config.d/a.conf"), "Host inner # note\n").unwrap();
         std::fs::write(w.join("config.d/b.txt"), "Host never\n").unwrap();
         assert_eq!(hosts(w), ["staging", "stage-2", "quoted", "inner"]);
-        let offer = |typed: &str| completions(typed, w.to_str().unwrap(), |l| Some(if *l == List::Hosts { hosts(w).into_iter().map(|text| Name { text, ..Name::default() }).collect() } else { l.read() }));
+        let offer = |typed: &str| completions(typed, w.to_str().unwrap(), |l| if *l == List::Hosts { Some(hosts(w).into_iter().map(|text| Name { text, ..Name::default() }).collect()) } else { l.read() });
         assert_eq!(offer("ssh st"), ["ssh staging", "ssh stage-2"]);
         assert_eq!(offer("ssh -p 22 me@i"), ["ssh -p 22 me@inner"]);
         assert_eq!(offer("scp s"), ["scp stuff.txt", "scp staging:", "scp stage-2:"]);
@@ -376,6 +376,9 @@ mod tests {
         git(&["branch", "-d", "feature/login"]);
         cache.forget();
         assert!(!cache.allows("git switch feature/login", folder));
+        assert_eq!(offer("git restore ", w), ["git restore sub/c.txt"]);
+        assert_eq!(offer("git restore --staged ", w), ["git restore --staged a.txt"]);
+        assert_eq!(offer("git checkout -- ", w), ["git checkout -- sub/c.txt"]);
         for none in ["git switch -c f", "git commit ", "git "] {
             assert!(offer(none, w).is_empty(), "{none}");
         }
