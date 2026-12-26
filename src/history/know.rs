@@ -125,7 +125,7 @@ pub fn export(home: &Home) -> Result<Value, Problem> {
             if o["kind"] != "learned" {
                 continue;
             }
-            let good = [when, then].iter().all(|c| travels(c) && starters::runnable(c)) && !providers::is_destructive(then);
+            let good = [when, then].iter().all(|c| travels(c) && starters::runnable(c));
             if good && links::validate(&json!(when), &json!(then), &o["count"]).is_ok() {
                 learned.push(row(when, then, o["count"].as_i64().unwrap_or(1)));
             }
@@ -193,18 +193,17 @@ pub fn import(home: &Home, path: &Path) -> Result<Imported, Problem> {
         _ => return Err("That file has no suggestions in it.".into()),
     };
     let mut res = Imported::default();
-    let mut check = |rows: Vec<Value>, own: bool| -> Vec<links::Link> {
+    let mut check = |rows: Vec<Value>| -> Vec<links::Link> {
         let n = rows.len();
         let good: Vec<_> = rows
             .iter()
             .filter_map(|r| links::Link::from_row(r).ok())
             .filter(|x| !(x.when.clone() + &x.then).contains(char::is_control)) // could disguise what it does
-            .filter(|x| own || !providers::is_destructive(&x.then))
             .collect();
         res.skipped += n - good.len();
         good
     };
-    let (yours, learned) = (check(yours, true), check(learned, false));
+    let (yours, learned) = (check(yours), check(learned));
     home.ensure();
     if !yours.is_empty() {
         Links::open(&home.links()).merge(&yours)?;
@@ -329,7 +328,7 @@ mod tests {
         }
         let got = go(r#"{"foreshell": 1, "yours": [{"when": "a", "then": "b"}, {"when": "a"}, 7, {"when": "a", "then": "b\u001b[8m"}],
             "learned": [{"when": "ls", "then": "rm -rf x", "score": 90}, {"when": "ls", "then": "pwd", "score": 9000}, {"when": "ls", "then": "pwd", "score": 9}]}"#).unwrap();
-        assert_eq!((got.yours.len(), got.learned, got.skipped), (1, 1, 5));
+        assert_eq!((got.yours.len(), got.learned, got.skipped), (1, 2, 4));
         assert_eq!(go(r#"[{"id": 9, "when": "x", "then": "y", "score": 3}]"#).unwrap().yours.len(), 1);
         assert_eq!(Links::open(&home.links()).items.len(), 2);
         // Never over someone's other files.

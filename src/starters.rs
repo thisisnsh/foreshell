@@ -100,7 +100,7 @@ pub fn programs(buffer: &str) -> Vec<String> {
         *all = Some((Instant::now(), names));
     }
     let all = &all.as_ref().unwrap().1;
-    all.iter().filter(|n| n.starts_with(buffer) && *n != buffer).take(5).cloned().collect()
+    all.iter().filter(|n| n.starts_with(buffer) && *n != buffer).cloned().collect()
 }
 
 #[cfg(test)]

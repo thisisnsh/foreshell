@@ -87,6 +87,7 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "dismiss": "left",  // the key for it (zsh): "left" or "esc"
             "all_tabs": true,   // also pick up commands from shells without foreshell
         },
+        "never": [],
         "live": {"docker":false,"gh":false,"kubectl":false,"terraform":false},
         "llm": {
             "enabled": "auto",  // on when the model works on this machine; or true, false

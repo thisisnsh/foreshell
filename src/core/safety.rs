@@ -1,7 +1,7 @@
 use regex::Regex;
 use std::sync::LazyLock;
 // -------------------------------------------------------------------- safety
-/// Something should be lost only by commands that people run themselves again and again.
+/// Test-only lint for bundled examples. Never used for prediction.
 pub fn is_destructive(cmd: &str) -> bool {
     static RE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(

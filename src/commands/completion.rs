@@ -260,7 +260,7 @@ mod tests {
         assert_eq!(offer("cd .", w), ["cd .config"]);
         assert_eq!(offer("python3 r", w), ["python3 run.py"]);
         assert_eq!(offer("grep x n", w), ["grep x notes.txt"]);
-        assert!(offer("cp notes.txt ru", w).is_empty()); // avoid overwriting run.py
+        assert_eq!(offer("cp notes.txt ru", w), ["cp notes.txt run.py"]);
         assert_eq!(offer("mv notes.txt we",w),["mv notes.txt web/"]);
         assert_eq!(offer("mv notes.txt run.py web",w),["mv notes.txt run.py web/"]);
         for none in ["cd", "c", "mytool n", "grep n", "cat -", "cat $H", "cat *", "cat ~n", "cat https://web/", "cd web s", "python3 n", "python3 -m r", "cat nowhere/", "cat notes.txt n", "'cat n", "cat 'notes.txt'", "cat x#", "# cat n", ""] {
@@ -372,10 +372,10 @@ mod tests {
         assert_eq!(offer("git push -u origin ", w), ["git push -u origin main", "git push -u origin feature/login"]);
         let mut cache = crate::sources::cache::Here::default();
         let folder = w.to_str().unwrap();
-        assert!(cache.allows("git switch feature/login", folder, "git switch "));
+        assert!(cache.allows("git switch feature/login", folder));
         git(&["branch", "-d", "feature/login"]);
         cache.forget();
-        assert!(!cache.allows("git switch feature/login", folder, "git switch "));
+        assert!(!cache.allows("git switch feature/login", folder));
         for none in ["git switch -c f", "git commit ", "git "] {
             assert!(offer(none, w).is_empty(), "{none}");
         }

@@ -7,6 +7,7 @@ mod core;
 mod daemon;
 mod history;
 mod menu;
+mod never;
 mod report;
 mod settings;
 mod setup;
@@ -151,6 +152,8 @@ enum Cmd {
         #[arg(short, default_value_t = 5)]
         k: usize,
     },
+    /// Hide matching suggestions (PATTERN, list, or remove ID)
+    Never { args: Vec<String> },
     /// Delete every recorded command that contains TEXT
     Forget { text: String },
     /// Open a GitHub bug report for you to review and submit
@@ -325,6 +328,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
         ("update", "install the latest or a specific release"),
         ("predict", "what it would suggest, and why"),
         ("stats", "keystrokes saved, and what you use most"),
+        ("never PATTERN", "hide matching suggestions"),
         ("forget TEXT", "delete recorded commands with that text"),
         ("report", "open a bug report on GitHub"),
         ("uninstall", "remove it"),
@@ -708,6 +712,7 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             let sid = if after.is_empty() { util::env("FORESHELL_TAB") } else { None };
             predict(home, json!({"sid": sid, "buffer": buffer, "cwd": cwd, "k": k, "history": after, "wait": 8}))
         }
+        Cmd::Never { args } => never::run(home, &args),
         Cmd::Forget { text } => forget(home, &text),
         Cmd::Report { title, print } => {
             let url = report::issue_url(title.as_deref());
@@ -819,6 +824,6 @@ mod tests {
     #[test]
     fn the_help_has_what_people_need_and_no_more() {
         let shown: Vec<_> = Cli::command().get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name().to_owned()).collect();
-        assert_eq!(shown, ["install", "uninstall", "settings", "update", "version", "teach", "suggestions", "stats", "predict", "forget", "report", "eval"]);
+        assert_eq!(shown, ["install", "uninstall", "settings", "update", "version", "teach", "suggestions", "stats", "predict", "never", "forget", "report", "eval"]);
     }
 }

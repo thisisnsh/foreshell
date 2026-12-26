@@ -17,9 +17,12 @@
 <tr><td class="m">make</td><td>The targets in the Makefile. foreshell reads the file and never runs <code>make</code> for this.</td></tr>
 <tr><td class="m">npm run</td><td>The scripts in <code>package.json</code>. Also for pnpm, yarn and bun.</td></tr>
 <tr><td class="m">ssh, scp …</td><td>The hosts in <code>~/.ssh/config</code></td></tr>
+<tr><td class="m">claude --resume, codex resume, codex fork</td><td>Recent session IDs for this folder. <a href="https://github.com/thisisnsh/foreshell#resume-the-session-from-this-tab">Optional hooks</a> put the current tab's session first.</td></tr>
+<tr><td class="m">aws --profile, brew info, tmux attach -t</td><td>Configured profiles, installed packages and local sessions</td></tr>
 <tr><td class="m">git switch, merge …</td><td>Branches</td></tr>
 <tr><td class="m">git push, pull, fetch</td><td>Remotes, then branches</td></tr>
 <tr><td class="m">git add, git diff</td><td>Changed files, and new ones for <code>git add</code></td></tr></tbody></table>
+<p>For live container names in <code>docker logs</code>, run <code>foreshell settings live-docker on</code>. You can also enable <code>live-gh</code>, <code>live-kubectl</code> and <code>live-terraform</code> individually. These lookups are off by default because the tools may contact configured services using your existing credentials.</p>
 <p>In zsh, <kbd>↓</kbd> lists up to 20 and scrolls. When you accept a folder with a <code>/</code> at the end, it goes on with what's in it. In bash 4 or newer, type the start and press <kbd>→</kbd>. bash 3.2 can't show these.</p></section>
 <section id="usage-menus"><h2>Settings, suggestions and stats</h2>
 <div class="code"><pre>foreshell settings
@@ -29,7 +32,8 @@ foreshell stats</pre><button type="button">Copy</button></div>
 <section id="usage-suggestions"><h2>Suggestions</h2>
 <p>A suggestion says “after this command, offer that one”. foreshell learns them by itself, starting from common ones and your shell history, and you can add your own.</p>
 <p>If you often create a file and then read it, foreshell can learn <code>touch {file}</code> → <code>cat {file}</code>. After <code>touch notes</code>, it can offer <code>cat notes</code> even if you've never used that name. The name can carry over past a quick <code>ls</code> or <code>pwd</code> in the same tab. It keeps meaningful choices like <code>make test</code> and <code>npm run build</code> distinct. This works with AI off.</p>
-<p>For a new <code>rm</code> or <code>rmdir</code> target, automatic learning requires a repeated pattern. Type the verb and a space first. The target must be a single file or directory from the immediately preceding command, in the current directory, with no flags or wildcards. Symlinks are excluded.</p>
+<p>Foreshell can also learn <code>touch {file}</code> → <code>rm {file}</code> and <code>mkdir {dir}</code> → <code>rmdir {dir}</code>. Review suggestions before accepting them, including commands that can delete or overwrite files.</p>
+<p>To hide suggestions and keep your history, use <code>foreshell never</code>. The list starts empty. An exact command hides just that command. A separate <code>...</code> matches zero or more words, so <code>foreshell never 'rm ...'</code> hides <code>rm</code> and its arguments while leaving <code>rmdir</code> visible. Run <code>foreshell never list</code> to see the numbers and <code>foreshell never remove 1</code> to restore the first entry.</p>
 <div class="code"><pre>foreshell suggestions
 foreshell teach
 foreshell teach 'mkdir {a}' 'cd {a}'
@@ -89,4 +93,5 @@ foreshell settings ai off</pre><button type="button">Copy</button></div>
 <tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell teach</td><td>Teach a follow-up</td></tr><tr><td class="m">foreshell update [VERSION]</td><td>Install the latest or a specific version</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr>
 <tr><td class="m">foreshell eval [--with-taught]</td><td>Replays history to measure suggestions, optionally including your rules</td></tr>
 <tr><td class="m">foreshell report [TITLE]</td><td>Opens a <a href="help.html#help-bug">GitHub bug report</a> for you to review</td></tr>
+<tr><td class="m">foreshell never PATTERN</td><td>Hides matching suggestions and keeps your history</td></tr>
 <tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

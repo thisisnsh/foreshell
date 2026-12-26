@@ -1,4 +1,4 @@
-use crate::commands::filesystem::{target,READERS};
+use crate::commands::filesystem::target;
 use crate::commands::completion;
 use super::names::{self, List, Lists};
 use crate::util;
@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Probe { Entry, Any, Directory, File, RemoveFile, RemoveDir }
+pub(crate) enum Probe { Entry, Any, Directory, File, NonDirectory, DirectoryEntry }
 
 /// Files can come and go without a command being run.
 const FRESH: Duration = Duration::from_secs(2);
@@ -63,8 +63,8 @@ fn exists(folder: &str, path: &str, probe: Probe) -> bool {
         _ if probe == Probe::Directory => full.is_dir(),
         _ if probe == Probe::Entry => full.symlink_metadata().is_ok(),
         _ if probe == Probe::File => full.is_file(),
-        _ if probe == Probe::RemoveFile => full.symlink_metadata().is_ok_and(|m| m.is_file()),
-        _ if probe == Probe::RemoveDir => full.symlink_metadata().is_ok_and(|m| m.is_dir()),
+        _ if probe == Probe::NonDirectory => full.symlink_metadata().is_ok_and(|m| !m.is_dir()),
+        _ if probe == Probe::DirectoryEntry => full.symlink_metadata().is_ok_and(|m| m.is_dir()),
         _ => full.exists(),
     }
 }
@@ -160,7 +160,7 @@ impl Here {
         }
     }
 
-    pub fn allows(&mut self, cmd: &str, folder: &str, typed: &str) -> bool {
+    pub fn allows(&mut self, cmd: &str, folder: &str) -> bool {
         if !folder.starts_with('/') {
             return true;
         }
@@ -171,7 +171,7 @@ impl Here {
                     || names.iter().any(|n| n.text == branch && !n.current);
             }
         }
-        crate::commands::transfer::allows(cmd, typed, |path, probe| self.check(folder, path, probe))
+        crate::commands::transfer::allows(cmd, |path, probe| self.check(folder, path, probe))
     }
 
     pub fn works(&mut self, cmd: &str, folder: &str) -> bool {
@@ -185,19 +185,8 @@ impl Here {
             return script.starts_with('-') || all.map_or(true, |a| a.contains(script)); // can't read it: no telling
         }
         let Some((path, _)) = target(cmd) else { return true };
-        let probe = match cmd.split_whitespace().next() {
-            Some("cd" | "rmdir") => Probe::Directory,
-            Some(p) if READERS.contains(&p) => Probe::File,
-            _ => Probe::Any,
-        };
+        let probe = crate::commands::filesystem::probe(cmd);
         self.check(folder, path, probe)
-    }
-
-    /// Check the actual entry, not the destination of a symlink.
-    pub fn removable(&mut self, folder: &str, path: String, dir: bool) -> bool {
-        if !folder.starts_with('/') { return false; }
-        self.refresh();
-        self.check(folder, path, if dir { Probe::RemoveDir } else { Probe::RemoveFile })
     }
 
     fn check(&mut self, folder: &str, path: String, probe: Probe) -> bool {
@@ -239,6 +228,8 @@ mod tests {
             ("cd web", top, true), ("cd web", sub, false), ("cd ..", sub, true), ("cd -", top, true), ("cd ~", top, true), ("cd $X", top, true), ("cd nope", top, false),
             ("cat 'a b.p12'", top, true), ("cat a\\ b.p12 | wc", top, true), ("cat b.p12", top, false), ("cat > new.txt", top, true),
             ("base64 -i a.p12", top, false), ("base64 -i < 'a b.p12'", top, true), ("rm *.p12", top, true), ("rm *.txt", top, false), ("rm web/*.json", top, true),
+            ("rm web", top, false), ("rm -rf web", top, true), ("rmdir web", top, true),
+            ("rm missing", top, false), ("rmdir a.py", top, false),
             ("open -a Safari", top, true), ("open https://x.io/a.html", top, true), ("python3 -m http.server", top, true), ("python3 x.py", top, false),
             ("ls nope.txt", top, true), ("cd nope", "", true),
         ] {

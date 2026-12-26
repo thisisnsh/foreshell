@@ -1,18 +1,18 @@
-use super::completion::Input;
-use super::completion::Kind;
-use crate::sources::names::List;
 use crate::{
     shellparse as sp,
     sources::sessions::{self, Query},
 };
 
-pub(super) fn complete(input: &Input) -> Vec<(List, Kind)> {
-    let flags: &[&str] = match input.program {
-        "claude" if input.value().starts_with('-') => &["--resume ", "--continue", "-r "],
-        "codex" if input.given.is_empty() => &["resume ", "fork "],
-        _ => return vec![],
-    };
-    vec![(List::Keywords(flags), Kind::Keyword)]
+/// Each handler describes its own flags. The parser tracks token positions and quoting.
+pub(super) enum Argument {
+    Resume,
+    All,
+    IncludeExec,
+    Stop,
+    Value,
+    Directory,
+    Flag,
+    Positional,
 }
 
 pub struct Slot<'a> {
@@ -28,9 +28,11 @@ pub fn slot<'a>(buf: &'a str, cwd: &str) -> Option<Slot<'a>> {
     let start = tokens.iter().rposition(|t| t.op).map_or(0, |i| i + 1);
     let args = sp::without_prefix(&tokens[start..]);
     let tool = args.first()?.value.as_str();
-    if !matches!(tool, "claude" | "codex") {
-        return None;
-    }
+    let classify = match tool {
+        "claude" => super::claude::argument,
+        "codex" => super::codex::argument,
+        _ => return None,
+    };
     let mut waiting = false;
     let mut value = false;
     let mut all = false;
@@ -48,42 +50,21 @@ pub fn slot<'a>(buf: &'a str, cwd: &str) -> Option<Slot<'a>> {
             cd = false;
             continue;
         }
-        if tool == "claude" && matches!(arg, "--resume" | "-r")
-            || tool == "codex" && matches!(arg, "resume" | "fork") && !waiting
-        {
-            if t.end == buf.len() {
-                return None;
+        use Argument::*;
+        match classify(arg, waiting && t.end == buf.len()) {
+            Resume if t.end == buf.len() || waiting => return None,
+            Resume => waiting = true,
+            All => all = true,
+            IncludeExec => include_exec = true,
+            Stop => return None,
+            Value => value = true,
+            Directory => {
+                value = true;
+                cd = true;
             }
-            waiting = true;
-        } else if tool == "codex" && arg == "--all" {
-            all = true;
-        } else if tool == "codex" && arg == "--include-non-interactive" {
-            include_exec = true;
-        } else if matches!(arg, "--last" | "--continue" | "--remote" | "--") {
-            return None;
-        } else if matches!(
-            arg,
-            "--model"
-                | "--config"
-                | "--profile"
-                | "--sandbox"
-                | "--permission-mode"
-                | "--settings"
-                | "--agent"
-                | "--name"
-                | "--cd"
-                | "-C"
-                | "-m"
-                | "-p"
-                | "-c"
-        ) {
-            value = true;
-            cd = matches!(arg, "-C" | "--cd");
-        } else if !arg.starts_with('-') || waiting && t.end == buf.len() && tool == "codex" {
-            if !waiting || t.end != buf.len() {
-                return None;
-            }
-            at = t.start;
+            Flag => (),
+            Positional if waiting && t.end == buf.len() => at = t.start,
+            Positional => return None,
         }
     }
     if !waiting || value {
@@ -152,6 +133,16 @@ mod tests {
         ] {
             assert!(slot(cmd, "/repo").is_none(), "{cmd}");
         }
+        assert!(slot("claude --permission-mode plan --resume ", "/repo").is_some());
+        assert!(
+            slot(
+                "codex --profile work fork --include-non-interactive ",
+                "/repo"
+            )
+            .unwrap()
+            .query
+            .include_exec
+        );
         let request = slot("env X=y codex -C app resume --all 01", "/repo").unwrap();
         assert!(request.query.all);
         assert_eq!(request.query.cwd, "/repo/app");

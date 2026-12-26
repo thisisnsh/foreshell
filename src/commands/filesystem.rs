@@ -67,7 +67,31 @@ const CHECK_PATH: &[&str] = &[
     "cd", "source", "cat", "bat", "less", "more", "head", "tail", "wc", "vim", "open", "python3",
     "base64", "rm", "rmdir",
 ];
-pub(crate) const READERS: &[&str] = &["cat", "bat", "less", "more", "head", "tail", "wc"];
+const READERS: &[&str] = &["cat", "bat", "less", "more", "head", "tail", "wc"];
+
+pub(crate) fn probe(cmd: &str) -> crate::sources::cache::Probe {
+    use crate::sources::cache::Probe;
+    let mut words = cmd.split_whitespace();
+    match words.next() {
+        Some("cd") => Probe::Directory,
+        Some("rmdir") => Probe::DirectoryEntry,
+        Some("rm") => {
+            let recursive = words
+                .take_while(|w| w.starts_with('-') && *w != "--")
+                .any(|w| {
+                    matches!(w, "--recursive" | "--dir")
+                        || !w.starts_with("--") && w.contains(['r', 'R', 'd'])
+                });
+            if recursive {
+                Probe::Entry
+            } else {
+                Probe::NonDirectory
+            }
+        }
+        Some(p) if READERS.contains(&p) => Probe::File,
+        _ => Probe::Any,
+    }
+}
 
 /// The file or folder it's about, and where that starts in the command. None if there isn't one,
 /// or no telling which.

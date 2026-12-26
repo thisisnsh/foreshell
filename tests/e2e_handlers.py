@@ -72,7 +72,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert OLD in output and "claude · recent session" in output, output
         assert "codex fork --last" in query("codex fork ")
         assert query("codex resume --last ") == []
-        assert query("mv source ") == ["mv source archive/"], query("mv source ")
+        assert set(query("mv source ")) == {"mv source archive/", "mv source existing"}, query("mv source ")
         assert not query("mv missing ")
         (cwd / "archive" / "source").touch()
         # Simulate a prompt after the filesystem change to expire cached paths.
@@ -80,12 +80,29 @@ with tempfile.TemporaryDirectory() as tmp:
             sock.connect(str(home / "foreshell.sock"))
             sock.sendall(f"R\x1fleft\x1f0\x1f1\x1f{cwd}\x1ftouch archive/source\nPING\n".encode())
             assert sock.recv(256).startswith(b"PONG")
-        assert "mv source archive/" not in query("mv source ")
+        assert "mv source archive/" in query("mv source ")
         for buf in ["gh pr view ", "docker logs ", "kubectl logs ", "terraform workspace select "]:
             assert buf + "demo" not in query(buf)
         assert not list(root.glob("*.log"))
         for buf in ["aws --profile ", "brew info ", "tmux attach -t "]:
             assert query(buf) == [buf + "demo"], query(buf)
+        # Reload without losing tab state, including across manual removal.
+        fs("never", "codex resume " + OLD)
+        assert query("codex resume ")[0] == "codex resume " + NEW
+        fs("never", "mv ...")
+        assert not query("mv source ")
+        assert "mv ..." in fs("never", "list")
+        fs("never", "remove", "2")
+        assert "mv source archive/" in query("mv source ")
+        fs("never", "remove", "1")
+        assert query("codex resume ")[0] == "codex resume " + OLD
+        fs("never", "aws ...")
+        assert not query("aws --profile ")
+        fs("stop")
+        fs("start")
+        assert not query("aws --profile ")
+        fs("never", "remove", "1")
+        assert query("aws --profile ") == ["aws --profile demo"]
         fs("stop")
         (home / "config.json").write_text(json.dumps({"live":dict(gh=True,docker=True,kubectl=True,terraform=True)}))
         fs("start")

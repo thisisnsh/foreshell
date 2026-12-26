@@ -80,31 +80,6 @@ pub fn recent(before: &[String]) -> Option<&str> {
     (!s.slots.is_empty()).then_some(earlier)
 }
 
-/// The only destructive completion allowed for a *new* name. Both commands
-/// must refer to the same single local entry, with no flags or shell syntax.
-pub fn removal(prev: &str, cmd: &str, typed: &str) -> Option<(String, bool)> {
-    let dir = if typed.starts_with("rmdir ") { true }
-        else if typed.starts_with("rm ") { false } else { return None };
-    let tokens = sp::lex(prev);
-    let s = shape(prev, &tokens)?;
-    let [(i, role)] = s.slots.as_slice() else { return None };
-    let expected = if dir { "dir" } else { "file" };
-    if *role != expected || tokens.iter().any(|t| t.op) {
-        return None;
-    }
-    let path = &tokens[*i];
-    let raw = path.raw(prev);
-    let local = path.value.strip_prefix("./").unwrap_or(&path.value);
-    let simple = |c: char| c.is_alphanumeric() || " ._-".contains(c);
-    if !local.chars().all(simple) || matches!(local, "" | "." | "..")
-        || !(raw == path.value || raw == format!("'{}'", path.value) || raw == format!("\"{}\"", path.value))
-    {
-        return None;
-    }
-    let verb = if dir { "rmdir" } else { "rm" };
-    (cmd == format!("{verb} {raw}")).then(|| (path.value.clone(), dir))
-}
-
 /// Apply the same file filters as completion. Editing a Python script
 /// followed by running it doesn't make a text file a Python script.
 pub fn suitable(cmd: &str) -> bool {

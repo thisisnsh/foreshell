@@ -132,6 +132,7 @@ fn history_tree(home: &Home, links: &Links, events: &[Event], usage: &[Usage]) -
     // Reuse the privacy-filtered usage log. Pairwise comparisons stay in memory.
     let feedback: HashMap<_, _> = usage.iter().rev().take(600).map(|u| (u.ts.to_bits(), u)).collect();
     let mut t = Tree::new(starters::follow_ups(home), links.items.clone(), links.removed.clone());
+    t.set_exclusions(crate::never::load(home));
     t.here = Some(Here::default());
     let mut tabs: HashMap<&str, Vec<&str>> = HashMap::new();
     let mut exits = HashMap::new();
@@ -161,7 +162,8 @@ impl Replay {
         if let Some(error) = links.error {
             return Err(error);
         }
-        let tree = Tree::new(starters::follow_ups(home), links.items.clone(), links.removed.clone());
+        let mut tree = Tree::new(starters::follow_ups(home), links.items.clone(), links.removed.clone());
+        tree.set_exclusions(crate::never::load(home));
         Ok(Replay(State { tree, sessions: HashMap::new(), links, written: HashMap::new() }))
     }
 }
@@ -232,7 +234,7 @@ impl State {
         let yours = found.first().and_then(|f| f.yours);
         let (mut cands, mut ask): (Vec<Cand>, Option<Ask>) = (vec![], None);
         let fits = |c: &str| c.starts_with(buf) && c != buf && is_usable(c)
-            && crate::commands::permitted_suffix(buf,c);
+            && self.tree.allowed(c);
         for f in found {
             let source = match f.step {
                 _ if f.yours.is_some() => "yours",
@@ -278,7 +280,7 @@ impl State {
             }
         }
         if cands.is_empty() && !buf.is_empty() && !self.tree.here.as_ref().is_some_and(Here::needs_checks) {
-            let more = starters::programs(buf).into_iter().filter(|c| !providers::is_destructive(c));
+            let more = starters::programs(buf).into_iter().filter(|c| self.tree.allowed(c)).take(5);
             cands.extend(more.map(|cmd| Cand { cmd, source: "program", step: Step::Rest, share: 0.0 }));
         }
         Decision { yours, show: !buf.is_empty() && !cands.is_empty(), cands, ask }
@@ -513,7 +515,7 @@ impl Engine {
                         cmd.starts_with(&ctx.buffer)
                             && cmd != &ctx.buffer
                             && is_usable(cmd)
-                            && crate::commands::permitted_suffix(&ctx.buffer, cmd)
+                            && st.tree.allowed(cmd)
                     })
                     .map(|cmd| Cand {
                         cmd,
@@ -662,6 +664,11 @@ impl Engine {
 
     /// For the command line and its menus: what would be offered, and why.
     pub fn query(&self, q: &Value) -> Value {
+        if q["reload_never"] == true {
+            let rules = crate::never::load(&self.home);
+            self.state().tree.set_exclusions(rules);
+            return json!(true);
+        }
         if let (Some(tool @ ("claude" | "codex")), Some(sid), Some(cwd), Some(id)) = (
             q["agent"].as_str(),
             q["sid"].as_str(),
@@ -866,6 +873,35 @@ mod tests {
     }
 
     // ---------------------------------------------------- what is suggested
+    #[test]
+    fn agent_history_and_exclusions_survive_reload() {
+        let d = Dir::new();
+        let cwd = d.path().to_str().unwrap();
+        let claude = "claude --dangerously-skip-permissions";
+        let codex = "codex --dangerously-bypass-approvals-and-sandbox";
+        let e = engine(&d, json!({}));
+        for _ in 0..6 {
+            run(&e, "train", cwd, &[codex, claude, claude]);
+        }
+        let e = engine(&d, json!({}));
+        assert_eq!(first(&e, "", "c"), claude);
+        assert_eq!(first(&e, "", "co"), codex);
+        let mut cfg = d.home().load();
+        cfg["never"] = json!([claude, "codex ..."]);
+        d.home().save(&cfg).unwrap();
+        e.query(&json!({"reload_never": true}));
+        for instance in [&e, &engine(&d, json!({}))] {
+            let (commands, _) = after(instance, "", "c");
+            assert!(!commands.contains(&claude.to_string()));
+            assert!(!commands.contains(&codex.to_string()));
+        }
+        cfg["never"] = json!([]);
+        d.home().save(&cfg).unwrap();
+        e.query(&json!({"reload_never": true}));
+        assert_eq!(first(&e, "", "c"), claude);
+        assert_eq!(first(&e, "", "co"), codex);
+    }
+
     #[test]
     fn learned_paths_survive_reload_and_stay_in_their_tab() {
         let d = Dir::new();

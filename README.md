@@ -183,12 +183,12 @@ Foreshell can suggest names you’ve never used. It combines local information w
 | `git switch `, `git merge `, `git rebase ` and others | Branches |
 | `git push `, `git pull `, `git fetch ` | Remotes, then branches |
 | `git add `, `git diff ` | Changed files, and new ones for `git add` |
-| `mv `, `cp `, `ln ` | Existing sources, then destination directories. Type a new name to rename a file. Foreshell checks for collisions inside the destination. |
+| `mv `, `cp `, `ln ` | Existing sources and destinations, including files that could be overwritten. Multiple sources require a directory. |
 | `claude --resume `, `claude -r ` | Claude sessions in this project, most recently modified first |
 | `codex resume `, `codex fork ` | Recent interactive sessions in this directory and `--last`. Use `--all ` to include other directories |
 | `cargo run --bin `, `--example `, `-p ` | Binaries, examples and workspace packages from offline Cargo metadata |
 | `brew info `, `aws --profile `, `tmux attach -t ` | Installed packages, configured profiles and tmux sessions |
-| `kill -0 12` | Your process IDs after at least two digits. Signal zero checks process existence. |
+| `kill -0 12` | Matching process IDs for your user. Signal zero checks process existence. |
 
 In zsh, `↓` lists up to 20 and scrolls. When you accept a folder with a `/` at the end, it goes on with what's in it.
 In bash 4 or newer, press `→` after typing the start. bash 3.2 can't show these.
@@ -214,7 +214,7 @@ The hook passes the session ID and working directory to the local daemon. Tab pr
 last until it restarts. Directory lookup works independently, using Claude project filenames
 and modification times or a read-only query of Codex’s local threads database. These formats
 can change across versions. Foreshell keeps the results in memory. Commands you run go
-through the usual history filters. Only flags you type can enable permission bypass in an agent suggestion.
+through the usual history filters. Previously used flags, including permission bypass flags, can appear in suggestions.
 
 ### Optional background queries
 
@@ -244,9 +244,25 @@ The name can carry over past a quick `ls` or `pwd` in the same tab. When you sta
 `touch`, foreshell waits for you to begin the filename before looking up old names.
 It keeps meaningful choices like `make test` and `npm run build` distinct. This works with AI off.
 
-For a new `rm` or `rmdir` target, automatic learning requires a repeated pattern. Type the verb
-and a space first. The target must be a single file or directory from the immediately preceding
-command, in the current directory, with no flags or wildcards. Symlinks are excluded.
+The same learning applies to `touch {file}` → `rm {file}` and `mkdir {dir}` → `rmdir {dir}`.
+Foreshell can suggest commands that delete or overwrite files. Check the suggestion before accepting it.
+
+### Hide suggestions
+
+The exclusion list starts empty. Use `never` to hide suggestions from any source while keeping
+your history. Patterns match whole commands, including flags. A separate `...` matches zero
+or more words. For example, `rm ...` also matches bare `rm` and leaves `rmdir` visible.
+Rules are local to your Foreshell configuration and take effect immediately.
+
+```sh
+foreshell never 'rm old.txt'      # just this command
+foreshell never 'rm -rf ...'     # this sequence of flags and any arguments
+foreshell never list
+foreshell never remove 2         # use the number from the current list
+foreshell never                  # manage rules interactively
+```
+
+### Manage follow-ups
 
 ```sh
 foreshell suggestions                                      # see and change them in a menu
@@ -361,6 +377,7 @@ variable that you name with `--key-env`.
 | `foreshell stats` | Keystrokes saved, what to teach it and what you use most |
 | `foreshell eval [--with-taught]` | Replays history to measure suggestions, optionally including your rules |
 | `foreshell report [TITLE]` | Opens a GitHub bug report for you to review |
+| `foreshell never PATTERN` | Hides suggestions matching the pattern |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
 | `foreshell install` | Sets up your shell |
 | `foreshell uninstall` | Removes it from your shell |
@@ -470,6 +487,8 @@ Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
 ### Adding a command handler
 
+Read [the command grouping guidelines](src/commands/AGENTS.md) first.
+
 1. Register a program or aliases in `src/commands/mod.rs`. A handler takes the current
    argument and preceding tokens, then requests lists of names. See `scripts.rs` for a small example.
 2. Reuse a list in `src/sources/names.rs` or add a reader. The cache in `src/sources/cache.rs`
@@ -480,7 +499,7 @@ Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
    together through `Here::allows` when paths or branches can disappear.
 5. Check `foreshell predict 'your-tool '` and add fixtures to `tests/e2e_handlers.py`.
 
-`src/core/` contains the prediction engine, learning, ranking, safety and user rules.
+`src/core/` contains the prediction engine, learning, ranking and user rules.
 `src/history/` handles storage and imports. `src/ai/` contains model providers.
 `src/shell/` parses shell syntax. The shell plugins in `shell/` talk to `src/daemon.rs`.
 

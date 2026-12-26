@@ -4,7 +4,7 @@
 use crate::links::{self, Link};
 use crate::starters::{self, Follow};
 use crate::store::is_usable;
-use crate::{sources::cache::Here, providers, shellparse as sp, templates};
+use crate::{sources::cache::Here, shellparse as sp, templates};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Bound;
@@ -235,7 +235,7 @@ pub struct Tree {
     patterns: Names,
     folders: Names,
     runs: Vec<u32>, // of each command
-    risky: Vec<bool>,
+    exclusions: Vec<String>,
     sorted: BTreeMap<String, u32>,
     branches: HashMap<Branch, Uses>,
     after: HashMap<u32, Kind>, // kinds
@@ -277,6 +277,15 @@ fn applies(x: &Link, prev: &str) -> bool {
 }
 
 impl Tree {
+    pub fn set_exclusions(&mut self, rules: Vec<String>) {
+        self.exclusions = rules;
+        self.warm.clear();
+    }
+
+    pub fn allowed(&self, cmd: &str) -> bool {
+        !self.exclusions.iter().any(|rule| crate::links::matches(rule, cmd, true).is_some())
+    }
+
     pub fn new(common: Vec<Follow>, set: Vec<Link>, removed: Vec<Link>) -> Tree {
         Tree { common, set, removed, lower: [1, 0], ..Default::default() }
     }
@@ -340,7 +349,7 @@ impl Tree {
         let before: Vec<String> = before.iter().map(|c| sp::bare(c)).collect();
         let last = before.last().map_or(0, |c| self.cmds.id(c));
         if self.runs.len() < last as usize {
-            self.know(before.last().unwrap()); // it ran, but it isn't something to suggest
+            self.runs.push(0); // it ran, but it isn't something to suggest
         }
         let mut bridged = false;
         if let Some(prev) = before.last() {
@@ -351,7 +360,7 @@ impl Tree {
             if !pattern.contains(sp::SLOT) {
                 if let Some(earlier) = templates::recent(&before) {
                     let alternative = sp::abstracted(&cmd, earlier);
-                    if alternative.contains(sp::SLOT) && !self.risky[raw as usize - 1] {
+                    if alternative.contains(sp::SLOT) {
                         pattern = alternative;
                         source = earlier;
                         bridged = true;
@@ -409,16 +418,11 @@ impl Tree {
 
     fn record(&mut self, cmd: &str) -> u32 {
         let id = self.cmds.id(cmd);
-        if self.runs.len() < id as usize { self.know(cmd); }
+        if self.runs.len() < id as usize { self.runs.push(0); }
         let runs = &mut self.runs[id as usize - 1];
         if *runs == 0 { self.sorted.insert(cmd.to_owned(), id); }
         *runs += 1;
         id
-    }
-
-    fn know(&mut self, cmd: &str) {
-        self.runs.push(0);
-        self.risky.push(providers::is_destructive(cmd));
     }
 
     pub fn feedback(&mut self, prev: Option<&str>, cmd: &str, amount: f64) {
@@ -625,7 +629,7 @@ impl Tree {
             if let Some(earlier) = templates::recent(&before) {
                 let past = self.changes(earlier);
                 for mut r in self.after_kind(earlier) {
-                    if r.bound == 0.0 || !templates::suitable(&r.cmd) || past.gone(&r.cmd) || providers::is_destructive(&r.cmd) { continue; }
+                    if r.bound == 0.0 || !templates::suitable(&r.cmd) || past.gone(&r.cmd) { continue; }
                     r.count = past.count(&r.cmd, r.bound) * 0.75;
                     follows.entry(r.cmd.clone()).or_insert(r);
                 }
@@ -684,25 +688,13 @@ impl Tree {
             }
         }
         let failed = signals.exit.is_some_and(|e| e != 0);
-        items.retain(|x| {
-            if ch.gone(&x.cmd) { return false; }
-            // Signal zero only probes whether a process exists.
-            if let Some(pid)=x.cmd.strip_prefix("kill -0 ") {
-                return pid.parse::<u32>().is_ok_and(|p|p>1) && there.contains_key(&x.cmd)
-            }
-            if x.runs >= 2 || ch.set.contains_key(&x.cmd) { return true; }
-            let risky = x.id.map_or_else(|| providers::is_destructive(&x.cmd), |id| self.risky[id as usize - 1]);
-            if !risky { return true; }
-            if failed || !follows.get(&x.cmd).is_some_and(|r| r.bound >= REUSED) { return false; }
-            let Some((path, dir)) = prev.and_then(|p| templates::removal(p, &x.cmd, typed)) else { return false; };
-            self.here.as_mut().is_some_and(|h| h.removable(folder.unwrap_or_default(), path, dir))
-        });
+        items.retain(|x| !ch.gone(&x.cmd) && self.allowed(&x.cmd));
 
         // 2. What works here
         let mut starts: BTreeMap<String, u32> = BTreeMap::new();
         if let (Some(h), Some(folder)) = (&mut self.here, folder) {
             items.retain(|x| {
-                if !h.allows(&x.cmd,folder,typed) {return false;}
+                if !h.allows(&x.cmd, folder) {return false;}
                 if there.contains_key(&x.cmd) && !follows.contains_key(&x.cmd) {
                     return true;
                 }
@@ -814,7 +806,6 @@ impl Tree {
             if !ch.set.contains_key(&x.cmd) {
                 crate::commands::git::ranking::adjust(&x.cmd, &previous, signals, failed, &mut p);
                 if failed && matches!(previous.as_str(), "mkdir" | "git clone") && x.cmd.starts_with("cd ") { p *= 0.1; }
-                if x.id.is_some_and(|id| self.risky[id as usize - 1]) && typed.len() < 3 { p *= 0.1; }
             }
             if x.runs == 1 && !there.contains_key(&x.cmd) && x.count[3] < 1.4 && !ch.set.contains_key(&x.cmd) { p *= 0.1; }
             x.score = p;
@@ -844,7 +835,7 @@ impl Tree {
             };
             let ends: Vec<usize> = sp::lex(&cmd).iter().map(|t| t.end).filter(|e| *e < cmd.len()).collect();
             let start = ends.into_iter().rev().map(|e| &cmd[..e]).take_while(|s| s.len() > typed.len() + 1)
-                .find(|s| used(s) >= 2 && !ch.gone(s) && !providers::is_destructive(s));
+                .find(|s| used(s) >= 2 && !ch.gone(s) && self.allowed(s));
             if let Some(start) = start {
                 let runs = used(start);
                 out.retain(|f| f.cmd != start);
@@ -862,7 +853,7 @@ impl Tree {
                     let prefix = &first.cmd[..t.end];
                     let same = |c: &str| c.strip_prefix(prefix).is_some_and(|r| r.starts_with(' '));
                     if sp::lex(prefix).iter().any(|t| t.op || t.quote.is_some()) { continue; }
-                    if !same(&second.cmd) || !prefix.contains(' ') || providers::is_destructive(prefix) || ch.gone(prefix) { continue; }
+                    if !same(&second.cmd) || !prefix.contains(' ') || !self.allowed(prefix) || ch.gone(prefix) { continue; }
                     let mass = items.iter().filter(|x| same(&x.cmd)).map(|x| x.score).sum::<f64>();
                     if mass > 0.8 * total {
                         out.retain(|f| f.cmd != prefix);
@@ -1132,32 +1123,47 @@ mod tests {
     }
 
     #[test]
-    fn newly_bound_removals_require_explicit_intent_and_a_real_entry() {
+    fn exclusions_respect_words_flags_and_ranking_limits() {
+        let mut tree = Tree::default();
+        tree.set_exclusions(vec!["rm ...".into(), "git push --force ...".into(), "cat 'my file'".into()]);
+        for cmd in ["rm", "rm file", "rm -rf path", "git push --force origin", r"cat my\ file"] {
+            assert!(!tree.allowed(cmd), "{cmd}");
+        }
+        for cmd in ["rmdir tmp", "git push", "git push --force-with-lease", "cat my file", "cat -n 'my file'"] {
+            assert!(tree.allowed(cmd), "{cmd}");
+        }
+        for n in 0..LIMIT + 2 {
+            tree.learn(&[], None, &format!("zz hide {n}"), 1.0);
+        }
+        tree.learn(&[], None, "zz visible", 1.0);
+        tree.set_exclusions(vec!["zz hide ...".into()]);
+        assert_eq!(top(&mut tree, "/w", &[], "z"), "zz visible");
+    }
+
+    #[test]
+    fn removals_follow_the_same_patterns_as_readers() {
         let d = crate::testing::Dir::new();
         let w = d.path().to_str().unwrap();
         std::fs::write(d.path().join("new"), "").unwrap();
         std::fs::create_dir(d.path().join("sub")).unwrap();
         std::os::unix::fs::symlink("new", d.path().join("link")).unwrap();
         let mut t = Tree { here: Some(Here::default()), ..Tree::default() };
-        run(&mut t, w, &["touch a", "rm a"]);
-        assert_eq!(top(&mut t, w, &["touch new"], "rm "), "");
-        run(&mut t, w, &["touch b", "rm b"]);
-        assert_eq!(top(&mut t, w, &["touch new"], "rm "), "rm new");
-        for p in ["", "r", "rm"] {
-            assert!(!t.rank(&["touch new"], Some(w), p).iter().any(|x| x.cmd == "rm new"));
+        for name in ["a", "b"] {
+            run(&mut t, w, &[&format!("touch {name}"), &format!("rm {name}")]);
         }
-        for a in ["touch missing", "touch link", "touch sub", "touch *", "touch ../new", "touch $HOME", "touch -- -rf"] {
-            assert_eq!(top(&mut t, w, &[a], "rm "), "", "{a}");
+        for p in ["r", "rm", "rm "] {
+            assert_eq!(top(&mut t, w, &["touch new"], p), "rm new");
         }
-        assert_eq!(top(&mut t, w, &["touch new", "ls"], "rm "), "");
-        assert!(t.predict(&["touch new"], Some(w), "rm ", Signals { exit: Some(1), ..Default::default() }).is_empty());
+        assert_eq!(top(&mut t, w, &["touch new", "ls"], "r"), "rm new");
+        assert_eq!(top(&mut t, w, &["touch link"], "r"), "rm link");
+        assert!(top(&mut t, w, &["touch missing"], "rm mis").is_empty());
         for name in ["a", "b"] {
             run(&mut t, w, &[&format!("mkdir {name}"), &format!("rmdir {name}")]);
             run(&mut t, w, &[&format!("touch {name}"), &format!("rm -rf {name}")]);
             run(&mut t, w, &[&format!("cp from {name}"), &format!("cat {name}")]);
         }
         assert_eq!(top(&mut t, w, &["mkdir sub"], "rmdir "), "rmdir sub");
-        assert_eq!(top(&mut t, w, &["touch new"], "rm -rf "), "");
+        assert_eq!(top(&mut t, w, &["touch new"], "rm -rf "), "rm -rf new");
         assert_eq!(top(&mut t, w, &["cp from sub"], "cat sub"), "cat sub/"); // can keep navigating
         assert!(!t.rank(&["cp from sub"], Some(w), "c").iter().any(|x| x.cmd == "cat sub"));
     }
@@ -1171,9 +1177,8 @@ mod tests {
         assert_eq!(top(&mut t, "/w", &[], "yy"), "yy --all"); // "y" is also yarn, where that is installed
         run(&mut t, "/w", &["zz run dev"]);
         assert_eq!(top(&mut t, "/w", &[], "z"), "zz run dev");
-        // Risky ones say nothing the first time.
         run(&mut t, "/w", &["rm -rf zzz", "kill 12"]);
-        assert!(top(&mut t, "/w", &[], "rm -rf z").is_empty() && top(&mut t, "/w", &[], "kill 1").is_empty());
+        assert_eq!(top(&mut t, "/w", &[], "kill 1"), "kill 12");
         run(&mut t, "/w", &["rm -rf zzz"]);
         assert_eq!(top(&mut t, "/w", &[], "rm -rf z"), "rm -rf zzz");
     }
@@ -1386,7 +1391,7 @@ mod tests {
         let mut t = Tree { here: Some(Here::default()), ..Tree::default() };
         assert_eq!(first(&mut t, w, &[], "cd we"), ("cd web".into(), Step::Here));
         assert_eq!(top(&mut t, w, &[], "cat n"), "cat notes.txt");
-        assert!(top(&mut t, w, &[], "rm n").is_empty()); // not something to suggest by itself
+        assert_eq!(top(&mut t, w, &[], "rm n"), "rm notes.txt");
         // The common ones are only for a Makefile that has them.
         assert_eq!(top(&mut t, w, &[], "make "), "");
         std::fs::write(d.path().join("Makefile"), "deploy:\nbuild:\n").unwrap();

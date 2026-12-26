@@ -1,15 +1,12 @@
-use crate::sources::cache::Probe;
-use std::path::Path;
 use super::completion::{Input, Kind};
 use crate::shellparse as sp;
+use crate::sources::cache::Probe;
 use crate::sources::names::List;
 
 pub(super) fn complete(input: &Input) -> Vec<(List, Kind)> {
     let mut paths = input.path(false, false, &[]);
-    if !input.plain.is_empty() && !input.flag(&["-t", "--target-directory"]) {
-        if input.flag(&["-T", "--no-target-directory"]) {
-            return vec![];
-        }
+    // With several sources only a directory can be the destination.
+    if input.plain.len() > 1 && !input.flag(&["-t", "--target-directory"]) {
         for (_, kind) in &mut paths {
             *kind = Kind::Destination;
         }
@@ -48,7 +45,7 @@ pub fn operands(cmd: &str) -> Option<(Vec<String>, bool)> {
     Some((operands, symbolic))
 }
 
-pub(crate) fn allows(cmd: &str, typed: &str, mut check: impl FnMut(String, Probe) -> bool) -> bool {
+pub(crate) fn allows(cmd: &str, mut check: impl FnMut(String, Probe) -> bool) -> bool {
     if !["mv ", "cp ", "ln ", "sudo ", "env ", "command "]
         .iter()
         .any(|p| cmd.starts_with(p))
@@ -69,21 +66,7 @@ pub(crate) fn allows(cmd: &str, typed: &str, mut check: impl FnMut(String, Probe
         {
             return false;
         }
-        if check(to.clone(), Probe::Directory) {
-            for path in paths {
-                if let Some(name) = Path::new(&path).file_name() {
-                    let target = Path::new(&to).join(name).to_string_lossy().into_owned();
-                    if check(target, Probe::Entry) {
-                        return false;
-                    }
-                }
-            }
-            return true;
-        }
-        return paths.len() == 1
-            && !to.ends_with('/')
-            && !check(to, Probe::Entry)
-            && !typed.ends_with(' ');
+        return (paths.len() == 1 && !to.ends_with('/')) || check(to, Probe::Directory);
     }
     true
 }

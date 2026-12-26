@@ -295,6 +295,7 @@ impl Drop for Apple {
     }
 }
 
+#[cfg(test)]
 pub use crate::core::safety::is_destructive;
 // ------------------------------------------------------------------ choosing
 /// The AI settings after picking a provider. Doesn't check that it works: see `try_out`.
