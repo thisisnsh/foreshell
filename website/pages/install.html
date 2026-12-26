@@ -37,6 +37,7 @@ git checkout "$(git describe --tags --abbrev=0)"
 <div class="code"><pre>curl -fsSL https://foreshell.dev/install.sh | FORESHELL_VERSION=0.2.0 sh</pre><button type="button">Copy</button></div>
 <p>With Homebrew, it then stays at that version:</p>
 <div class="code"><pre>brew update
+brew trust thisisnsh/foreshell
 brew uninstall foreshell
 brew install thisisnsh/foreshell/foreshell@0.2.0
 foreshell install</pre><button type="button">Copy</button></div>

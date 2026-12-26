@@ -22,7 +22,7 @@ Both install the latest release. Don't build from source unless the user asks: t
 
     curl -fsSL https://foreshell.dev/install.sh | FORESHELL_VERSION=0.2.0 sh
 
-With Homebrew: `brew update`, `brew uninstall foreshell`, `brew install thisisnsh/foreshell/foreshell@0.2.0`, then `foreshell install`. The versions are at https://github.com/thisisnsh/foreshell/releases
+With Homebrew: `brew update`, `brew trust thisisnsh/foreshell` (without it, Homebrew stops halfway), `brew uninstall foreshell`, `brew install thisisnsh/foreshell/foreshell@0.2.0`, then `foreshell install`. The versions are at https://github.com/thisisnsh/foreshell/releases
 
 What it changes:
 - Puts the program in `~/.foreshell/bin` and links it into `~/.local/bin`. Homebrew keeps it in its own folder.

@@ -103,6 +103,7 @@ Or with Homebrew, where it then stays at that version:
 
 ```sh
 brew update
+brew trust thisisnsh/foreshell
 brew uninstall foreshell
 brew install thisisnsh/foreshell/foreshell@0.2.0
 foreshell install
