@@ -2,13 +2,15 @@
 # foreshell installer, for macOS and Linux
 #
 #   curl -fsSL https://foreshell.dev/install.sh | sh     the latest release
-#   ./install.sh                                         from a checkout: builds it with Rust
+#   ./install.sh                                         from a checkout: builds it with Rust,
+#                                                        which may not be a stable version
 #
 # Puts the program in ~/.foreshell/bin, links it into ~/.local/bin, then runs
 # `foreshell install`, which adds a block to your shell's startup file and starts
 # the background process. Undo with `foreshell uninstall`.
 #
-#   FORESHELL_VERSION=0.2.0   install that release instead of the latest
+#   FORESHELL_VERSION=0.2.0   install that release instead of the latest, also to go back to it:
+#                             curl -fsSL https://foreshell.dev/install.sh | FORESHELL_VERSION=0.2.0 sh
 #   FORESHELL_URL=...         get the archive from another address (a folder of them)
 set -eu
 
@@ -48,8 +50,8 @@ download() { # sets NEW, the folder with the program
   elif [ -n "${FORESHELL_VERSION:-}" ]; then URL=$REL/download/v${FORESHELL_VERSION#v}
   else URL=$REL/latest/download; fi
   F=foreshell-$T.tar.gz
-  say "Downloading..."
-  fetch "$URL/$F" "$TMP/$F" || die "couldn't download $URL/$F"
+  say "Downloading ${FORESHELL_VERSION:-the latest release}..."
+  fetch "$URL/$F" "$TMP/$F" || die "couldn't download $URL/$F. The versions there are: $REL"
   fetch "$URL/$F.sha256" "$TMP/$F.sha256" || die "couldn't download $URL/$F.sha256"
   [ "$(sha256 "$TMP/$F")" = "$(cut -d' ' -f1 "$TMP/$F.sha256")" ] || die "the download is damaged, please try again"
   mkdir "$TMP/new"
@@ -59,7 +61,7 @@ download() { # sets NEW, the folder with the program
 
 build() { # CHECKOUT
   command -v cargo >/dev/null 2>&1 || die "building needs Rust, from https://rustup.rs. Without it: curl -fsSL https://foreshell.dev/install.sh | sh"
-  say "Building..."
+  say "Building what's in this folder, which may not be a stable version..."
   cargo build --release --locked --quiet --manifest-path "$1/Cargo.toml" --target-dir "$1/target" || die "building failed, the reason is above"
   NEW=$1/target/release
 }
@@ -68,7 +70,7 @@ main() {
   case "${1:-}" in
     "") ;;
     --mlx|--llm) die "the trainable model needed Python and was removed. Other models: foreshell settings ai" ;;
-    *) sed -n '2,12p' "$0" 2>/dev/null || true; exit 0 ;;
+    *) sed -n '2,14p' "$0" 2>/dev/null || true; exit 0 ;;
   esac
   TMP=$(mktemp -d "${TMPDIR:-/tmp}/foreshell-install.XXXXXX")
   trap 'rm -rf "$TMP"' EXIT

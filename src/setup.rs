@@ -129,8 +129,8 @@ pub fn unhook() -> Vec<PathBuf> {
 /// The command that removes the program, by how it was installed.
 pub fn how_to_remove(home: &Home) -> Option<String> {
     let exe = std::env::current_exe().ok()?.canonicalize().ok()?;
-    if exe.to_string_lossy().contains("/Cellar/") {
-        return Some("brew uninstall foreshell".into());
+    if let Some((_, rest)) = exe.to_string_lossy().split_once("/Cellar/") {
+        return Some(format!("brew uninstall {}", rest.split('/').next()?)); // or foreshell@0.2.0
     }
     let link = util::home_dir().join(".local/bin/foreshell");
     let mut files = vec![exe.clone()];

@@ -1,9 +1,13 @@
+# foreshell.dev, install.sh included, shows the latest release, not what is on main.
+# release.yml starts this. To put a fix to the website live without a release:
+#   gh workflow run website.yml -f ref=main
 name: Website
 on:
-  push:
-    branches: [main]
-    paths: [website/**, install.sh, .github/workflows/website.yml]
   workflow_dispatch:
+    inputs:
+      ref:
+        description: Tag or branch to build it from. Empty is the latest release
+        default: ""
 permissions:
   contents: read
   pages: write
@@ -17,7 +21,16 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
+      - id: from
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ inputs.ref }}
+        run: |
+          [ -n "$REF" ] || REF=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName)
+          echo "ref=$REF" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.from.outputs.ref }}
       - run: python3 website/build.py _site
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

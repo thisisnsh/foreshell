@@ -39,6 +39,8 @@ brew install thisisnsh/foreshell/foreshell
 foreshell install
 ```
 
+Both install the latest release. What is on `main` but not released yet doesn't reach you.
+
 When it finishes, open a new tab and start typing. To see what works, how to fix the rest and how to use it,
 run `foreshell`:
 
@@ -80,12 +82,34 @@ type `exit`. Your shell, history and settings aren't touched.
 ```sh
 git clone https://github.com/thisisnsh/foreshell.git
 cd foreshell
+git checkout "$(git describe --tags --abbrev=0)"     # the latest release
 ./try.sh zsh        # or: ./try.sh bash
 ```
 
+> **Note:** pulling or building from source might not give you the stable version. `main` can have changes that
+> aren't ready yet, and this README describes `main`. The commands above and the
+> [releases](https://github.com/thisisnsh/foreshell/releases) are stable.
+
 **Update** by running the install command again, or with `brew upgrade thisisnsh/foreshell/foreshell`.
+
+**Choose a version**, or go back to one if an update went wrong. Your settings and what it learned are kept.
+The versions are on the [releases page](https://github.com/thisisnsh/foreshell/releases).
+
+```sh
+curl -fsSL https://foreshell.dev/install.sh | FORESHELL_VERSION=0.2.0 sh
+```
+
+Or with Homebrew, where it then stays at that version:
+
+```sh
+brew update
+brew uninstall foreshell
+brew install thisisnsh/foreshell/foreshell@0.2.0
+foreshell install
+```
+
 **Uninstall** with `foreshell uninstall`, and add `--purge` to delete everything it has stored too. If you
-used Homebrew, run `brew uninstall foreshell` after that.
+used Homebrew, run `brew uninstall foreshell` after that, or `foreshell@0.2.0` if you chose a version.
 
 ## Usage
 
@@ -299,7 +323,7 @@ foreshell is one Rust program with no runtime dependencies. Building it needs [R
 ```sh
 cargo test                                               # unit tests
 cargo build --release
-./install.sh                                             # install what's in this folder
+./install.sh                                             # install what's in this folder, stable or not
 
 python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a real shell in a pty
 .venv/bin/python tests/e2e_shell.py zsh --omz
@@ -315,11 +339,14 @@ works in this folder), `links.rs` (what you set), `starters.rs` (common commands
 `stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 
-**Releasing.** Set the version in `Cargo.toml`, then push a tag like `v0.2.0`. The release workflow builds the
-programs, publishes them and updates the Homebrew formula.
+**Releasing.** Pushing to `main` changes nothing for users. When it's ready, set the version in `Cargo.toml` and push
+a tag like `v0.2.0`. The release workflow builds the programs, publishes them, updates the Homebrew formulas and puts
+the website of that release live.
 
-The website is in `website/`. `website/build.py OUT_DIR` builds it, and every push to `main` that
-changes it goes live at foreshell.dev.
+If a release turns out bad, `gh workflow run release.yml -f tag=v0.2.0` makes an earlier one the latest again.
+
+The website is in `website/`, and `website/build.py OUT_DIR` builds it. foreshell.dev and its `install.sh` come from
+the latest release. To put a fix live without a release, run `gh workflow run website.yml -f ref=main`.
 
 ## License
 
