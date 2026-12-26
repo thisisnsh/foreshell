@@ -117,6 +117,24 @@ def check(label, cond, detail=""):
     return cond
 
 
+def check_zsh_replies(plugin, env, tmp):
+    # The 8192-byte read splits a UTF-8 character. Its tail and the next two
+    # replies arrive together. Echo exactly what reached the reply handler.
+    data = ("x" * 8191 + "é\nsecond\nthird\n").encode()
+    stream = tmp / "replies"
+    stream.write_bytes(data)
+    probe = """
+        source "$1"
+        _fs_reply() { print -r -- "$1" }
+        exec 3<"$2"
+        _fs_on_reply 3
+        _fs_on_reply 3
+        (( $+builtins[sysread] )) || _fs_on_reply 3
+    """
+    out = subprocess.check_output(["zsh", "-fic", probe, "probe", plugin, stream], env=env, cwd=tmp)
+    assert out == data, "partial or combined zsh replies were lost"
+
+
 def main():
     shell = sys.argv[1] if len(sys.argv) > 1 else "zsh"
     omz = "--omz" in sys.argv
@@ -145,6 +163,7 @@ def main():
     env["skip_global_compinit"] = "1"  # Ubuntu's zsh may ask about folder permissions when it starts
     plugin = ROOT / "shell" / f"foreshell.{shell}"
     if shell == "zsh":
+        check_zsh_replies(plugin, env, tmp)
         rc = tmp / ".zshrc"
         lines = ['HISTFILE="%s/hist"' % tmp]
         if omz:

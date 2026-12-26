@@ -64,7 +64,7 @@ _fs_disconnect() {
   [[ -n $_fs_fd ]] || return 0
   [[ -n $_fs_watching ]] && zle -F $_fs_fd 2>/dev/null
   exec {_fs_fd}>&- 2>/dev/null
-  _fs_fd= _fs_watching=
+  _fs_fd= _fs_watching= _fs_incoming=
 }
 
 _fs_send() {
@@ -204,14 +204,37 @@ _fs_request() {
   _fs_send "P$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US$b"
 }
 
+typeset -g _fs_incoming=
+# Read a socket chunk in one call. Keep unfinished replies across callbacks
+# and handle every complete line, including frames sent alongside suggestions.
+zmodload zsh/system 2>/dev/null || true
+
 _fs_on_reply() {
   emulate -L zsh
   local fd=$1 line
-  if [[ -n $2 ]] || ! IFS= read -r -u $fd line; then
-    _fs_disconnect
-    (( _fs_burning )) && _fs_call _fs_frame 0 0    # don't leave it half burnt
-    return 0
+  if [[ -z $2 ]]; then
+    if (( $+builtins[sysread] )); then
+      if sysread -i $fd -s 8192 line; then
+        _fs_incoming+=$line
+        while [[ $_fs_incoming == *$_fs_NL* ]]; do
+          line=${_fs_incoming%%$_fs_NL*}
+          _fs_incoming=${_fs_incoming#*$_fs_NL}
+          _fs_reply "$line"
+        done
+        return 0
+      fi
+    elif IFS= read -r -u $fd line; then
+      _fs_reply "$line"
+      return 0
+    fi
   fi
+  _fs_disconnect
+  (( _fs_burning )) && _fs_call _fs_frame 0 0    # don't leave it half burnt
+  return 0
+}
+
+_fs_reply() {
+  local line=$1
   local -a f
   f=( "${(@ps:$_fs_US:)line}" )
   if [[ $f[1] == C ]]; then
@@ -321,7 +344,8 @@ _fs_pre_redraw() {
     [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
     _fs_valid || { _fs_sugg= _fs_flicked= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
   fi
-  _fs_render
+  (( _fs_shown || $#_fs_sugg || _fs_sel || $#_fs_held )) && _fs_render
+  return 0
 }
 
 _fs_line_finish() {
