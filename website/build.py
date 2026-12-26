@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build foreshell.dev:  website/build.py OUT_DIR   (or --review FILE: every page in one document)."""
-import base64, html, re, shutil, struct, sys, zlib
+import base64, html, json, re, shutil, struct, sys, zlib
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -75,6 +75,35 @@ def bayer(x, y):
 IMG = {"img/fade.png": png(16, 16, lambda x, y: bayer(x % 8, y % 8) < (y + .5) / 16)}
 
 
+def icon(n, pad=0):
+    """The logo in black on white, n pixels wide, with pad pixels of white around it."""
+    rows, size = ART["logo"].strip("\n").split("\n"), n - 2 * pad
+
+    def white(x, y):
+        x, y = (x - pad) * 32 // size, (y - pad) * 32 // size  # the 32x32 grid art() draws on
+        row = rows[y // 2] if 0 <= y < 2 * len(rows) else ""
+        c = row[x // 2] if 0 <= x < 2 * len(row) else "."
+        return not (c == "#" or c == "+" and (x + y) % 2 == 0)
+    return png(n, n, white)
+
+
+def ico(*sizes):
+    """favicon.ico: a list of sizes, then a PNG for each."""
+    pics, head, at = [icon(n) for n in sizes], struct.pack("<HHH", 0, 1, len(sizes)), 6 + 16 * len(sizes)
+    for n, d in zip(sizes, pics):
+        head += struct.pack("<BBBBHHII", n, n, 2, 0, 1, 1, len(d), at)
+        at += len(d)
+    return head + b"".join(pics)
+
+
+# Browsers use the SVG. Search engines, old browsers and favicon checkers ask for the others, favicon.ico by that exact address.
+ICONS = {"favicon.ico": ico(16, 32, 48), "favicon-96.png": icon(96), "apple-touch-icon.png": icon(180, 18), "icon-192.png": icon(192, 16), "icon-512.png": icon(512, 64)}
+ICON_TAGS = ('<link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48"><link rel="icon" href="img/logo.svg" type="image/svg+xml" sizes="any"><link rel="icon" href="favicon-96.png" type="image/png" sizes="96x96">'
+             '<link rel="apple-touch-icon" href="apple-touch-icon.png" sizes="180x180"><link rel="manifest" href="site.webmanifest">')
+MANIFEST = {"name": "foreshell", "short_name": "foreshell", "start_url": "/", "display": "browser", "background_color": "#ffffff", "theme_color": "#000000",
+            "icons": [{"src": f"icon-{n}.png", "type": "image/png", "sizes": f"{n}x{n}"} for n in (192, 512)]}
+
+
 def load(name):
     src = (HERE / "pages" / f"{name}.html").read_text()
     meta = dict(re.findall(r"<!-- (\w+): (.*?) -->\n", src))
@@ -111,9 +140,10 @@ def address(name):
 def build(out):
     (out / "img").mkdir(parents=True, exist_ok=True)
     shutil.copytree(HERE / "fonts", out / "fonts", dirs_exist_ok=True)
-    for n, d in IMG.items():
+    for n, d in {**IMG, **ICONS}.items():
         (out / n).write_bytes(d)
     (out / "img/logo.svg").write_text(art("logo").replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"').replace("><path", '><path fill="#fff" d="M0 0h32v32H0z"/><path', 1))
+    (out / "site.webmanifest").write_text(json.dumps(MANIFEST, indent=2) + "\n")
     (out / "style.css").write_text(CSS)
     (out / "site.js").write_text(JS)
     shutil.copy(HERE / "llms.txt", out)
@@ -126,7 +156,7 @@ def build(out):
         meta, body = load(n)
         e = lambda k: html.escape(meta[k])
         url = address(n)
-        (out / f"{n}.html").write_text(f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e("title")}</title><meta name="description" content="{e("description")}"><link rel="canonical" href="{url}"><meta property="og:title" content="{e("title")}"><meta property="og:description" content="{e("description")}"><meta property="og:url" content="{url}"><link rel="icon" href="img/logo.svg"><link rel="stylesheet" href="style.css"></head>\n<body>{header(n)}<main id="main">\n{body}</main>{FOOT}<script src="site.js"></script></body></html>\n')
+        (out / f"{n}.html").write_text(f'<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>{e("title")}</title><meta name="description" content="{e("description")}"><link rel="canonical" href="{url}"><meta property="og:title" content="{e("title")}"><meta property="og:description" content="{e("description")}"><meta property="og:url" content="{url}">{ICON_TAGS}<link rel="stylesheet" href="style.css"></head>\n<body>{header(n)}<main id="main">\n{body}</main>{FOOT}<script src="site.js"></script></body></html>\n')
 
 
 def review(out):
