@@ -31,7 +31,7 @@ nav{display:flex;flex-wrap:wrap;gap:0 28px;font-size:16px}nav a{padding:10px 0;t
 .row{display:flex;flex-wrap:wrap;gap:12px}
 
 .hero{overflow:clip}.hero .in{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:40px 24px;align-items:center;padding-block:clamp(24px,4vw,64px) clamp(56px,7vw,104px)}
-.hero p{font-size:20px;line-height:1.5;max-width:33em;margin-block:36px 32px}.hero canvas{width:118%;margin-left:-6%}
+.hero p{font-size:20px;line-height:1.5;max-width:33em;margin-block:36px 28px}.next-up{border-left:2px solid #fff;padding:2px 0 2px 20px;margin-bottom:36px;font:min(18px,3.2vw)/1.8 var(--mono);font-variant-ligatures:none;white-space:pre}.hero canvas{width:118%;margin-left:-6%}
 .took .g{color:inherit}.took .cur.cur{background:none;color:inherit;animation:none}
 kbd{display:inline-block;border:2px solid currentColor;border-bottom-width:4px;padding:0 8px;font-size:.82em;line-height:1.45;white-space:nowrap}
 

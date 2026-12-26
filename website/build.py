@@ -22,7 +22,7 @@ HUB = "best-terminal-autocomplete"
 NEXT = {"install": "Next: install foreshell", HUB: "Next: compare the tools", "usage": "Next: learn the keys", "privacy": "Next: what it stores", "help": "Next: fix a problem", "index": "Back to the start"}
 GITHUB = "https://github.com/thisisnsh/foreshell"
 INSTALL = "curl -fsSL https://foreshell.dev/install.sh | sh"
-BREW = f"brew tap thisisnsh/foreshell {GITHUB}\nbrew install thisisnsh/foreshell/foreshell\nforeshell install"
+BREW = "brew install thisisnsh/tap/foreshell && foreshell install"
 AGENT = ("Read https://foreshell.dev/llms.txt. Show me what will change, then install and check foreshell. "
          "Follow the training steps to find repeated patterns in my history locally. Never run or share "
          "my history. Use foreshell teach with templates for missed patterns. Compare the same foreshell predict checks "
@@ -132,7 +132,7 @@ def header(cur):
 
 
 LINKS = "".join(f'<a href="{g}.html">{t}</a>' for g, t in GUIDES.items())
-FOOT = (f'<footer class="black"><div class="in"><div class="links"><p>Open source, MIT license</p><a href="{GITHUB}">Source code</a><a href="{GITHUB}/issues">Report a problem</a><a href="llms.txt">llms.txt</a><a href="privacy.html">Privacy</a></div>'
+FOOT = (f'<footer class="black"><div class="in"><div class="links"><p>Open source, GPL-3.0 license</p><a href="{GITHUB}">Source code</a><a href="{GITHUB}/issues">Report a problem</a><a href="llms.txt">llms.txt</a><a href="privacy.html">Privacy</a></div>'
         f'<nav class="links" aria-label="Guides"><p>Guides</p>{LINKS}</nav>'
         '<div class="word" aria-hidden="true">fore<i class="cur">s</i><span class="g">hell</span></div></div></footer>')
 CSS, JS = (HERE / "style.css").read_text(), (HERE / "site.js").read_text()

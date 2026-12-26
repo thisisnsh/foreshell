@@ -35,14 +35,15 @@ git checkout "$(git describe --tags --abbrev=0)"
 <section id="install-update"><h2>Update</h2><div class="code"><pre>foreshell update</pre><button type="button">Copy</button></div>
 <p>From version 0.4.0, this gets the latest release using your original installation method. To pick a version, run <code>foreshell update 0.2.0</code>. Open a new tab afterward.</p>
 <p>On 0.3.0 or earlier, including after a downgrade, run the install command again. For the regular Homebrew formula, use</p>
-<div class="code"><pre>brew upgrade thisisnsh/foreshell/foreshell</pre><button type="button">Copy</button></div><p>What it has learned and your settings are kept.</p></section>
+<div class="code"><pre>brew upgrade foreshell</pre><button type="button">Copy</button></div><p>What it has learned and your settings are kept.</p></section>
 <section id="install-version"><h2>Choose or go back to a version</h2><p>The install command always gives you the latest release. If an update went wrong, or you want a certain version, name it. Your settings and what it has learned are kept.</p>
 <div class="code"><pre>curl -fsSL https://foreshell.dev/install.sh | FORESHELL_VERSION=0.2.0 sh</pre><button type="button">Copy</button></div>
 <p>With Homebrew, it then stays at that version:</p>
 <div class="code"><pre>brew update
-brew trust thisisnsh/foreshell
+brew tap thisisnsh/tap
+brew trust thisisnsh/tap
 brew uninstall foreshell
-brew install thisisnsh/foreshell/foreshell@0.2.0
+brew install thisisnsh/tap/foreshell@0.2.0
 foreshell install</pre><button type="button">Copy</button></div>
 <p>All versions are on the <a href="https://github.com/thisisnsh/foreshell/releases">releases page</a>.</p></section>
 <section id="install-remove"><h2>Uninstall</h2>

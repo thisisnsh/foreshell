@@ -1,37 +1,35 @@
 <!-- title: foreshell: your next terminal command, already typed -->
-<!-- description: foreshell predicts your next terminal command and shows it as ghost text in zsh and bash. It learns from what you run, on your computer. -->
+<!-- description: foreshell looks at what you just ran and offers the whole next command from its first letter. Autocomplete for zsh and bash that learns how you work, on your computer. -->
 <section class="hero black"><div class="in">
 <div><h1>Your next command, <span style="white-space:nowrap"><i class="cur">a</i><span class="g">lready typed</span></span></h1>
-<p>foreshell learns how you work in the terminal and shows the command you're about to type. Press <kbd>→</kbd> to take it. It works in the terminal you already use, with zsh or bash.</p>
+<p>foreshell looks at what you just ran and offers the whole next command from its first letter. Press <kbd>→</kbd> to take it.</p>
+<div class="next-up" aria-hidden="true"><div>$ docker build -t shop .</div><div>$ d<i class="cur">o</i><span class="g">cker run --rm -it shop</span></div></div>
 <div class="row"><a class="btn on" href="install.html">Install foreshell</a><button class="btn" type="button" data-copy="agent-prompt">Copy the prompt for your agent</button></div></div>
 <canvas class="shell" role="img" aria-label="A pixel nautilus shell that breathes. Its open end flickers like a flame."></canvas>
 </div></section>
 <div class="fade"></div>
 <section class="white sec" id="index-features"><div class="in">
-<div class="top"><h2>It knows what comes&nbsp;next</h2><p>Most tools search your history for something that matches what you typed. foreshell also looks at what you just did. Try it here, with the keys or the buttons.</p></div>
+<div class="top"><h2>It knows what comes&nbsp;next</h2><p>Most autocomplete repeats your history. foreshell works out what you need after the last command. Try it here, with the keys or the buttons.</p></div>
 <div class="demo" tabindex="0" role="group" aria-label="Demo terminal. Right arrow accepts, down arrow shows another option, Enter runs.">
 <div class="screen"></div>
 <div class="mind"><h3>What foreshell is thinking</h3><ol></ol><p class="why"></p></div>
 <div class="keys"><button type="button"><b>→</b>Accept</button><button type="button"><b>↓</b>Another</button><button type="button"><b>↵</b><span>Run</span></button></div>
 </div>
 <div class="feats">
-<article><div class="scene" aria-hidden="true"><div>$ mkdir shop
-$ cd shop
-$ git add .
-$ g<i class="cur">i</i><span class="g">t commit -m "add readme"</span></div></div><h3>Knows what comes next</h3><p>Make a folder, type c, and it offers to enter it. Stage files, type g, and it writes the commit message.</p></article>
-<article><div class="scene" aria-hidden="true"><div><span class="tabs"><span>shop</span><span>api</span><span>new tab</span></span>$ npm install
-$ n<i class="cur">p</i><span class="g">m run dev</span></div></div><h3>Learns from every tab</h3><p>It starts with common commands and your history, then learns from each one you run.</p></article>
-<article><div class="scene" aria-hidden="true"><div>$ g<i class="cur">i</i><span class="g">t status</span>
-<span class="g">    git push</span>
-  › git status
-<span class="g">    git log --oneline</span></div></div><h3>Has more than one idea</h3><p>Not the one you wanted? Press ↓ to see the other options, with files, branches and scripts you’ve never used. In bash, press → again.</p></article>
-<article><div class="scene" aria-hidden="true"><div><span class="g">after  </span>mkdir {a}
-<span class="g">offer  </span>cd {a}
-<span class="bar" style="--c:#fff;width:228px;margin-top:14px"></span></div></div><h3>Takes your corrections</h3><p>Teach a follow-up, choose a favorite or remove a suggestion you don’t want.</p></article>
+<article><div class="scene" aria-hidden="true"><div>$ python3 -m venv .venv
+$ s<i class="cur">o</i><span class="g">urce .venv/bin/activate</span></div></div><h3>Fills in the right names</h3><p>It carries folders, images and branches into the next command, even brand new ones.</p></article>
 <article><div class="scene" aria-hidden="true"><div>$ git add .
-$ g<i class="cur">i</i><span class="g">t commit -m "Fixed
-the login redirect"</span></div></div><h3>Writes commit messages</h3><p>AI on your computer reads what you staged and says what changed. It never picks commands.</p></article>
-<article><div class="scene" aria-hidden="true"><div><span class="caps"><span><b>→</b>you accept</span><span><b>↵</b>you run</span></span></div></div><h3>Never runs anything itself</h3><p>Nothing runs until you accept it and press Enter.</p></article>
+$ g<i class="cur">i</i><span class="g">t commit -m &quot;Fixed</span>
+<span class="g">the login redirect&quot;</span></div></div><h3>Writes your commit messages</h3><p>AI on your computer reads what you staged and says what changed, in your own style.</p></article>
+<article><div class="scene" aria-hidden="true"><div>$ git switch f<i class="cur">i</i><span class="g">x-login</span>
+<span class="g">  › </span>fix-login
+<span class="g">    faster-search</span></div></div><h3>Knows what is around you</h3><p>Branches, files, scripts and servers are there to pick, even if you never typed them.</p></article>
+<article><div class="scene" aria-hidden="true"><div><span class="tabs"><span>shop</span><span>api</span><span>new tab</span></span>$ npm install
+$ n<i class="cur">p</i><span class="g">m run dev</span></div></div><h3>Learns how you work</h3><p>It starts from your shell history, then learns from every tab and each project you use.</p></article>
+<article><div class="scene" aria-hidden="true"><div><span class="g">after  </span>scp {file} {host}:
+<span class="g">offer  </span>ssh {host}
+<span class="bar" style="--c:#fff;width:228px;margin-top:14px"></span></div></div><h3>Takes your word for it</h3><p>Teach it what comes next, choose a favorite or tell it never to suggest something.</p></article>
+<article><div class="scene" aria-hidden="true"><div><span class="caps"><span><b>→</b>you accept</span><span><b>↵</b>you run</span></span></div></div><h3>Never runs anything itself</h3><p>You accept with one key and run with Enter. Until then, it is only a suggestion.</p></article>
 </div></div></section>
 <div class="fade up"></div>
 <section class="black sec"><div class="in">
@@ -40,9 +38,9 @@ the login redirect"</span></div></div><h3>Writes commit messages</h3><p>AI on yo
 <p class="after"><a href="privacy.html">Read exactly what is stored</a></p>
 </div></section>
 <section class="black sec"><div class="in">
-<div class="top"><h2>Install it</h2><p>For zsh and bash, on macOS and Linux. You can also <a href="install.html#install-brew">use Homebrew</a>. <a href="install.html">See what the installer changes</a>, and how to undo it.</p></div>
+<div class="top"><h2>Install it</h2><p>Works on macOS and Linux, with zsh and bash, in the terminal you already use. You can also <a href="install.html#install-brew">use Homebrew</a>. <a href="install.html">See what the installer changes</a>, and how to undo it.</p></div>
 <div class="pair"><div><h3>Run it yourself</h3><div><div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div>
 <p class="after">Open a new tab and start typing. foreshell learns from your history right away. Run <code>foreshell</code> to check the setup and <code>foreshell stats</code> to see how much typing you've saved.</p></div></div>
 <div><h3>Or ask an agent to install and train it</h3><div class="code"><pre class="wrap" id="agent-prompt">{{agent}}</pre><button type="button">Copy</button></div></div></div>
-<p class="after">Already installed? <a href="usage.html#usage-retrain">Copy the retraining prompt</a> when your habits change.</p>
+<p class="after">Already installed? <a href="usage.html#usage-retrain">Copy the retraining prompt</a> when your habits change. If foreshell saves you some typing, <a href="https://github.com/thisisnsh/foreshell">give it a star on GitHub</a>.</p>
 </div></section>
