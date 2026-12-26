@@ -4,7 +4,7 @@ version = "0.5.1"
 edition = "2021"
 rust-version = "1.80"
 description = "Autocomplete for your terminal that learns what you run next, in zsh and bash."
-license = "MIT"
+license = "GPL-3.0-only"
 repository = "https://github.com/thisisnsh/foreshell"
 publish = false
 

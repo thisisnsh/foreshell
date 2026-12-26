@@ -16,7 +16,7 @@ cat <<RUBY
 class $CLASS < Formula
   desc "Next-command suggestions for zsh and bash that learn from your history"
   homepage "https://foreshell.dev"
-  license "MIT"
+  license "GPL-3.0-only"
 
   on_macos do
     on_arm do
