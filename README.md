@@ -171,7 +171,7 @@ suggestions, type to find a command and press Enter to change what follows it. T
 
 ### What's already there
 
-These are offered even if you've never used them. What you did use comes first.
+Foreshell can suggest names you’ve never used. It combines local information with history and any rules you’ve taught it.
 
 | Type | To get |
 |---|---|
@@ -183,9 +183,55 @@ These are offered even if you've never used them. What you did use comes first.
 | `git switch `, `git merge `, `git rebase ` and others | Branches |
 | `git push `, `git pull `, `git fetch ` | Remotes, then branches |
 | `git add `, `git diff ` | Changed files, and new ones for `git add` |
+| `mv `, `cp `, `ln ` | Existing sources, then destination directories. Type a new name to rename a file. Foreshell checks for collisions inside the destination. |
+| `claude --resume `, `claude -r ` | Claude sessions in this project, most recently modified first |
+| `codex resume `, `codex fork ` | Recent interactive sessions in this directory and `--last`. Use `--all ` to include other directories |
+| `cargo run --bin `, `--example `, `-p ` | Binaries, examples and workspace packages from offline Cargo metadata |
+| `brew info `, `aws --profile `, `tmux attach -t ` | Installed packages, configured profiles and tmux sessions |
+| `kill -0 12` | Your process IDs after at least two digits. Signal zero checks process existence. |
 
 In zsh, `↓` lists up to 20 and scrolls. When you accept a folder with a `/` at the end, it goes on with what's in it.
 In bash 4 or newer, press `→` after typing the start. bash 3.2 can't show these.
+
+### Resume the session from this tab
+
+The shell plugins export `FORESHELL_TAB`. To prioritize the last session reported by that tab,
+add a [Claude SessionStart hook](https://code.claude.com/docs/en/hooks) in `~/.claude/settings.json`
+or a [Codex SessionStart hook](https://developers.openai.com/codex/hooks/) in `~/.codex/hooks.json`.
+Merge this example into existing hooks. Use `foreshell session-hook codex` for Codex.
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "foreshell session-hook claude"}]}
+    ]
+  }
+}
+```
+
+The hook passes the session ID and working directory to the local daemon. Tab preferences
+last until it restarts. Directory lookup works independently, using Claude project filenames
+and modification times or a read-only query of Codex’s local threads database. These formats
+can change across versions. Foreshell keeps the results in memory. Commands you run go
+through the usual history filters. Only flags you type can enable permission bypass in an agent suggestion.
+
+### Optional background queries
+
+These settings default to off. Enable the tools you want individually.
+
+| Setting | Example completions |
+|---|---|
+| `foreshell settings live-docker on` | Containers for `docker logs`, images for `docker run`, networks and Compose services |
+| `foreshell settings live-gh on` | Pull request and issue numbers, repositories |
+| `foreshell settings live-kubectl on` | Contexts, namespaces and pods in the default context |
+| `foreshell settings live-terraform on` | Workspaces for Terraform and OpenTofu |
+
+These queries run the installed CLI with your existing credentials and may contact its configured
+services. Foreshell uses fixed query arguments, waits up to three seconds in a background worker
+and caches results for 15 seconds. Zsh refreshes the current request when results arrive.
+In Bash, ask again after the first lookup. Local queries use Git, Cargo, Homebrew, AWS CLI,
+tmux and ps when their arguments call for it.
 
 ### Suggestions
 
@@ -367,7 +413,7 @@ See [more help](https://foreshell.dev/help.html) or [existing issues](https://gi
  bash (PROMPT_COMMAND, bind -x)     ─┘   (0600, local)       └─ AI model, only for commit messages
 ```
 
-**The tree** (`src/tree.rs`)
+**The tree** (`src/core/tree.rs`)
 
 The tree combines what follows your last one, two or three commands with what follows a similar
 command, recent habits and common follow-ups. A sequence seen only once has little influence.
@@ -384,12 +430,12 @@ than imported history, where commands from different tabs can be mixed together.
   `git commit -m "<message>"`, written from what's staged, in your own style.
 * *Once could be chance.* If the arguments are uncertain, foreshell can offer just the common part, like `npm run`.
 * *What's there but new to you.* Files, branches, targets and hosts are read when you type a command that takes
-  them (`src/names.rs`). They're escaped, so a strange file name can't run anything.
+  them (`src/sources/names.rs`). They're escaped, so a strange file name can't run anything.
 * *Only what works here.* `cd`, `cat`, `npm run` and a few others are left out when the folder, file or script
   isn't there.
 * *It forgets.* Old uses fade, and branches you don't come back to are dropped.
 
-**The AI model** (`src/providers.rs`, `src/msggen.rs`)
+**The AI model** (`src/ai/providers.rs`, `src/commands/git/commit.rs`)
 
 It only fills in the message of a commit. When you run `git add`, the model gets the staged changes, shortened to
 a few thousand characters with code before docs. Its answer is put in as plain text, so nothing in it can run, and
@@ -411,6 +457,7 @@ foreshell is one Rust program with no runtime dependencies. Building it needs [R
 ```sh
 cargo test                                               # unit tests
 cargo build --release
+python3 tests/e2e_handlers.py                           # isolated CLI and session fixtures
 ./install.sh                                             # install what's in this folder, stable or not
 
 python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a real shell in a pty
@@ -421,11 +468,21 @@ python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a r
 
 Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
-In `src/`: `shellparse.rs` (lexer), `templates.rs` (learning patterns from arguments), `tree.rs` (counts, and the steps that pick), `here.rs` (what
-works in this folder), `names.rs` (files, branches, targets and hosts to complete), `links.rs` (what you set), `starters.rs` (common commands), `eval.rs` (measuring),
-`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `msggen.rs` (commit messages), `store.rs` (history), `know.rs` (reading history, export and import),
-`stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `report.rs` (GitHub issue link), `main.rs` (command
-line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
+### Adding a command handler
+
+1. Register a program or aliases in `src/commands/mod.rs`. A handler takes the current
+   argument and preceding tokens, then requests lists of names. See `scripts.rs` for a small example.
+2. Reuse a list in `src/sources/names.rs` or add a reader. The cache in `src/sources/cache.rs`
+   batches lookups outside the prediction lock. Keep remote queries opt-in in `src/sources/tools.rs`.
+3. For arguments with an authoritative order, use `override_for`. An empty result suppresses
+   stale suggestions. An unavailable source can return `None` to fall back to normal ranking.
+4. Describe reusable arguments in `src/commands/roles.rs`. Check live candidates and history
+   together through `Here::allows` when paths or branches can disappear.
+5. Check `foreshell predict 'your-tool '` and add fixtures to `tests/e2e_handlers.py`.
+
+`src/core/` contains the prediction engine, learning, ranking, safety and user rules.
+`src/history/` handles storage and imports. `src/ai/` contains model providers.
+`src/shell/` parses shell syntax. The shell plugins in `shell/` talk to `src/daemon.rs`.
 
 **Releasing.** Pushing to `main` changes nothing for users. When it's ready, set the version in `Cargo.toml` and push
 a tag like `v0.2.0`. The release workflow builds the programs, publishes them, updates the Homebrew formulas and puts
