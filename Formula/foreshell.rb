@@ -6,23 +6,23 @@ class Foreshell < Formula
 
   on_macos do
     on_arm do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.0/foreshell-aarch64-apple-darwin.tar.gz"
-      sha256 "c603c554c4aa881ff4621be218c50325ff118842a17447c56f9dd127e4669331"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-aarch64-apple-darwin.tar.gz"
+      sha256 "0ad4838d14f163dc18978ad142241d9a91e1e38ec90615e6393b0c9d2b5c53bc"
     end
     on_intel do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.0/foreshell-x86_64-apple-darwin.tar.gz"
-      sha256 "d59de4857aa15aa68a251c8459161031a6b7d3653d56e074fc6117a944062010"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-x86_64-apple-darwin.tar.gz"
+      sha256 "99250ea2f0dbffc9de83117395730fb653abcca324b45257f5f1008f6e075e9c"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.0/foreshell-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "d6ff43a4414339b5347c55b5fd4988661dfadcc2fe6977305aba37e1b184c88f"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "6069e54f6474561c8f13984eaf26a4e9f145be4e52125528d318cc219aa60f06"
     end
     on_intel do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.0/foreshell-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "227cd8bfd8841a240259d6a1c1e9719bee28ec35b6c8facb84bb258bc07524a9"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "a59a6c9938f80e1afc49bcbd19377282dd540a718fe114a83282fa082b874ad7"
     end
   end
 
