@@ -7,24 +7,6 @@ use std::path::Path;
 
 /// Of one list, for one line.
 const MOST: usize = 100;
-const FOLDERS: [&str; 2] = ["cd", "pushd"];
-/// Programs whose arguments are files.
-const FILES: &str = " cat less more head tail bat vim vi nvim nano emacs code cursor subl zed open xdg-open source . \
-    cp mv rm ls stat wc file diff tree du touch tar gzip gunzip python python3 node ruby bash sh zsh scp rsync unzip ";
-/// The same, but the first argument is something else: a pattern, or a mode.
-const FILES_LATER: &str = " grep rg sed awk jq chmod chown ";
-/// Programs that open one kind of file.
-const ENDINGS: [(&str, &[&str]); 5] = [
-    ("python python3", &["py"]),
-    ("node", &["js", "mjs", "cjs", "ts"]),
-    ("ruby", &["rb"]),
-    ("bash sh zsh", &["sh", "bash", "zsh"]),
-    ("unzip", &["zip"]),
-];
-pub fn endings(program: &str) -> &'static [&'static str] {
-    ENDINGS.iter().find(|e| e.0.split(' ').any(|p| p == program)).map_or(&[][..], |e| e.1)
-}
-
 /// The word that's being typed.
 struct Word<'a> {
     before: &'a str, // the line up to it
@@ -35,15 +17,13 @@ struct Word<'a> {
 
 /// What could be typed there.
 pub(super) enum Kind {
+    Keyword,
+    Destination,
     Path { folders: bool, programs: bool, endings: &'static [&'static str] },
     Plain,         // as it is
     Other,         // the same, but not the branch you're on
     Host(String),  // after `user@`, and what follows it
     Changes,       // paths from git
-}
-
-fn listed(list: &str, program: &str) -> bool {
-    !program.contains(' ') && list.contains(&format!(" {program} "))
 }
 
 /// The word at the end of the line, and the words of the same command before it.
@@ -107,6 +87,15 @@ pub fn completions(typed: &str, cwd: &str, mut get: impl FnMut(&List) -> Option<
                     if n.text.starts_with('-') { continue; }
                     write(&word, word.quote.map_or(0, char::len_utf8), n.text.trim_end_matches('/'), folder)
                 }
+                Kind::Destination => {
+                    if !n.folder || n.text.starts_with('.') != file_name(&word.value).starts_with('.') {
+                        continue;
+                    }
+                    let from = word.raw.rfind('/').map_or_else(|| word.quote.map_or(0, char::len_utf8), |i| i + 1);
+                    if !word.raw.contains('/') && n.text.starts_with('-') { continue; }
+                    write(&word, from, &n.text, true)
+                }
+                Kind::Keyword => Some(word.before.to_owned() + &n.text),
                 Kind::Other if n.current => continue,
                 Kind::Plain | Kind::Other => (util::quote(&n.text) == n.text && !n.text.starts_with('-')).then(|| word.before.to_owned() + &n.text),
                 Kind::Host(end) => {
@@ -115,7 +104,7 @@ pub fn completions(typed: &str, cwd: &str, mut get: impl FnMut(&List) -> Option<
                 }
             };
             let Some(line) = line.filter(|l| l.starts_with(typed) && l != typed) else { continue };
-            let again = matches!(kind, Kind::Changes | Kind::Plain | Kind::Other | Kind::Path { .. }) && args.iter().any(|a| !a.op && a.value.trim_end_matches('/') == n.text.trim_end_matches('/'));
+            let again = matches!(kind, Kind::Destination | Kind::Changes | Kind::Plain | Kind::Other | Kind::Path { .. }) && args.iter().skip(1).any(|a| !a.op && a.value.trim_end_matches('/') == n.text.trim_end_matches('/'));
             if !again && !out.contains(&line) {
                 out.push(line);
             }
@@ -188,41 +177,46 @@ impl Input<'_> {
     }
 }
 
+pub(crate) fn remote(typed: &str, cwd: &str) -> Option<crate::sources::tools::Key> {
+    let (args, word) = split(typed)?;
+    wanted(&args, &word, Path::new(cwd))
+        .into_iter()
+        .find_map(|(list, _)| match list {
+            List::Tool(r, path, tool) if r.setting().is_some() => Some((r, path, tool)),
+            _ => None,
+        })
+}
+
 fn wanted(args: &[sp::Tok], word: &Word, cwd: &Path) -> Vec<(List, Kind)> {
     let program = args.first().map_or("", |t| t.value.as_str());
-    let given: Vec<_> = args.iter().skip(1).filter(|t| !t.op).map(|t| t.value.as_str()).collect();
+    let given: Vec<_> = args
+        .iter()
+        .skip(1)
+        .filter(|t| !t.op)
+        .map(|t| t.value.as_str())
+        .collect();
     let plain = given.iter().copied().filter(|a| !a.starts_with('-')).collect();
-    let input = Input { program, given, plain, cwd, word };
-    if word.value.starts_with('-') { return vec![]; }
+    let input = Input {
+        program,
+        given,
+        plain,
+        cwd,
+        word,
+    };
+    if word.value.starts_with('-') && !matches!(program, "claude" | "codex" | "aws") {
+        return vec![];
+    }
     if program.is_empty() {
-        return if input.path_start() > 0 { input.path(false, true, &[]) } else { vec![] };
+        return if input.path_start() > 0 {
+            input.path(false, true, &[])
+        } else {
+            vec![]
+        };
     }
     if args.last().is_some_and(|t| t.op) {
         return input.path(false, false, &[]);
     }
-    super::handler(program).map_or_else(|| generic(&input), |handler| handler(&input))
-}
-
-fn generic(input: &Input) -> Vec<(List, Kind)> {
-    let (v, to) = (input.value(), input.path_start());
-    let path = |folders, programs, endings| input.path(folders, programs, endings);
-    match input.program {
-        "touch" if v.is_empty() => vec![], // wait for the start of a new name
-        _ if FOLDERS.contains(&input.program) => if input.plain.is_empty() { path(true, false, &[]) } else { vec![] },
-        _ => {
-            let endings = endings(input.program);
-            let first = input.plain.is_empty();
-            if !endings.is_empty() && !first && to == 0 {
-                return vec![]; // for the script, and only it knows
-            }
-            if to > 0 || listed(FILES, input.program) || !first && listed(FILES_LATER, input.program) {
-                // `python3 -m`, `bash -c`: not a file
-                if !endings.is_empty() && input.flag(&["-m", "-c", "-e"]) { return vec![]; }
-                return path(false, false, if first { endings } else { &[] });
-            }
-            vec![]
-        }
-    }
+    super::handler(program)(&input)
 }
 
 #[cfg(test)]
@@ -266,7 +260,9 @@ mod tests {
         assert_eq!(offer("cd .", w), ["cd .config"]);
         assert_eq!(offer("python3 r", w), ["python3 run.py"]);
         assert_eq!(offer("grep x n", w), ["grep x notes.txt"]);
-        assert_eq!(offer("cp notes.txt ru", w), ["cp notes.txt run.py"]);
+        assert!(offer("cp notes.txt ru", w).is_empty()); // avoid overwriting run.py
+        assert_eq!(offer("mv notes.txt we",w),["mv notes.txt web/"]);
+        assert_eq!(offer("mv notes.txt run.py web",w),["mv notes.txt run.py web/"]);
         for none in ["cd", "c", "mytool n", "grep n", "cat -", "cat $H", "cat *", "cat ~n", "cat https://web/", "cd web s", "python3 n", "python3 -m r", "cat nowhere/", "cat notes.txt n", "'cat n", "cat 'notes.txt'", "cat x#", "# cat n", ""] {
             assert!(offer(none, w).is_empty(), "{none}: {:?}", offer(none, w));
         }
@@ -370,9 +366,16 @@ mod tests {
         assert_eq!(offer("git add c", &w.join("sub")), ["git add c.txt"]); // from where you are
         git(&["add", "a.txt"]);
         assert_eq!(offer("git diff --cached ", w), ["git diff --cached a.txt"]);
+        assert_eq!(offer("git -C .. switch ", &w.join("sub")), ["git -C .. switch feature/login"]);
         assert_eq!(offer("git switch ", w), ["git switch feature/login"]); // not the one you're on
         assert_eq!(offer("git push ", w), ["git push origin", "git push fork"]);
         assert_eq!(offer("git push -u origin ", w), ["git push -u origin main", "git push -u origin feature/login"]);
+        let mut cache = crate::sources::cache::Here::default();
+        let folder = w.to_str().unwrap();
+        assert!(cache.allows("git switch feature/login", folder, "git switch "));
+        git(&["branch", "-d", "feature/login"]);
+        cache.forget();
+        assert!(!cache.allows("git switch feature/login", folder, "git switch "));
         for none in ["git switch -c f", "git commit ", "git "] {
             assert!(offer(none, w).is_empty(), "{none}");
         }

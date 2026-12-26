@@ -28,7 +28,6 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicI32, Ordering};
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,7 +42,7 @@ fn flicker(step: u32) -> (Duration, u32) {
     (Duration::from_millis(120), if step - LIGHTING < REST { 100 } else { 0 })
 }
 
-fn handle(eng: &Engine, stream: UnixStream) {
+fn handle(eng: &Arc<Engine>, stream: UnixStream) {
     let Ok(out) = stream.try_clone() else { return };
     let shell = Shell::new(Box::new(out));
     let mut input = BufReader::new(stream);

@@ -1,31 +1,28 @@
 //! foreshell: AI next-command suggestions for zsh and bash. This file is the command line.
-mod core;
-use crate::core::{tree, engine, templates, links, eval};
-mod history;
-use history::{store, know};
 mod ai;
-use ai::providers;
-mod shell;
-use shell::shellparse;
 mod check;
-mod config;
-mod daemon;
-mod sources;
-mod menu;
 mod commands;
-
+mod config;
+mod core;
+mod daemon;
+mod history;
+mod menu;
 mod report;
 mod settings;
 mod setup;
-
+mod shell;
+mod sources;
 mod starters;
 mod stats;
 #[cfg(test)]
 mod testing;
-
 mod update;
 mod util;
 
+use crate::core::{engine, eval, links, templates, tree};
+use ai::providers;
+use history::{know, store};
+use shell::shellparse;
 use check::Level;
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Cfg, Home, Llm};
@@ -74,6 +71,9 @@ enum LinkDo {
 
 #[derive(Subcommand)]
 enum Cmd {
+    /// Remember a Claude or Codex session for the calling shell tab
+    #[command(hide = true)]
+    SessionHook { tool: String },
     /// Set up your shell and start
     Install {
         #[arg(long)]
@@ -412,6 +412,11 @@ fn predict(home: &Home, q: Value) -> Done {
             Some("here") => "it's there".into(),
             _ => text(&x["why"]) + &share,
         };
+        let why=match (x["handler"].as_str(),x["source"].as_str()) {
+            (Some(tool),Some("session"))=>format!("{tool} · recent session"),
+            (Some(tool),_)=>format!("{tool} · {why}"),
+            _=>why
+        };
         say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &format!("[{why}]")));
     }
     Ok(0)
@@ -688,9 +693,20 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Cmd::Teach { args } => suggestions(home, LinkDo::Add, &args, 0),
         Cmd::Suggestions { action, args, n } => suggestions(home, action.unwrap_or(LinkDo::List), &args, n),
         Cmd::Stats { n, json } => show_stats(home, n, json),
+        Cmd::SessionHook { tool } => {
+            use std::io::Read;
+            if let Some(sid) = util::env("FORESHELL_TAB") {
+                if let Ok(event) = serde_json::from_reader::<_, Value>(std::io::stdin().take(65536)) {
+                    let request = json!({"agent": tool, "sid": sid, "cwd": event["cwd"], "id": event["session_id"]});
+                    let _ = daemon::query(home, &request, 0.3);
+                }
+            }
+            Ok(0)
+        }
         Cmd::Predict { buffer, after, cwd, k } => {
             let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
-            predict(home, json!({"buffer": buffer, "cwd": cwd, "k": k, "history": after, "wait": 8}))
+            let sid = if after.is_empty() { util::env("FORESHELL_TAB") } else { None };
+            predict(home, json!({"sid": sid, "buffer": buffer, "cwd": cwd, "k": k, "history": after, "wait": 8}))
         }
         Cmd::Forget { text } => forget(home, &text),
         Cmd::Report { title, print } => {

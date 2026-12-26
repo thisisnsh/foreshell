@@ -317,6 +317,8 @@ impl Tree {
         let cmd = sp::bare(cmd);
         self.n += 1;
         let n = self.n;
+        // Learn the invocation, while the session provider supplies volatile IDs.
+        let cmd=crate::commands::sessions::literal(&cmd).map(|(prefix,_)|prefix.to_owned()).unwrap_or(cmd);
         let raw = self.record(&cmd);
         let tokens = sp::lex(&cmd);
         let id = if let Some(start) = templates::shape(&cmd, &tokens).and_then(|s| s.start(&cmd, &tokens)) {
@@ -556,6 +558,14 @@ impl Tree {
         c
     }
 
+    pub fn apply_preferences(&self, previous: Option<&str>, lines: &mut Vec<String>) {
+        if let Some(prev) = previous {
+            let rules = self.changes(prev);
+            lines.retain(|line| !rules.gone(line));
+            lines.sort_by_key(|line| std::cmp::Reverse(rules.priority.get(line).copied()));
+        }
+    }
+
     /// Everything that fits, the one to suggest first.
     #[cfg(test)]
     pub fn rank(&mut self, before: &[&str], folder: Option<&str>, typed: &str) -> Vec<Found> {
@@ -676,6 +686,10 @@ impl Tree {
         let failed = signals.exit.is_some_and(|e| e != 0);
         items.retain(|x| {
             if ch.gone(&x.cmd) { return false; }
+            // Signal zero only probes whether a process exists.
+            if let Some(pid)=x.cmd.strip_prefix("kill -0 ") {
+                return pid.parse::<u32>().is_ok_and(|p|p>1) && there.contains_key(&x.cmd)
+            }
             if x.runs >= 2 || ch.set.contains_key(&x.cmd) { return true; }
             let risky = x.id.map_or_else(|| providers::is_destructive(&x.cmd), |id| self.risky[id as usize - 1]);
             if !risky { return true; }
@@ -688,6 +702,7 @@ impl Tree {
         let mut starts: BTreeMap<String, u32> = BTreeMap::new();
         if let (Some(h), Some(folder)) = (&mut self.here, folder) {
             items.retain(|x| {
+                if !h.allows(&x.cmd,folder,typed) {return false;}
                 if there.contains_key(&x.cmd) && !follows.contains_key(&x.cmd) {
                     return true;
                 }

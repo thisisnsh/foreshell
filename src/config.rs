@@ -87,6 +87,7 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "dismiss": "left",  // the key for it (zsh): "left" or "esc"
             "all_tabs": true,   // also pick up commands from shells without foreshell
         },
+        "live": {"docker":false,"gh":false,"kubectl":false,"terraform":false},
         "llm": {
             "enabled": "auto",  // on when the model works on this machine; or true, false
             // apple    Apple's on-device model (macOS 26+, nothing to download)
@@ -175,6 +176,7 @@ pub struct Cfg {
     pub flicker: bool,
     pub dismiss: String,
     pub all_tabs: bool,
+    pub live: Vec<String>,
     pub llm: Llm,
 }
 
@@ -197,6 +199,7 @@ impl Cfg {
             always: get(v, "suggestions.list") == "always",
             dismiss: get(v, "suggestions.dismiss").as_str().unwrap_or("left").to_owned(),
             flicker: on("suggestions.flicker"),
+            live: v["live"].as_object().into_iter().flatten().filter(|(_,v)|**v==true).map(|(k,_)|k.clone()).collect(),
             all_tabs: on("suggestions.all_tabs"),
             llm: Llm::of(&v["llm"]),
         }

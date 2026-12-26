@@ -26,6 +26,7 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
+export FORESHELL_TAB="$_fs_sid"
 typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_lit=-1 _fs_burning=0 _fs_rest=0 _fs_shown=0 _fs_wait=0 _fs_more=0
 typeset -g _fs_mode= _fs_first= _fs_flicked=
 typeset -g _fs_key=left _fs_flicker=off _fs_keymap=emacs _fs_held= _fs_was=
@@ -352,7 +353,7 @@ _fs_pre_redraw() {
     _fs_sel=0 _fs_hide=0
     [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
     _fs_more=0
-    if ! _fs_valid; then
+    if ! _fs_valid || [[ $BUFFER == *[[:space:]] ]]; then
       _fs_sugg= _fs_flicked= _fs_opts=()
       _fs_request
     elif (( typed < 0 || $#_fs_opts >= 20 )); then # typing along the ghost text keeps it, but
@@ -385,7 +386,7 @@ _fs_accept_with() {
   if _fs_valid; then
     _fs_accepted $#BUFFER "$_fs_sugg"
     BUFFER=$_fs_sugg CURSOR=${#_fs_sugg} _fs_last_buf=$_fs_sugg _fs_sugg= _fs_opts=() _fs_sel=0
-    [[ $BUFFER == */ ]] && _fs_request               # a folder: go on with what's in it
+    [[ $BUFFER == */ || $BUFFER == *[[:space:]] ]] && _fs_request               # a folder: go on with what's in it
     _fs_render
   else
     zle $1
@@ -402,7 +403,7 @@ foreshell-accept-word() {
     [[ $rest =~ '^[[:space:]]*[^[:space:]/]*/?' ]] && rest=$MATCH
     _fs_accepted $#BUFFER "$BUFFER$rest"
     BUFFER+=$rest CURSOR=$#BUFFER _fs_last_buf=$BUFFER
-    [[ $BUFFER == */ ]] && ! _fs_valid && _fs_request
+    [[ $BUFFER == */ || $BUFFER == *[[:space:]] ]] && _fs_request
     _fs_render
   else
     zle .forward-word

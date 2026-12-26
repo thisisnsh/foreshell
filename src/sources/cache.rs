@@ -1,18 +1,13 @@
-//! Does a command make sense in this folder? `npm run` needs the script in package.json, and `cd`
-//! and a few others need the folder or file to be there. And what is there that fits what's typed.
+use crate::commands::filesystem::{target,READERS};
 use crate::commands::completion;
 use super::names::{self, List, Lists};
-use crate::shellparse as sp;
 use crate::util;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-const FILES: &[&str] = &["cd", "source", "cat", "bat", "less", "more", "head", "tail", "wc", "vim", "open", "python3", "base64", "rm", "rmdir"];
-const READERS: &[&str] = &["cat", "bat", "less", "more", "head", "tail", "wc"];
-
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum Probe { Any, Directory, File, RemoveFile, RemoveDir }
+pub(crate) enum Probe { Entry, Any, Directory, File, RemoveFile, RemoveDir }
 
 /// Files can come and go without a command being run.
 const FRESH: Duration = Duration::from_secs(2);
@@ -35,43 +30,23 @@ pub struct Checks {
 }
 
 impl Checks {
-    pub fn resolve(self, folder: &str) -> Here {
+    pub fn resolve(self, folder: &str, enabled: &[String]) -> Here {
         let mut here = Here::default();
-        if self.scripts { here.scripts.insert(folder.into(), names::scripts(Path::new(folder))); }
+        if self.scripts {
+            here.scripts.insert(folder.into(), names::scripts(Path::new(folder)));
+        }
         let known = here.known.entry(folder.into()).or_default();
         for (path, probe) in self.paths {
             let ok = exists(folder, &path, probe);
             known.insert((path, probe), ok);
         }
-        here.names = self.names.into_iter().map(|l| (l.clone(), l.read())).collect();
+        here.names = self.names.into_iter().map(|l| {
+            let disabled=matches!(&l,List::Tool(r,_,_) if r.setting().is_some_and(|key| !enabled.iter().any(|v|v==key)));
+            let names=if disabled {vec![]} else {l.read()};
+            (l,names)
+        }).collect();
         here
     }
-}
-
-/// The file or folder it's about, and where that starts in the command. None if there isn't one,
-/// or no telling which.
-fn target(cmd: &str) -> Option<(String, usize)> {
-    if !FILES.contains(&cmd.split_whitespace().next()?) { return None; }
-    let toks = sp::lex(cmd);
-    let program = toks.first().filter(|t| !t.op && FILES.contains(&t.value.as_str()))?.value.as_str();
-    let mut skip = false;
-    for t in &toks[1..] {
-        if std::mem::take(&mut skip) { continue; }
-        match t.value.as_str() {
-            "<" if t.op => continue,
-            _ if t.op => return None, // `cat > new.txt`, `cat | …`
-            "-m" | "-c" if program == "python3" => return None,
-            "-n" | "-c" if matches!(program, "head" | "tail") => skip = true,
-            "-" => return None,
-            v if v.starts_with('-') => continue,
-            v => {
-                let unclear = v.contains("://") || v.contains(['$', '`', '?', '[', '{']) || (v.starts_with('~') && !(v == "~" || v.starts_with("~/")));
-                let file = matches!(program, "cd" | "rm" | "rmdir") || READERS.contains(&program) || v.contains(['.', '/']);
-                return (file && !unclear).then(|| (v.to_owned(), t.start));
-            }
-        }
-    }
-    None
 }
 
 fn exists(folder: &str, path: &str, probe: Probe) -> bool {
@@ -86,6 +61,7 @@ fn exists(folder: &str, path: &str, probe: Probe) -> bool {
         }),
         _ if path.contains('*') => true,
         _ if probe == Probe::Directory => full.is_dir(),
+        _ if probe == Probe::Entry => full.symlink_metadata().is_ok(),
         _ if probe == Probe::File => full.is_file(),
         _ if probe == Probe::RemoveFile => full.symlink_metadata().is_ok_and(|m| m.is_file()),
         _ if probe == Probe::RemoveDir => full.symlink_metadata().is_ok_and(|m| m.is_dir()),
@@ -109,6 +85,10 @@ pub fn roots(folder: &str) -> [Option<String>; 2] {
 }
 
 impl Here {
+    pub fn expire_tool(&mut self,key:&super::tools::Key) {
+        self.names.remove(&List::Tool(key.0,key.1.clone(),key.2.clone()));
+    }
+
     /// Something ran, so there may be other files now.
     pub fn forget(&mut self) {
         *self = Here::default();
@@ -155,6 +135,7 @@ impl Here {
                 return None;
             }
         }
+        if matches!(list, List::Tool(..)) { return self.names.get(list); }
         Some(self.names.entry(list.clone()).or_insert_with(|| list.read()))
     }
 
@@ -177,6 +158,20 @@ impl Here {
         if self.pending.is_none() && self.at.map_or(true, |t| t.elapsed() > FRESH) {
             *self = Here { at: Some(Instant::now()), ..Default::default() };
         }
+    }
+
+    pub fn allows(&mut self, cmd: &str, folder: &str, typed: &str) -> bool {
+        if !folder.starts_with('/') {
+            return true;
+        }
+        if let Some(branch) = crate::commands::git::switch_target(cmd) {
+            if let Some(names) = self.names(&List::Branches(folder.into())) {
+                return names.is_empty()
+                    || names.len() >= 100
+                    || names.iter().any(|n| n.text == branch && !n.current);
+            }
+        }
+        crate::commands::transfer::allows(cmd, typed, |path, probe| self.check(folder, path, probe))
     }
 
     pub fn works(&mut self, cmd: &str, folder: &str) -> bool {

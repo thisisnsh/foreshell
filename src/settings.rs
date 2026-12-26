@@ -27,12 +27,16 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 const MAIN: &str = "Suggestions";
 /// These matter only while there is an AI model, so they're only shown then.
 pub const AI: &str = "AI";
-pub static SETTINGS: [Setting; 5] = [
+pub static SETTINGS: [Setting; 9] = [
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
     s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh", Switch),
     s(MAIN, "dismiss", "suggestions.dismiss", "Dismiss suggestions", "→ brings them back, in zsh",
         Choice(&[("left", "When I press ←"), ("esc", "When I press Esc")])),
     s(MAIN, "all-tabs", "suggestions.all_tabs", "Learn from every tab", "Also from tabs and shells without foreshell, through your history file", Switch),
+    s(MAIN, "live-docker", "live.docker", "Live docker names", "Allow background CLI queries, including remote services", Switch),
+    s(MAIN, "live-gh", "live.gh", "Live gh names", "Allow background CLI queries, including remote services", Switch),
+    s(MAIN, "live-kubectl", "live.kubectl", "Live kubectl names", "Allow background CLI queries, including remote services", Switch),
+    s(MAIN, "live-terraform", "live.terraform", "Live terraform names", "Allow background CLI queries, including remote services", Switch),
     s(AI, "ai-timeout", "llm.timeout", "Wait for the AI", "Slow models need longer", Seconds(1, 60)),
 ];
 

@@ -4,9 +4,47 @@ use super::completion::{Input, Kind};
 use crate::sources::names::List;
 
 pub(super) fn complete(input: &Input) -> Vec<(List, Kind)> {
-    let (given, plain, here) = (&input.given, &input.plain, input.cwd.to_owned());
+    let mut here = input.cwd.to_owned();
+    let mut given = input.given.as_slice();
+    while let ["-C", dir, rest @ ..] = given {
+        if dir.contains(['$', '`', '~']) {
+            return vec![];
+        }
+        here.push(dir);
+        given = rest;
+    }
+    if given == ["-C"] {
+        return input.path(true, false, &[]);
+    }
+    let mut plain = Vec::new();
+    let mut skip = false;
+    for &arg in given {
+        if std::mem::take(&mut skip) {
+            continue;
+        }
+        if matches!(
+            arg,
+            "--strategy"
+                | "-s"
+                | "--upload-pack"
+                | "--receive-pack"
+                | "--depth"
+                | "--filter"
+                | "--recurse-submodules-default"
+                | "--pathspec-from-file"
+                | "--conflict"
+                | "--orphan"
+        ) {
+            skip = true;
+        } else if !arg.starts_with('-') {
+            plain.push(arg)
+        }
+    }
+    if skip {
+        return vec![];
+    }
     let (quoted, to) = (input.quoted(), input.path_start());
-    let flag = |flags: &[&str]| input.flag(flags);
+    let flag = |flags: &[&str]| given.iter().any(|arg| flags.contains(arg));
     let path = |folders, programs, endings| input.path(folders, programs, endings);
     let Some((&verb, rest)) = plain.split_first().filter(|_| !given[0].starts_with('-')) else {
         return vec![];
@@ -53,4 +91,16 @@ pub fn snapshot(cwd: &str, buffer: &str) -> Option<commit::Staged> {
         ("git commit".starts_with(buffer) || buffer.starts_with("git commit"))
             .then(|| commit::staged(cwd))
     })
+}
+
+pub fn switch_target(cmd: &str) -> Option<String> {
+    if !cmd.starts_with("git switch ") {
+        return None;
+    }
+    let tokens = crate::shellparse::lex(cmd);
+    let [_, _, branch] = tokens.as_slice() else {
+        return None;
+    };
+    (!branch.value.starts_with('-') && !branch.value.contains(['$', '`']))
+        .then(|| branch.value.clone())
 }

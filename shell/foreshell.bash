@@ -19,6 +19,7 @@ _FORESHELL_LOADED=1
 _fs_US=$'\x1f'
 _fs_RS=$'\x1e'
 _fs_sid="$$-${RANDOM}${RANDOM}"
+export FORESHELL_TAB="$_fs_sid"
 _fs_req=0
 _fs_hist=""
 _fs_pwd=$PWD

@@ -32,10 +32,8 @@ pub fn literal(t: &Tok, cmd: &str) -> bool {
 /// Only recognize layouts we understand. In particular, option values like
 /// `head -n 10`, modes like `+x` and interpreter switches aren't paths.
 pub fn shape(cmd: &str, tokens: &[Tok]) -> Option<Shape> {
-    let program = tokens.first()?.value.as_str();
     let words: Vec<_> = tokens.iter().map(|t| t.value.as_str()).collect();
     let mut slots = vec![];
-    let mut fresh = None;
     let mut add = |index: usize, name| {
         if literal(&tokens[index], cmd) {
             slots.push((index, name));
@@ -56,38 +54,7 @@ pub fn shape(cmd: &str, tokens: &[Tok]) -> Option<Shape> {
             slots, fresh: None,
         });
     }
-    let last = words.len() - 1;
-    let flags = |from: usize, to: usize| words[from..to].iter().all(|s| s.starts_with('-'));
-    match words.as_slice() {
-        ["cp" | "mv" | "ln" | "diff" | "cmp", _, _, ..] if flags(1, last - 1) => {
-            add(last - 1, "from");
-            add(last, "to");
-            if matches!(program, "cp" | "mv" | "ln") { fresh = Some(last); }
-        }
-        ["chmod" | "chown" | "grep" | "rg" | "sed" | "jq", _, _, ..] if flags(1, last - 1) => add(last, "file"),
-        ["head" | "tail", "-n" | "-c", _, _] => add(last, "file"),
-        ["python" | "python3" | "node" | "ruby" | "bash" | "sh" | "zsh" | "source", _] => add(last, "file"),
-        ["git", "add" | "diff", _, ..] if flags(2, last) => add(last, "file"),
-        ["git", "checkout" | "switch" | "branch" | "merge", _, ..] if flags(2, last) => add(last, "branch"),
-        ["git", "push", _, _, ..] if flags(2, last - 1) => add(last, "branch"),
-        ["gh", "pr" | "issue", "view" | "checkout" | "diff" | "edit", _] => add(last, "number"),
-        ["brew", "info" | "install" | "search" | "upgrade", _] => add(last, "package"),
-        ["docker", "logs" | "start" | "stop" | "restart" | "inspect", _, ..] if flags(2, last) => add(last, "container"),
-        ["ssh" | "ssh-copy-id" | "ping", _] => add(last, "host"),
-        ["touch" | "mkdir" | "cd" | "rmdir" | "pushd" | "cat" | "bat" | "less" | "more" | "head" | "tail" |
-         "wc" | "stat" | "file" | "du" | "ls" | "rm" | "vim" | "vi" | "nvim" | "nano" | "emacs" | "code" |
-         "cursor" | "subl" | "zed" | "open" | "xdg-open", _, ..] if flags(1, last) => {
-            let directory = matches!(program, "mkdir" | "cd" | "rmdir" | "pushd");
-            add(last, if directory { "dir" } else { "file" });
-            if matches!(program, "touch" | "mkdir") { fresh = Some(last); }
-        }
-        // These are meaningful choices, even when the same word appeared
-        // in another command (e.g. a file called "test").
-        ["npm" | "pnpm" | "bun" | "yarn", "run", ..] | ["make" | "just" | "cargo", ..]
-        | ["docker", "compose", ..] | ["python" | "python3", "-m" | "-c", ..]
-        | ["node" | "ruby", "-e", ..] | ["bash" | "sh" | "zsh", "-c", ..] => {}
-        _ => return None,
-    }
+    let mut fresh = crate::commands::roles(&words,add)?;
     if !slots.iter().any(|(i, _)| Some(*i) == fresh) { fresh = None; }
     let when = tokens.iter().enumerate().map(|(i, t)| {
         match slots.iter().find(|s| s.0 == i) {
@@ -141,7 +108,7 @@ pub fn removal(prev: &str, cmd: &str, typed: &str) -> Option<(String, bool)> {
 /// Apply the same file filters as completion. Editing a Python script
 /// followed by running it doesn't make a text file a Python script.
 pub fn suitable(cmd: &str) -> bool {
-    let endings = crate::commands::completion::endings(cmd.split_whitespace().next().unwrap_or_default());
+    let endings = crate::commands::filesystem::endings(cmd.split_whitespace().next().unwrap_or_default());
     if endings.is_empty() { return true; }
     let words = sp::lex(cmd);
     let [_, file] = words.as_slice() else { return true };

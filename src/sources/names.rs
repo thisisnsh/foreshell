@@ -13,6 +13,8 @@ const MADE: [&str; 8] = ["node_modules", "target", "dist", "build", "vendor", "v
 /// A list of names, and where it's from.
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum List {
+    Tool(super::tools::Resource,PathBuf,String),
+    Keywords(&'static [&'static str]),
     Files(PathBuf),
     Make(PathBuf),
     Hosts,
@@ -37,6 +39,8 @@ impl List {
     pub fn read(&self) -> Vec<Name> {
         let plain = |v: Vec<String>| v.into_iter().map(|text| Name { text, ..Name::default() }).collect();
         match self {
+            List::Tool(r,cwd,tool)=>plain(super::tools::read(*r,cwd,tool)),
+            List::Keywords(items) => plain(items.iter().map(|s|s.to_string()).collect()),
             List::Scripts(dir) => { let mut items: Vec<_> = scripts(dir).unwrap_or_default().into_iter().collect(); items.sort(); plain(items) },
             List::Files(dir) => files_in_time(dir),
             List::Make(dir) => plain(targets(dir).unwrap_or_default()),

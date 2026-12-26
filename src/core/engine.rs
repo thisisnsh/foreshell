@@ -24,6 +24,7 @@ const AGAIN: Duration = Duration::from_secs(60); // before the AI is asked somet
 
 #[derive(Default)]
 struct Session {
+    agents: HashMap<(String, String), String>,
     history: VecDeque<Event>, // without those that don't exist
     last_rid: String,
     // About the current line, to measure whether we helped.
@@ -43,6 +44,7 @@ pub struct Context {
     pub buffer: String,
     exit: Option<i64>,
     git: Option<msggen::Staged>,
+    sid: String,
 }
 
 pub struct Cand {
@@ -174,7 +176,7 @@ impl crate::eval::Guess for Replay {
     fn first(&mut self, before: &[Event], cwd: Option<&str>, typed: &str) -> Option<String> {
         let exit = before.iter().rev().find(|e| ran(e)).and_then(|e| e.exit);
         let before = last(before.iter().filter(|e| ran(e)));
-        self.0.decide(&Context { before, cwd: cwd.map(str::to_owned), buffer: typed.into(), exit, git: None }).top()
+        self.0.decide(&Context { before, cwd: cwd.map(str::to_owned), buffer: typed.into(), exit, git: None, sid: String::new() }).top()
     }
     fn learn(&mut self, before: &[Event], ev: &Event) {
         if ran(ev) {
@@ -229,7 +231,8 @@ impl State {
         let found = self.tree.predict(&refs(&ctx.before), cwd, buf, signals);
         let yours = found.first().and_then(|f| f.yours);
         let (mut cands, mut ask): (Vec<Cand>, Option<Ask>) = (vec![], None);
-        let fits = |c: &str| c.starts_with(buf) && c != buf && is_usable(c);
+        let fits = |c: &str| c.starts_with(buf) && c != buf && is_usable(c)
+            && crate::commands::permitted_suffix(buf,c);
         for f in found {
             let source = match f.step {
                 _ if f.yours.is_some() => "yours",
@@ -394,6 +397,9 @@ impl Engine {
         }).collect();
         msggen::forget_staged();
         let mut st = self.state();
+        if raw.starts_with("claude") || raw.starts_with("codex") {
+            crate::sources::sessions::invalidate();
+        }
         let s = st.session(sid);
         let visible = std::mem::take(&mut s.visible);
         let previous = s.history.back().map(|e| e.cmd.clone());
@@ -423,7 +429,7 @@ impl Engine {
         // A commit is probably next, so have its message ready.
         if let Some(ev) = evs.last().filter(|e| e.exit == Some(0) && sp::head(&e.cmd) == "git add") {
             let before = last(st.session(sid).history.iter());
-            self.write(Job { to: None, sid: sid.into(), ctx: Context { before, cwd: ev.cwd.clone(), buffer: "git commit -m".into(), exit: ev.exit, git: None } });
+            self.write(Job { to: None, sid: sid.into(), ctx: Context { before, cwd: ev.cwd.clone(), buffer: "git commit -m".into(), exit: ev.exit, git: None, sid: sid.into() } });
         }
         drop(st);
         let Some(ev) = evs.last() else { return }; // secret, or private (leading space): never stored
@@ -462,7 +468,7 @@ impl Engine {
     }
 
     pub fn dismissed(&self, sid: &str, text: &str) {
-        if is_usable(text) {
+        if is_usable(text) && crate::commands::sessions::literal(text).is_none() {
             lock(&self.st).session(sid).dismissed = Some(text.to_owned());
         }
     }
@@ -485,14 +491,59 @@ impl Engine {
     /// Run file probes outside the lock on a cache miss. A concurrent command may
     /// change the candidates, so score the current tree again after merging.
     fn checked<'a>(&'a self, mut st: MutexGuard<'a, State>, ctx: &Context) -> (MutexGuard<'a, State>, Decision) {
-        if let Some(h) = &mut st.tree.here { h.defer(); }
+        if let Some(request) = ctx
+            .cwd
+            .as_deref()
+            .and_then(|cwd| crate::commands::override_for(&ctx.buffer, cwd))
+        {
+            let tab = st
+                .sessions
+                .get(&ctx.sid)
+                .and_then(|s| s.agents.get(&request.key))
+                .cloned();
+            drop(st);
+            let resolved = (request.resolve)(tab.as_deref());
+            st = self.state();
+            if let Some(mut lines) = resolved {
+                st.tree
+                    .apply_preferences(ctx.before.last().map(String::as_str), &mut lines);
+                let cands: Vec<_> = lines
+                    .into_iter()
+                    .filter(|cmd| {
+                        cmd.starts_with(&ctx.buffer)
+                            && cmd != &ctx.buffer
+                            && is_usable(cmd)
+                            && crate::commands::permitted_suffix(&ctx.buffer, cmd)
+                    })
+                    .map(|cmd| Cand {
+                        cmd,
+                        source: request.source,
+                        step: Step::Here,
+                        share: 0.0,
+                    })
+                    .collect();
+                return (
+                    st,
+                    Decision {
+                        show: !cands.is_empty(),
+                        cands,
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        if let Some(h) = &mut st.tree.here {
+            h.defer();
+        }
         let d = st.decide(ctx);
         let checks = st.tree.here.as_mut().and_then(Here::take_checks);
         let Some(checks) = checks else { return (st, d) };
         drop(st);
-        let results = checks.resolve(ctx.cwd.as_deref().unwrap_or_default());
+        let results = checks.resolve(ctx.cwd.as_deref().unwrap_or_default(), &self.cfg.live);
         let mut st = self.state();
-        if let Some(h) = &mut st.tree.here { h.merge(results); }
+        if let Some(h) = &mut st.tree.here {
+            h.merge(results);
+        }
         let d = st.decide(ctx);
         (st, d)
     }
@@ -514,7 +565,7 @@ impl Engine {
             let git = (initial == "g").then(|| msggen::staged(cwd));
             let Ok(mut st) = self.st.try_lock() else { return };
             if last(st.session(sid).history.iter()) != before { return; }
-            let ctx = Context { before: before.clone(), cwd: Some(cwd.into()), buffer: initial, exit, git };
+            let ctx = Context { before: before.clone(), cwd: Some(cwd.into()), buffer: initial, exit, git, sid: sid.into() };
             drop(self.checked(st, &ctx));
         }
     }
@@ -531,22 +582,75 @@ impl Engine {
         let mut st = self.state();
         let s = st.session(sid);
         s.last_rid = rid.into();
-        let ctx = Context { before: last(s.history.iter()), cwd: Some(cwd.to_owned()).filter(|c| !c.is_empty()), buffer: buffer.into(), exit: s.history.back().and_then(|e| e.exit), git };
+        let ctx = Context {
+            before: last(s.history.iter()),
+            cwd: Some(cwd.to_owned()).filter(|c| !c.is_empty()),
+            buffer: buffer.into(),
+            exit: s.history.back().and_then(|e| e.exit),
+            git,
+            sid: sid.into(),
+        };
         let (mut st, d) = self.checked(st, &ctx);
         st.offered(sid, buffer, d.top().as_deref(), &d.cands);
         (d, ctx)
     }
 
     /// `kind` is P (zsh: more may follow, once the AI has written something) or p (once).
-    pub fn answer(&self, to: &Arc<Shell>, sid: &str, rid: &str, cwd: &str, buffer: &str, kind: &str) {
+    pub fn answer(self: &Arc<Self>, to: &Arc<Shell>, sid: &str, rid: &str, cwd: &str, buffer: &str, kind: &str) {
         let (d, ctx) = self.predict(sid, rid, cwd, buffer);
         let mut top = d.top();
         if buffer.is_empty() && kind == "p" {
             top = d.cands.first().map(|c| c.cmd.clone()); // bash 3.2 can't see what's typed, so this is all it gets
         }
-        to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref(), if kind == "P" { SCROLL } else { OPTIONS }));
+        to.send(&reply_fields(
+            &self.cfg,
+            rid,
+            &d,
+            top.as_deref(),
+            if kind == "P" { SCROLL } else { OPTIONS },
+        ));
+        if kind == "P" && !self.cfg.live.is_empty() && !buffer.starts_with(' ') {
+            if let Some(key) = crate::commands::completion::remote(buffer, cwd).filter(|key| {
+                key.0
+                    .setting()
+                    .is_some_and(|name| self.cfg.live.iter().any(|v| v == name))
+            }) {
+                let eng = Arc::downgrade(self);
+                let shell = Arc::downgrade(to);
+                let req = rid.to_owned();
+                let request = ctx.clone();
+                crate::sources::tools::subscribe(
+                    &key.clone(),
+                    sid,
+                    Box::new(move || {
+                        let (Some(eng), Some(shell)) = (eng.upgrade(), shell.upgrade()) else {
+                            return;
+                        };
+                        let mut st = eng.state();
+                        if st.session(&request.sid).last_rid != req {
+                            return;
+                        }
+                        if let Some(here) = &mut st.tree.here {
+                            here.expire_tool(&key);
+                        }
+                        let (mut st, updated) = eng.checked(st, &request);
+                        if st.session(&request.sid).last_rid != req {
+                            return;
+                        }
+                        let top = updated.top();
+                        st.offered(&request.sid, &request.buffer, top.as_deref(), &updated.cands);
+                        drop(st);
+                        shell.send(&reply_fields(&eng.cfg, &req, &updated, top.as_deref(), SCROLL));
+                    }),
+                );
+            }
+        }
         if d.ask.is_some() && !buffer.is_empty() {
-            self.write(Job { to: (kind == "P").then(|| (to.clone(), rid.into())), sid: sid.into(), ctx });
+            self.write(Job {
+                to: (kind == "P").then(|| (to.clone(), rid.into())),
+                sid: sid.into(),
+                ctx,
+            });
         }
     }
 
@@ -558,6 +662,22 @@ impl Engine {
 
     /// For the command line and its menus: what would be offered, and why.
     pub fn query(&self, q: &Value) -> Value {
+        if let (Some(tool @ ("claude" | "codex")), Some(sid), Some(cwd), Some(id)) = (
+            q["agent"].as_str(),
+            q["sid"].as_str(),
+            q["cwd"].as_str(),
+            q["id"].as_str(),
+        ) {
+            if crate::sources::sessions::uuid(id) && !sid.is_empty() {
+                self.state()
+                    .session(sid)
+                    .agents
+                    .insert((tool.into(), cwd.into()), id.into());
+                crate::sources::sessions::invalidate();
+                return json!(true);
+            }
+            return json!(false);
+        }
         let end = Instant::now() + Duration::from_secs_f64(q["wait"].as_f64().unwrap_or(0.0));
         let mut asked = false;
         loop {
@@ -583,11 +703,16 @@ impl Engine {
         let before = known.unwrap_or_else(|| q["history"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect());
         let before = before[before.len().saturating_sub(BACK)..].to_vec();
         let exit = q["sid"].as_str().and_then(|id| st.sessions.get(id)?.history.back()?.exit);
-        let ctx = Context { before, exit, git, cwd: q["cwd"].as_str().map(str::to_owned), buffer: q["buffer"].as_str().unwrap_or("").to_owned() };
+        let ctx = Context { before, exit, git, sid:q["sid"].as_str().unwrap_or_default().into(), cwd: q["cwd"].as_str().map(str::to_owned), buffer: q["buffer"].as_str().unwrap_or("").to_owned() };
         let (guard, d) = self.checked(guard, &ctx);
         drop(guard);
         let cands: Vec<_> = d.cands.iter().take(q["k"].as_u64().unwrap_or(5) as usize).map(|c| {
-            json!({"cmd": c.cmd, "share": (c.share * 100.0).round() as i64, "source": c.source, "why": c.step.words()})
+            let handler = if matches!(c.source, "session" | "here") {
+                let tokens = sp::lex(&c.cmd);
+                let start = tokens.iter().rposition(|t| t.op).map_or(0, |i| i + 1);
+                sp::without_prefix(&tokens[start..]).first().map(|t| t.value.clone())
+            } else { None };
+            json!({"handler":handler,"cmd": c.cmd, "share": (c.share * 100.0).round() as i64, "source": c.source, "why": c.step.words()})
         }).collect();
         let answer = json!({
             "shown": d.show,
