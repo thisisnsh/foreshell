@@ -30,7 +30,7 @@ typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide
 typeset -g _fs_mode= _fs_first= _fs_flicked=
 typeset -g _fs_key=left _fs_flicker=off _fs_keymap=emacs _fs_held= _fs_was=
 typeset -ga _fs_opts _fs_heat _fs_flame
-typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e'
+typeset -g _fs_US=$'\x1f' _fs_RS=$'\x1e' _fs_NL=$'\n'
 
 # zsh-autosuggestions draws into the same spot (POSTDISPLAY). foreshell already
 # includes history-prefix matching, so switch it off unless asked not to.
@@ -115,7 +115,7 @@ _fs_render() {
     _fs_kindle
     if (( _fs_lit >= 0 )); then                    # spaces for the rest, so nothing moves
       local rest=${POSTDISPLAY:$_fs_lit}
-      POSTDISPLAY=${POSTDISPLAY:0:$_fs_lit}${rest//?/ }
+      POSTDISPLAY=${POSTDISPLAY:0:$_fs_lit}${rest//[^$'\n']/ }
     fi
   fi
   if (( _fs_off )); then :
@@ -130,7 +130,7 @@ _fs_render() {
       if (( $#rows > 1 || (_fs_sel && $#rows) )); then
         open=1
         for o in "${rows[@]}"; do
-          line=${o[1,w]}
+          line=${${o//$'\n'/ }[1,w]}
           if [[ $o == "$_fs_sugg" ]]; then
             _fs_mark=$(( $#POSTDISPLAY + 1 ))
             POSTDISPLAY+=$'\n'"  › $line"
@@ -234,10 +234,9 @@ _fs_apply() {
   emulate -L zsh
   local -a f
   f=( "$@" )
+  f=( "${(@)f//$_fs_RS/$_fs_NL}" )                 # a quoted part can have several lines
   _fs_sugg=$f[3] _fs_mode=$f[4]
   _fs_opts=( "${(@)f[5,-1]}" )
-  _fs_opts=( ${_fs_opts:#*$_fs_RS*} )              # never more than one line
-  [[ $_fs_sugg == *$_fs_RS* ]] && _fs_sugg=
   _fs_render
   zle -R
   return 0

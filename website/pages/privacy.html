@@ -5,10 +5,10 @@
 <ul><li>What it learns is stored on your computer, in <code>~/.foreshell</code>.</li><li>There is no account, no tracking and no foreshell server.</li><li>Your commands leave your computer only if you choose an AI model that runs somewhere else.</li></ul></section>
 <section id="privacy-stored"><h2>What it stores</h2>
 <p>For each command: the text, the folder it ran in, when it ran, how long it took and whether it failed. It doesn't store what commands print.</p>
-<p>It reads your shell history when you install it, to complete what you type. To leave it alone, use <code>foreshell install --no-import</code>. New commands are picked up from that file, so that it also learns from tabs without foreshell. To turn that off, run <code>foreshell settings all-tabs off</code>.</p>
-<p>It also keeps the ranking it has learned, your settings and connections, how often its suggestions helped, and which ones you dismissed. Other users of your computer can't open the folder.</p></section>
+<p>It reads your shell history when you install it, to know what you usually run. To leave it alone, use <code>foreshell install --no-import</code>. New commands are picked up from that file, so that it also learns from tabs without foreshell. To turn that off, run <code>foreshell settings all-tabs off</code>.</p>
+<p>It also keeps your settings and the suggestions you set, how often its suggestions helped, and which ones you dismissed. Other users of your computer can't open the folder.</p></section>
 <section id="privacy-never"><h2>What it never stores</h2>
-<ul><li>Commands that start with a space</li><li>Commands with more than one line</li><li>Commands that look like they contain a password, token or key, such as <code>--password</code>, <code>API_TOKEN=</code>, AWS keys, or a login inside a web address</li></ul>
+<ul><li>Commands that start with a space</li><li>Loops and scripts typed over several lines</li><li>Commands that look like they contain a password, token or key, such as <code>--password</code>, <code>API_TOKEN=</code>, AWS keys, or a login inside a web address</li></ul>
 <p>No filter catches everything. If a command contains something private, start it with a space.</p></section>
 <section id="privacy-leaves"><h2>What can leave your computer</h2>
 <table class="stack"><thead><tr><th>If you use</th><th>What is sent</th></tr></thead><tbody>

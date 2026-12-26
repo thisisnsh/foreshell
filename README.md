@@ -15,14 +15,14 @@ Website: [foreshell.dev](https://foreshell.dev)
 
 * **Knows what comes next.** Make a folder, type `c`, and it offers to enter it. Stage files, type `g`,
   and it writes the commit message.
-* **Learns from every tab.** It starts with common commands, then learns from each one you run in
-  every tab. When nothing usually comes next, it completes what you type from your history.
+* **Learns from every tab.** It starts with common commands and your shell history, then learns from each
+  command you run, in every tab. What you do in a folder counts more there.
 * **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
   `←` to dismiss them all. In bash, press `→` again.
-* **Takes your corrections.** Add your own suggestions, change how strongly one is offered, or turn
-  one off for good.
-* **Asks AI only when unsure.** A small model on your computer goes first. When unsure, it can ask
-  Apple's AI or yours. AI is optional.
+* **Takes your corrections.** Add your own suggestions, change how much one counts, or
+  delete the ones you don't want.
+* **Asks AI last.** What you usually run goes first. Only when nothing fits, it can ask Apple's AI or
+  yours. AI is optional.
 * **Never runs anything.** Nothing runs until you accept it and press Enter. AI never offers commands
   like `rm`.
 
@@ -48,8 +48,7 @@ foreshell is ready
 
 ✓  zsh          ready
 ✓  background   running
-✓  history      completes from your commands
-✓  connections  from the template, learning as you go
+✓  suggestions  from common commands, learning as you go
 ○  AI           off, Apple Intelligence is off
                 turn it on in System Settings > Apple Intelligence & Siri
                 then run  foreshell
@@ -70,8 +69,8 @@ program.
 2. Adds a short, marked block to `~/.zshrc`, or to your bash startup files.
 3. Starts a small background process that answers your shell.
 
-It reads your shell history to complete what you type, and asks if connections should learn from it too.
-`foreshell install --no-import` leaves the history alone.
+It also reads your shell history, to know what you usually run. `foreshell install --no-import` leaves the
+history alone.
 
 If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps
 working as before.
@@ -107,21 +106,20 @@ the list. In bash, `→` after the last option brings back what you typed.
 In zsh, `⌥→` or `Alt-F` accepts one word at a time. bash 3.2 can't tell foreshell what you're typing, so it
 shows the next command before you type.
 
-`foreshell settings` and `foreshell connections` open menus in the terminal, with `Tab` between them. In
-connections, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how many keystrokes you've saved, and what to teach it.
+`foreshell settings` and `foreshell suggestions` open menus in the terminal, with `Tab` between them. In
+suggestions, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how many keystrokes you've saved, and what to teach it.
 
-### Connections
+### Suggestions
 
-A connection says "after this command, suggest that one". foreshell learns them by itself, and you
-can add your own.
+A suggestion says "after this command, offer that one". foreshell learns them by itself, starting from
+common ones and your shell history, and you can add your own.
 
 ```sh
-foreshell connections                                      # see and change them in a menu
-foreshell connections list                                 # or print them
-foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
-foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
-foreshell connections add 'git push ...' 'git push --force' --score 0      # never suggest it
-foreshell connections remove 'git add ...' 'git push'     # or just 'git add ...' for all that follows it
+foreshell suggestions                                      # see and change them in a menu
+foreshell suggestions list                                 # or print them
+foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50
+foreshell suggestions add 'cp {from} {to}' 'diff {from} {to}'
+foreshell suggestions remove 'git add ...' 'git push'     # or just 'git add ...' for all that follows it
 ```
 
 | Write | To match |
@@ -133,48 +131,29 @@ foreshell connections remove 'git add ...' 'git push'     # or just 'git add ...
 | `{message}` | A commit message written from your staged files, in the second command only. With nothing staged, you get the command up to there |
 | `{{a}}` | A literal `{a}` |
 
-The score is how likely that command is to come next, in percent. For each command, the scores of what
-follows it add up to 100. Each stays between 1 and 99, because nothing is certain, and 0 means never.
+**The count** is how often you ran the second command after the first. The highest one that fits what you type
+goes first. Old uses slowly count less, so new habits take over. Change a count, with `←` `→` in the menu or by
+adding the suggestion again, and it stays at what you set.
 
-Add a connection again to change its score, and the others share the rest. foreshell keeps learning after that: a command you
-run once hardly changes the scores, and one you keep running moves to the top. Passing over a
-suggestion once doesn't hurt it either, but doing that again and again does. Each command keeps its 5
-likeliest connections.
+**To delete one**, press `Backspace` on it in the menu, whether it's yours, learned or a common one. It only
+comes back if you run it there twice again. *Remove all of these* clears everything after a command.
 
-To get rid of one, press `Backspace` on it in the menu, whether it's yours, learned or from the template.
-It's back if you keep running it, so use 0 for what you never want to see. *Remove all of these* clears
-everything after a command.
-
-A removed connection can still show up as a match for what you type, because your history completes that
-too. `foreshell forget "text"` deletes the commands with that text from foreshell's history, and
+A deleted suggestion can still show up in other places, where it's something you run often.
+`foreshell forget "text"` deletes the commands with that text from what foreshell knows, and
 `foreshell predict base` shows where each suggestion for `base` comes from.
 
-Your own connections are in `~/.foreshell/connections.json`, which you can also edit by hand.
+What you set is in `~/.foreshell/suggestions.json`, which you can also edit by hand.
 
-### Where it starts from
-
-What you type is always completed from common commands and your shell history. Connections start from
-a template of common ones, and learn from every command you run. The installer asks if they should
-learn from your shell history too. You can change that at any time:
+To take your suggestions to another computer, or share them:
 
 ```sh
-foreshell settings history on     # the template and your history
-foreshell settings history off    # only the template, and what you run from now on
+foreshell suggestions export my-suggestions.json
+foreshell suggestions import my-suggestions.json
 ```
 
-Neither deletes anything, so you can go back and forth. Your own connections are kept. Turning it on also
-reads your shell history again, unless you've used `foreshell forget`: what you deleted would come back.
-
-To take your connections to another computer, or share them:
-
-```sh
-foreshell connections export my-connections.json
-foreshell connections import my-connections.json
-```
-
-The file has your own connections and the ones foreshell learned. It leaves out web addresses, ids and
+The file has the ones you set and the ones foreshell learned. It leaves out web addresses, ids and
 your folders in the learned ones, but look through it before you share it. Importing adds to what's
-there. Where both have the same connection, the score in the file counts.
+there. Where both have the same one, the count in the file is used.
 
 ### Settings
 
@@ -189,13 +168,11 @@ foreshell settings list always      # change one
 | `flicker` | on | Makes the grey text flicker like a flame. zsh only |
 | `dismiss` | left | The key that dismisses suggestions: `left` or `esc`. zsh only. In vi mode, `esc` only closes the options |
 | `all-tabs` | on | Also learns from tabs without foreshell, through your history file |
-| `history` | asked at install | Connections learn from your shell history too |
 | `ai` | apple | The AI model: `apple`, `ollama`, `server`, `command` or `off` |
 | `ai-context` | session | What the AI sees: `none`, your `recent` 10 commands, this `session`, or the `screen` too, only inside tmux |
-| `ai-when` | unsure | Asks the AI only when `unsure`, or `often` |
 | `ai-timeout` | 8 | How many seconds to wait for the AI, 1 to 60. Slow models need longer |
 
-The last three are only shown while AI is on.
+The last two are only shown while AI is on.
 
 ### AI model
 
@@ -220,8 +197,8 @@ variable that you name with `--key-env`.
 | Command | |
 |---|---|
 | `foreshell` | Shows what works, how to fix the rest and how to use it |
-| `foreshell settings` | Shows or changes everything, including the history and the AI model |
-| `foreshell connections` | Shows or changes what is suggested after each command |
+| `foreshell settings` | Shows or changes everything, including the AI model |
+| `foreshell suggestions` | Shows or changes what is suggested after each command |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
 | `foreshell stats` | Keystrokes saved, what to teach it and what you use most |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
@@ -239,7 +216,7 @@ variable that you name with `--key-env`.
   turned that on.
 * **Stored for each command:** the text, the folder, when it ran, how long it took and whether it
   failed. Never what it printed. Also whether a suggestion helped, and which one you dismissed.
-* **Never stored:** commands that start with a space, commands with more than one line, and commands
+* **Never stored:** commands that start with a space, loops and scripts typed over several lines, and commands
   that look like they contain a password, token or key. No filter catches everything, so start a
   private command with a space.
 * **Your shell history** is read when you install, unless you add `--no-import`. `all-tabs` also picks up new
@@ -266,32 +243,41 @@ More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
 ## How it works
 
 ```
- zsh (zle widgets, zsocket, async)  ─┐                      ┌─ stage 1: ranker, always
+ zsh (zle widgets, zsocket, async)  ─┐                      ┌─ a tree of what you usually run, always
                                      ├─ unix socket ─ daemon ┤
- bash (PROMPT_COMMAND, bind -x)     ─┘   (0600, local)       └─ stage 2: AI model, only when unsure
+ bash (PROMPT_COMMAND, bind -x)     ─┘   (0600, local)       └─ AI model, only when nothing fits
 ```
 
-**Stage 1: the learned ranker** (`src/model.rs`)
+**The tree** (`src/tree.rs`)
 
-* *Connections first* (`src/follow.rs`). For each kind of command, foreshell keeps the probabilities of
-  what comes next, as a Dirichlet distribution whose older evidence fades. The template is its prior.
-  Each command you run is one observation: it gains, and everything else that could have run there
-  loses a little. It takes about two to become a connection.
-* *Then the best match.* Everything else that starts with what you typed is scored by a linear model
-  over 18 features: how often and how recently you ran it, in which folder, after which commands, and
-  how often it failed. When you run a command, the model is updated toward what you ran.
-* *Arguments carry over.* Seeing `mkdir api → cd api` once teaches `mkdir X → cd X`.
-  `git checkout -b B → git push -u origin B` works for any branch. `git add F → git commit -m "<message>"`
-  writes the message from what's staged, in your own style.
-* *Then common commands* and the programs you have installed, so there's nearly always something.
+Each command you run adds one to the counts of what ran before it. On every letter, foreshell keeps the
+commands that start with what you typed, and asks these questions in order:
 
-**Stage 2: the AI model** (`src/providers.rs`)
+1. What usually follows your last three commands?
+2. Your last two?
+3. Your last one?
+4. The same kind of command, like any `git fetch`?
+5. What do you run most lately?
 
-When stage 1 is unsure, the daemon asks the model to continue the session, written as a shell
-transcript (recent commands, exit codes, folder, git branch and staged files). If a connection fits what
-you typed, the model's idea comes after it, as another option. If none does, it competes with the other
-matches. Take it, and it becomes a connection. The reply arrives a moment later, and zsh updates the grey
-text in place.
+It stops at the first clear winner: something you ran there at least twice, that makes up most of what fits.
+Without a clear winner it shows the top one anyway.
+
+* *This folder counts more.* What you've done here at least twice counts three times.
+* *Names carry over.* After `mkdir api` and `cd api`, making `web` suggests `cd web`. `git add F` is followed by
+  `git commit -m "<message>"`, written from what's staged, in your own style.
+* *Once could be chance.* A command you ran once gives way to the part of it you use more, like `npm run`, or to a
+  common command.
+* *Only what works here.* `cd`, `cat`, `npm run` and a few others are left out when the folder, file or script
+  isn't there.
+* *It forgets.* Old uses fade, and branches you don't come back to are dropped.
+
+**The AI model** (`src/providers.rs`)
+
+When nothing you've run, no common command and no installed program fits, the daemon asks the model to continue
+the session, written as a shell transcript (recent commands, exit codes, folder, git branch and staged files).
+The reply arrives a moment later, and zsh updates the grey text in place.
+
+`foreshell eval` replays your history and measures how good the suggestions would have been.
 
 ## Development
 
@@ -310,10 +296,10 @@ python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a r
 
 Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
-In `src/`: `shellparse.rs` (lexer, templates), `model.rs` (ranker), `train.rs` (replay, eval),
-`links.rs` (your own connections), `starters.rs` (the template), `follow.rs` (how likely each is),
-`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history), `know.rs` (using history, export and import),
-`stats.rs`, `menu.rs` (settings and connections in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
+In `src/`: `shellparse.rs` (lexer, names that carry over), `tree.rs` (counts, and the steps that pick), `here.rs` (what
+works in this folder), `links.rs` (what you set), `starters.rs` (common commands), `eval.rs` (measuring),
+`engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `store.rs` (history), `know.rs` (reading history, export and import),
+`stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.
 
 **Releasing.** Set the version in `Cargo.toml`, then push a tag like `v0.2.0`. The release workflow builds the

@@ -1,5 +1,5 @@
 //! The settings people see, for `foreshell settings`. The simple ones are in one list here.
-//! `history` and `ai` do more than save a value, so the command line and the menu handle those.
+//! `ai` does more than save a value, so the command line and the menu handle that.
 use crate::config;
 use crate::links::Problem;
 use serde_json::{json, Value};
@@ -27,7 +27,7 @@ const fn s(group: &'static str, name: &'static str, key: &'static str, label: &'
 const MAIN: &str = "Suggestions";
 /// These matter only while there is an AI model, so they're only shown then.
 pub const AI: &str = "AI";
-pub static SETTINGS: [Setting; 7] = [
+pub static SETTINGS: [Setting; 6] = [
     s(MAIN, "list", "suggestions.list", "Show the options", "", Choice(&[("key", "When I press ↓"), ("always", "Always")])),
     s(MAIN, "flicker", "suggestions.flicker", "Flicker the suggestion", "Makes it easier to notice, in zsh", Switch),
     s(MAIN, "dismiss", "suggestions.dismiss", "Dismiss suggestions", "→ brings them back, in zsh",
@@ -35,14 +35,14 @@ pub static SETTINGS: [Setting; 7] = [
     s(MAIN, "all-tabs", "suggestions.all_tabs", "Learn from every tab", "Also from tabs and shells without foreshell, through your history file", Switch),
     s(AI, "ai-context", "llm.context", "What the AI sees", "More gives better suggestions. The screen needs tmux",
         Choice(&[("none", "Only what you're typing"), ("recent", "Your last 10 commands"), ("session", "Everything you ran in this tab"), ("screen", "That, and what's on the screen")])),
-    s(AI, "ai-when", "llm.when", "Ask the AI", "Often gives more ideas, and uses the model more",
-        Choice(&[("unsure", "When unsure"), ("often", "Often")])),
     s(AI, "ai-timeout", "llm.timeout", "Wait for the AI", "Slow models need longer", Seconds(1, 60)),
 ];
 
 pub fn by_name(name: &str) -> Result<&'static Setting, Problem> {
     SETTINGS.iter().find(|s| s.name == name).ok_or_else(|| match name {
         "options" | "connections" => format!("{name} is always 5 now.").into(),
+        "history" => "Your history and common commands are always used now.".into(),
+        "ai-when" => "The AI is only asked when nothing else fits now.".into(),
         "ai-screen" => "That's part of ai-context now:  foreshell settings ai-context screen".into(),
         _ => format!("There is no setting called {name}. See them all:  foreshell settings").into(),
     })
@@ -129,15 +129,14 @@ mod tests {
         let d = Dir::new();
         let mut cfg = d.home().load();
         let mut go = |n: &str, v: &str| put(&mut cfg, n, v).map(|s| show(&cfg, s)).map_err(|e| e.0);
-        for (n, v) in [("list", "always"), ("flicker", "off"), ("dismiss", "esc"), ("all-tabs", "off"), ("ai-context", "screen"), ("ai-when", "often"), ("ai-timeout", "30")] {
+        for (n, v) in [("list", "always"), ("flicker", "off"), ("dismiss", "esc"), ("all-tabs", "off"), ("ai-context", "screen"), ("ai-timeout", "30")] {
             assert_eq!(go(n, v).unwrap(), v);
         }
         for (n, v, why) in [
             ("flicker", "brief", "on or off"), ("dismiss", "left-left", "left, esc"), ("ai-timeout", "0", "1 to 60"), ("ai-timeout", "x", "1 to 60"),
-            ("options", "7", "always 5"), ("ai-screen", "on", "ai-context screen"), ("nonsense", "1", "no setting"),
+            ("options", "7", "always 5"), ("ai-screen", "on", "ai-context screen"), ("history", "on", "always used"), ("ai-when", "often", "nothing else fits"), ("nonsense", "1", "no setting"),
         ] {
             assert!(go(n, v).unwrap_err().contains(why), "{n} {v}");
         }
-        assert!(config::Cfg::of(&cfg).llm.threshold > config::Cfg::of(&d.home().load()).llm.threshold);
     }
 }

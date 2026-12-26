@@ -8,8 +8,7 @@
 
 ✓  zsh          ready
 ✓  background   running
-✓  history      completes from your commands
-✓  connections  from the template, learning as you go
+✓  suggestions  from common commands, learning as you go
 ✓  AI           Apple's model, on this Mac</pre></div>
 <p>AI can be off and everything else still works. If a line shows ✗, the step that fixes it is printed next to it.</p></section>
 <section id="install-brew"><h2>With Homebrew</h2>
@@ -24,7 +23,7 @@
 <div class="code"><pre class="wrap">Read https://foreshell.dev/llms.txt and install foreshell on this computer. Show me what you will change first. When you're done, run foreshell and fix anything it reports.</pre><button type="button">Copy</button></div></section>
 <section id="install-changes"><h2>What the installer does</h2>
 <ol><li>Puts the program in <code>~/.foreshell/bin</code>, with a link to it in <code>~/.local/bin</code>. Homebrew keeps it in its own folder instead.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Starts a small background process that answers your shell.</li></ol>
-<p>It reads your shell history to complete what you type, and asks if connections should learn from it too. To leave the history alone, install with Homebrew and run <code>foreshell install --no-import</code>.</p>
+<p>It also reads your shell history, to know what you usually run. To leave the history alone, install with Homebrew and run <code>foreshell install --no-import</code>.</p>
 <p>If you use zsh-autosuggestions, foreshell takes its place while it's running. Tab completion keeps working as before.</p></section>
 <section id="install-try"><h2>Try it first</h2>
 <p>You need <a href="https://rustup.rs">Rust</a> for this. It opens a sandbox with a copy of what foreshell knows. Your shell, history and settings aren't touched, and the sandbox is deleted when you type <code>exit</code>.</p>

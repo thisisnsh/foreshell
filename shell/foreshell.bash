@@ -40,6 +40,8 @@ _fs_spawn() {
   ( "$FORESHELL_BIN" start --quiet </dev/null >/dev/null 2>&1 & ) 2>/dev/null
 }
 
+_fs_plain() { [[ ${1//$'\n'/} != *[[:cntrl:]]* ]]; }
+
 # _fs_talk LINE... : send lines (the last one a one-shot 'p' request); sets _fs_out
 _fs_talk() {
   _fs_out=""
@@ -48,14 +50,16 @@ _fs_talk() {
   reply=$(printf '%s\n' "$@" | "$FORESHELL_BIN" talk "$FORESHELL_SOCK" 2>/dev/null) || { _fs_spawn; return 1; }
   [[ $reply == S$_fs_US* ]] || return 1
   reply=${reply#S$_fs_US*$_fs_US}$_fs_US         # suggestion, list mode, option...
+  # A quoted part can have several lines. In 3.2 those would run it, so there they're left out.
+  (( BASH_VERSINFO[0] >= 4 )) && reply=${reply//$_fs_RS/$'\n'}
   _fs_out=${reply%%$_fs_US*}; reply=${reply#*$_fs_US}
   _fs_mode=${reply%%$_fs_US*}; reply=${reply#*$_fs_US}
   _fs_opts=()
   while [[ -n $reply ]]; do
-    [[ ${reply%%$_fs_US*} == *[[:cntrl:]]* ]] || _fs_opts+=("${reply%%$_fs_US*}")
+    _fs_plain "${reply%%$_fs_US*}" && _fs_opts+=("${reply%%$_fs_US*}")
     reply=${reply#*$_fs_US}
   done
-  [[ $_fs_out == *[[:cntrl:]]* ]] && _fs_out=""  # it is about to be printed or typed
+  _fs_plain "$_fs_out" || _fs_out=""             # it is about to be printed or typed
   return 0
 }
 

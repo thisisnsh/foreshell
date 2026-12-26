@@ -4,7 +4,7 @@ use crate::config::{Cfg, Home};
 use crate::providers::{self, Apple, Server, OLLAMA_URL};
 use crate::links::Links;
 use crate::store::Store;
-use crate::{daemon, know, setup, util};
+use crate::{daemon, setup, util};
 use serde_json::json;
 use std::path::Path;
 use std::time::Duration;
@@ -176,17 +176,15 @@ pub fn run(home: &Home, shell: Option<&str>, actual: &str) -> Vec<Row> {
     if daemon::start(home) {
         let n = Store::open(&home.db()).and_then(|s| s.count(None)).unwrap_or(0);
         let text = match n {
-            0 => "starts with common commands, learns as you go".into(),
-            1 => "completes from 1 command".into(),
-            _ => format!("completes from {} commands", util::commas(n)),
+            0 => "from common commands, learning as you go".into(),
+            1 => "from common commands, and 1 of yours".into(),
+            _ => format!("from common commands, and {} of yours", util::commas(n)),
         };
         rows.push(row("background", Level::Ok, "running", &[]));
-        rows.push(row("history", Level::Ok, text, &[]));
-        let text = if know::uses_history(home) { "learned from your history and the template" } else { "from the template, learning as you go" };
-        rows.push(match Links::open(&home.links()).error {
-            Some(e) => row("connections", Level::Off, format!("yours are off. {e}"), &[]),
-            None => row("connections", Level::Ok, text, &[]),
-        });
+        rows.push(row("suggestions", Level::Ok, text, &[]));
+        if let Some(e) = Links::open(&home.links()).error {
+            rows.push(row("suggestions", Level::Off, format!("the ones you set are off. {e}"), &[]));
+        }
     } else {
         rows.push(row("background", Level::Bad, "didn't start", &[("see why", &format!("cat {}", home.log().display()))]));
     }

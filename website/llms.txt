@@ -21,7 +21,7 @@ Or, if the user prefers Homebrew:
 What it changes:
 - Puts the program in `~/.foreshell/bin` and links it into `~/.local/bin`. Homebrew keeps it in its own folder.
 - Adds a marked block to `~/.zshrc`, or to the bash startup files.
-- Reads the shell history to complete what the user types, skipping commands that look like they contain secrets. Homebrew users can run `foreshell install --no-import` to leave it alone.
+- Reads the shell history to learn what the user usually runs, skipping commands that look like they contain secrets. Homebrew users can run `foreshell install --no-import` to leave it alone.
 - Stores its data in `~/.foreshell` and starts a background process for this user.
 - If zsh-autosuggestions is installed, it is paused while foreshell runs.
 
@@ -34,10 +34,10 @@ Then run `foreshell`. If the command isn't found, use `~/.foreshell/bin/foreshel
 - bash 3.2, the one in macOS: a dim line above the prompt shows the likeliest next command, and Ctrl-] accepts it.
 - Nothing is suggested on an empty line, except in bash 3.2.
 - `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
-- `foreshell connections add 'mkdir {a}' 'cd {a}' --score 95` adds a suggestion, or changes its score. 0 means never.
-- `foreshell settings history on` makes connections from the shell history too, and `foreshell settings history off` goes back to the built-in ones. Neither deletes anything. Ask the user which they want.
-- `foreshell connections export FILE` and `foreshell connections import FILE` move connections between computers.
-- `foreshell settings ai ollama MODEL` chooses an AI model. `foreshell settings ai off` turns AI off.
+- `foreshell suggestions` shows what is suggested after each command. `foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50` adds one, or changes how many uses it counts as. The highest count goes first.
+- `foreshell suggestions remove 'git add ...' 'git push'` deletes one. It only comes back if the user runs it there twice again.
+- `foreshell suggestions export FILE` and `foreshell suggestions import FILE` move suggestions between computers.
+- `foreshell settings ai ollama MODEL` chooses an AI model, which is only asked when nothing else fits. `foreshell settings ai off` turns AI off.
 - `foreshell uninstall` removes it from the shell. Adding `--purge` also deletes everything it learned, so ask the user first.
 
 ## Privacy
@@ -47,7 +47,7 @@ Commands leave the computer only if the user chooses an AI server that runs some
 ## Pages
 
 - [Install](https://foreshell.dev/install.html): install, try, update and uninstall
-- [Usage](https://foreshell.dev/usage.html): keys, connections, settings, AI models and commands
+- [Usage](https://foreshell.dev/usage.html): keys, suggestions, settings, AI models and commands
 - [Privacy](https://foreshell.dev/privacy.html): what is stored, what never is, and how to delete it
 - [Help](https://foreshell.dev/help.html): fixes for common problems
 - [Source code](https://github.com/thisisnsh/foreshell)

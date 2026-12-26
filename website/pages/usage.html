@@ -1,5 +1,5 @@
 <!-- title: Use foreshell -->
-<!-- description: Keys, settings, connections, AI models and commands for foreshell. -->
+<!-- description: Keys, settings, suggestions, AI models and commands for foreshell. -->
 <!-- head: Usage | Type as you always do. When the grey text is what you want, press&nbsp;→. -->
 <section id="usage-keys"><h2>Keys</h2>
 <table class="stack"><thead><tr><th>Shell</th><th>You see</th><th>Accept</th><th>More options</th></tr></thead><tbody>
@@ -9,36 +9,31 @@
 <p>In zsh, <kbd>←</kbd> dismisses the suggestions until you clear the line or run something, and <kbd>→</kbd> or <kbd>↓</kbd> brings them back sooner. To use <kbd>Esc</kbd> instead, run <code>foreshell settings dismiss esc</code>.</p>
 <p>In zsh, <kbd>⌥→</kbd> or <kbd>Alt-F</kbd> accepts one word at a time. Nothing is suggested on an empty line, except in bash 3.2, which can't tell foreshell what you're typing.</p>
 <p>The arrows only do this on the line you're typing. When you browse your history, they work as before.</p></section>
-<section id="usage-menus"><h2>Settings, connections and stats</h2>
+<section id="usage-menus"><h2>Settings, suggestions and stats</h2>
 <div class="code"><pre>foreshell settings
-foreshell connections
+foreshell suggestions
 foreshell stats</pre><button type="button">Copy</button></div>
-<p>The first two open menus in the terminal, where you can change settings, choose an AI model, and add or change connections. For scripts, each setting and connection also has a command, below. <kbd>Tab</kbd> goes from one to the other. In connections, type to find a command and press <kbd>Enter</kbd> to change what follows it. The last one shows how much typing you've saved, and what to improve.</p></section>
-<section id="usage-connections"><h2>Connections</h2>
-<p>A connection says “after this command, suggest that one”. foreshell learns them by itself, and you can add your own.</p>
-<div class="code"><pre>foreshell connections
-foreshell connections add 'mkdir {a}' 'cd {a}' --score 95
-foreshell connections add 'cp {from} {to}' 'diff {from} {to}'
+<p>The first two open menus in the terminal, where you can change settings, choose an AI model, and add, change or delete suggestions. For scripts, each setting and suggestion also has a command, below. <kbd>Tab</kbd> goes from one to the other. In suggestions, type to find a command and press <kbd>Enter</kbd> to change what follows it. The last one shows how much typing you've saved, and what to improve.</p></section>
+<section id="usage-suggestions"><h2>Suggestions</h2>
+<p>A suggestion says “after this command, offer that one”. foreshell learns them by itself, starting from common ones and your shell history, and you can add your own.</p>
+<div class="code"><pre>foreshell suggestions
+foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50
+foreshell suggestions add 'cp {from} {to}' 'diff {from} {to}'
 
-# never suggest this one
-foreshell connections add 'git push ...' 'git push --force' --score 0</pre><button type="button">Copy</button></div>
+# delete one
+foreshell suggestions remove 'git add ...' 'git push'</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Write</th><th>To match</th></tr></thead><tbody>
 <tr><td class="m">{a}</td><td>One argument. Use any name you like.</td></tr><tr><td class="m">{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td class="m">{files...}</td><td>One or more arguments</td></tr><tr><td class="m">...</td><td>Anything or nothing, in the first command only</td></tr><tr><td class="m">{message}</td><td>A commit message written from your staged files, in the second command only. With nothing staged, you get the command up to there.</td></tr></tbody></table>
-<p>The score is how likely that command is to come next, in percent. For each command, the scores of what follows it add up to 100. Each stays between 1 and 99, because nothing is certain, and 0 means never.</p>
-<p>Add a connection again to change its score, and the others share the rest. foreshell keeps learning after that. A command you run once hardly changes the scores, and one you keep running moves to the top. A suggestion you pass over again and again sinks.</p>
-<p>To get rid of one, press <kbd>Backspace</kbd> on it in the menu. It's back if you keep running it, so use 0 for what you never want to see. <i>Remove all of these</i> clears everything after a command.</p></section>
-<section id="usage-start"><h2>Where it starts from</h2>
-<p>What you type is always completed from common commands and your shell history. Connections start from a template of common ones, and learn from every command you run. The installer asks if they should learn from your shell history too. You can change that at any time:</p>
-<div class="code"><pre># the template and your history
-foreshell settings history on
-
-# only the template, and what you run from now on
-foreshell settings history off</pre><button type="button">Copy</button></div>
-<p>Neither deletes anything, so you can go back and forth. Your own connections are kept. Turning it on also reads your shell history again, unless you've used <code>foreshell forget</code>, because what you deleted would come back.</p></section>
-<section id="usage-move"><h2>Export and import connections</h2>
-<div class="code"><pre>foreshell connections export my-connections.json
-foreshell connections import my-connections.json</pre><button type="button">Copy</button></div>
-<p>The file has your own connections and the ones foreshell learned. It leaves out web addresses, ids and your folders in the learned ones, but look through it before you share it. Importing adds to what's there. Where both have the same connection, the score in the file counts.</p></section>
+<p>The count is how often you ran the second command after the first. The highest one that fits what you type goes first. Old uses slowly count less, so new habits take over. Change a count, with <kbd>←</kbd> <kbd>→</kbd> in the menu or by adding the suggestion again, and it stays at what you set.</p>
+<p>To delete one, press <kbd>Backspace</kbd> on it in the menu. It only comes back if you run it there twice again. <i>Remove all of these</i> clears everything after a command.</p></section>
+<section id="usage-pick"><h2>How it picks one</h2>
+<p>foreshell looks at commands that start with what you typed, and asks these questions in order. It stops at the first one with a clear answer. If none is clear, it shows the top one anyway.</p>
+<ol><li>What usually follows your last three commands?</li><li>Your last two?</li><li>Your last one?</li><li>The same kind of command, like any <code>git fetch</code>?</li><li>What do you run most lately?</li></ol>
+<p>What you've done in this folder counts more. A command you ran only once gives way to one you use more, or to a common one. <code>cd</code>, <code>cat</code>, <code>npm run</code> and a few others are left out when the folder, file or script isn't there.</p></section>
+<section id="usage-move"><h2>Export and import suggestions</h2>
+<div class="code"><pre>foreshell suggestions export my-suggestions.json
+foreshell suggestions import my-suggestions.json</pre><button type="button">Copy</button></div>
+<p>The file has the ones you set and the ones foreshell learned. It leaves out web addresses, ids and your folders in the learned ones, but look through it before you share it. Importing adds to what's there. Where both have the same one, the count in the file is used.</p></section>
 <section id="usage-settings"><h2>Settings</h2>
 <div class="code"><pre>foreshell settings
 foreshell settings list always</pre><button type="button">Copy</button></div>
@@ -47,13 +42,11 @@ foreshell settings list always</pre><button type="button">Copy</button></div>
 <tr><td class="m">flicker</td><td>on</td><td>Makes the grey text flicker like a flame. zsh only.</td></tr>
 <tr><td class="m">dismiss</td><td>left</td><td>The key that dismisses suggestions: <code>left</code> or <code>esc</code>. zsh only. In vi mode, <code>esc</code> only closes the options.</td></tr>
 <tr><td class="m">all-tabs</td><td>on</td><td>Also learns from tabs without foreshell, through your history file</td></tr>
-<tr><td class="m">history</td><td>asked at install</td><td>Connections learn from your shell history too</td></tr>
 <tr><td class="m">ai</td><td>apple</td><td>The AI model: <code>apple</code>, <code>ollama</code>, <code>server</code>, <code>command</code> or <code>off</code></td></tr>
 <tr><td class="m">ai-context</td><td>session</td><td>What the AI sees: <code>none</code>, your <code>recent</code> 10 commands, this <code>session</code>, or the <code>screen</code> too, only inside tmux</td></tr>
-<tr><td class="m">ai-when</td><td>unsure</td><td>Asks the AI only when <code>unsure</code>, or <code>often</code></td></tr>
 <tr><td class="m">ai-timeout</td><td>8</td><td>How many seconds to wait for the AI, 1 to 60. Slow models need longer.</td></tr></tbody></table></section>
 <section id="usage-ai"><h2>Choose an AI model</h2>
-<p>On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs Apple Intelligence turned on. You can use another model instead:</p>
+<p>On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs Apple Intelligence turned on. It's only asked when nothing else fits what you type. You can use another model instead:</p>
 <div class="code"><pre># a model in Ollama
 foreshell settings ai ollama qwen2.5-coder:1.5b
 
@@ -66,4 +59,4 @@ foreshell settings ai off</pre><button type="button">Copy</button></div>
 <p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
-<tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the history and the AI model</td></tr><tr><td class="m">foreshell connections</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>
+<tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

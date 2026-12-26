@@ -1,25 +1,38 @@
-//! Connections and commands foreshell knows on day one.
+//! Follow-ups and commands foreshell knows on day one.
 //!
-//! Each score says how often the second command follows the first, for people in general, and so
-//! how much it takes to change that (see `follow`). Nothing destructive belongs in either list.
+//! Each score says how often the second command follows the first, for people in general. The
+//! likeliest are worth two uses, so habits soon pass them. Nothing destructive belongs in either.
 use crate::config::Home;
-use crate::links::{Link, Links};
-use crate::{shellparse as sp, util};
+use crate::links::Links;
+use crate::shellparse::{self, bare};
+use crate::util;
 use std::collections::HashMap;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
+/// How many uses a follow-up counts as, at most.
+const WORTH: f64 = 2.0;
+/// The same for those learned on another computer and imported here.
+const IMPORTED: i64 = 10;
+
+/// "After `when`, suggest `then`", worth this many uses.
+#[derive(Clone, Debug)]
+pub struct Follow {
+    pub when: String,
+    pub then: String,
+    pub uses: f64,
+}
+
 /// `score | when | then`
-pub static CONNECTIONS: LazyLock<Vec<Link>> = LazyLock::new(|| {
+pub static FOLLOW_UPS: LazyLock<Vec<Follow>> = LazyLock::new(|| {
     include_str!("starters.txt")
         .lines()
-        .enumerate()
-        .map(|(n, line)| {
+        .map(|line| {
             let mut f = line.splitn(3, " | ");
             let mut next = || f.next().expect("score | when | then").trim();
-            let score = next().parse().expect("a score");
-            Link { id: -(n as i64) - 1, score, when: next().into(), then: next().into(), ts: 0.0 }
+            let score: f64 = next().parse().expect("a score");
+            Follow { uses: score / 100.0 * WORTH, when: next().into(), then: next().into() }
         })
         .collect()
 });
@@ -27,6 +40,9 @@ pub static CONNECTIONS: LazyLock<Vec<Link>> = LazyLock::new(|| {
 /// What to complete before there is any history, the most common first.
 pub static COMMANDS: LazyLock<Vec<&str>> =
     LazyLock::new(|| include_str!("commands.txt").lines().flat_map(|l| l.split('|')).filter(|c| !c.is_empty()).collect());
+
+/// The same as they're counted: without a space at the end, and commits without a message.
+pub static BARE: LazyLock<Vec<String>> = LazyLock::new(|| COMMANDS.iter().map(|c| bare(c)).collect());
 
 const BUILTIN: [&str; 11] = ["cd", "ls", "pwd", "clear", "history", "export", "source", "which", "man", "echo", "cat"];
 
@@ -43,30 +59,22 @@ fn installed(program: &str) -> bool {
 }
 
 pub fn runnable(cmd: &str) -> bool {
-    let w = sp::words(cmd);
+    let w = shellparse::words(cmd);
     let first = if w.len() > 1 && w[0].value == "sudo" { &w[1] } else { match w.first() { Some(f) => f, None => return false } };
     installed(&first.value)
 }
 
-/// The connections everyone starts with, and imported ones. Those give theirs another score.
-pub fn templates(home: &Home) -> Vec<Link> {
-    let mut all = CONNECTIONS.clone();
+/// The follow-ups everyone starts with, and imported ones. Those count more.
+pub fn follow_ups(home: &Home) -> Vec<Follow> {
+    let mut all = FOLLOW_UPS.clone();
     for x in Links::open(&home.templates()).items {
+        let uses = x.count.min(IMPORTED) as f64;
         match all.iter_mut().find(|a| a.when == x.when && a.then == x.then) {
-            Some(a) => a.score = x.score,
-            None => all.push(Link { id: -(all.len() as i64) - 1, ..x }),
+            Some(a) => a.uses = uses,
+            None => all.push(Follow { when: x.when, then: x.then, uses }),
         }
     }
     all
-}
-
-pub fn complete(buffer: &str) -> Vec<&'static str> {
-    COMMANDS
-        .iter()
-        .filter(|c| c.starts_with(buffer) && c.trim_end() != buffer.trim_end() && runnable(c))
-        .map(|c| c.trim_end())
-        .take(5)
-        .collect()
 }
 
 /// Programs on this computer that start with what's typed, the shortest first.
@@ -94,16 +102,16 @@ pub fn programs(buffer: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use crate::links::suggest;
-    use crate::{follow, links, providers, store};
+    use crate::{links, providers, store};
     use serde_json::json;
 
     #[test]
     fn they_are_valid_and_harmless() {
-        assert!(CONNECTIONS.len() > 100 && COMMANDS.len() > 100 && COMMANDS.contains(&"git clone "));
-        for x in CONNECTIONS.iter() {
-            links::validate(&json!(x.when), &json!(x.then), &json!(x.score)).unwrap();
+        assert!(FOLLOW_UPS.len() > 100 && COMMANDS.len() > 100 && COMMANDS.contains(&"git clone "));
+        for x in FOLLOW_UPS.iter() {
+            links::validate(&json!(x.when), &json!(x.then), &json!(1)).unwrap();
             assert!(!providers::is_destructive(&x.then), "{}", x.then);
-            assert!(suggest(&x.when, &x.then, &follow::example(&x.when), &mut || Some("m".into())).is_some(), "{}", x.when);
+            assert!(suggest(&x.when, &x.then, &links::example(&x.when), &mut || Some("m".into())).is_some(), "{}", x.when);
         }
         for c in COMMANDS.iter() {
             assert!(!providers::is_destructive(c) && !store::is_sensitive(c), "{c}");
@@ -113,10 +121,10 @@ mod tests {
     #[test]
     fn they_fit_real_commands() {
         let d = crate::testing::Dir::new();
-        Links::open(&d.home().templates()).put(&json!("mkdir {dir}"), &json!("cd {dir}"), &json!(50), None).unwrap();
+        Links::open(&d.home().templates()).put(&json!("mkdir {dir}"), &json!("cd {dir}"), &json!(5), None).unwrap();
         Links::open(&d.home().templates()).put(&json!("cd ..."), &json!("pwd"), &json!(66), None).unwrap();
-        let all = templates(&d.home());
-        assert!(all.len() == CONNECTIONS.len() + 1 && all[0].score == 50);
+        let all = follow_ups(&d.home());
+        assert!(all.len() == FOLLOW_UPS.len() + 1 && all[0].uses == 5.0 && all.last().unwrap().uses == 10.0);
         for (prev, want) in [
             ("chmod +x ./run.sh", "./run.sh"), ("chmod +x run.sh", "./run.sh"), ("chmod +x /usr/local/bin/x.sh", ""),
             ("tar -xzvf app.tar.gz", "cd app"), ("git tag -a v1.2 -m 'one two'", "git push origin v1.2"),

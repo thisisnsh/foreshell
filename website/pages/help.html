@@ -4,8 +4,7 @@
 <section id="help-check"><h2>Run foreshell</h2><div class="code"><pre>foreshell</pre><button type="button">Copy</button></div>
 <div class="code"><pre class="out">✓  zsh          ready
 ✓  background   running
-✓  history      completes from your commands
-✓  connections  from the template, learning as you go
+✓  suggestions  from common commands, learning as you go
 ○  AI           off, Apple Intelligence is off
                 turn it on in System Settings > Apple Intelligence & Siri
                 then run  foreshell</pre></div>
@@ -17,10 +16,10 @@
 <dt>The command foreshell isn't found</dt><dd>Your shell doesn't look in the folder it was installed to. This always works: <code>~/.foreshell/bin/foreshell</code></dd>
 <dt>My zsh-autosuggestions stopped working</dt><dd>foreshell takes its place so you don't get two suggestions at once. To keep the other one, put <code>export FORESHELL_KEEP_AUTOSUGGEST=1</code> above the foreshell block in <code>~/.zshrc</code>.</dd></dl></section>
 <section id="help-suggestions"><h2>Suggestions</h2><dl class="faq">
-<dt>It keeps suggesting something I don't want</dt><dd>Give it a score of 0 after that command, or open that command in <code>foreshell connections</code> and press <kbd>0</kbd> on it:<div class="code"><pre>foreshell connections add 'git push ...' 'git push --force' --score 0</pre><button type="button">Copy</button></div></dd>
+<dt>It keeps suggesting something I don't want</dt><dd>Open the command before it in <code>foreshell suggestions</code> and press <kbd>Backspace</kbd> on it, or delete it here. It only comes back if you run it there twice again:<div class="code"><pre>foreshell suggestions remove 'git add ...' 'git push'</pre><button type="button">Copy</button></div></dd>
 <dt>Why did it suggest that?</dt><dd>Ask it. This lists what it would suggest, and where each one came from:<div class="code"><pre>foreshell predict --after "git add ."</pre><button type="button">Copy</button></div></dd>
 <dt>It didn't learn from another tab</dt><dd>Tabs without foreshell are picked up through your shell's history file a little later, if that file has timestamps. Turn them on with <code>setopt EXTENDED_HISTORY</code> in zsh, or by setting <code>HISTTIMEFORMAT</code> in bash.</dd></dl></section>
 <section id="help-private"><h2>Private things</h2><dl class="faq">
-<dt>Where does a suggestion come from?</dt><dd>Run <code>foreshell predict base</code> to see where each suggestion for <code>base</code> comes from. If it says history, it's a command you ran before. <code>foreshell forget "text"</code> deletes the ones with that text from foreshell's history.</dd>
+<dt>Where does a suggestion come from?</dt><dd>Run <code>foreshell predict base</code> to see where each suggestion for <code>base</code> comes from. If it isn't marked as a common command or an installed one, you ran it before. <code>foreshell forget "text"</code> deletes the ones with that text from foreshell's history.</dd>
 <dt>I typed a password and it was saved</dt><dd>Delete every recorded command that contains it. Start the line with a space, so this one isn't recorded either:<div class="code"><pre> foreshell forget "part of the password"</pre><button type="button">Copy</button></div>Your shell has its own history file, so remove it there too, and change the password.</dd></dl></section>
 <section id="help-bug"><h2>Still stuck?</h2><p><a href="https://github.com/thisisnsh/foreshell/issues">Open an issue on GitHub</a>. Include your shell version, your system, and what <code>foreshell</code> prints. If the background process won't start, the reason is in <code>~/.foreshell/daemon.log</code>.</p></section>

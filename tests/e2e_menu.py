@@ -1,4 +1,4 @@
-"""End-to-end check of the menus: `foreshell settings` and `foreshell connections` in a pty.
+"""End-to-end check of the menus: `foreshell settings` and `foreshell suggestions` in a pty.
 
     python tests/e2e_menu.py [--show]
 
@@ -36,7 +36,7 @@ def main():
         return "\n".join(t.lines())
 
     config = lambda: json.loads((home / "config.json").read_text()).get("suggestions", {})
-    mine = lambda: [(x["when"], x["then"], x["score"]) for x in json.loads((home / "connections.json").read_text()) if not x.get("removed")]
+    mine = lambda: [(x["when"], x["then"], x["count"]) for x in json.loads((home / "suggestions.json").read_text()) if not x.get("removed")]
     t.send(f"{BIN} settings\r", 1.5)
     ok &= check("settings open", "Show the options" in screen("settings") and "What the AI sees" not in screen("settings"))
     t.send(RIGHT + DOWN + RIGHT + DOWN + RIGHT, 0.3)
@@ -45,20 +45,20 @@ def main():
     asked = subprocess.run([BIN, "talk", str(home / "foreshell.sock")], input="C\n", env=env, capture_output=True, text=True).stdout
     ok &= check("the daemon uses them", asked == "C\x1fesc\x1foff\n", repr(asked))
     t.send("\t", 0.5)
-    ok &= check("Tab goes to connections", "From the template" in screen("connections") and "+ New connection" in screen("connections"))
+    ok &= check("Tab goes to suggestions", "Common ones" in screen("suggestions") and "+ New suggestion" in screen("suggestions"))
     t.send(ENTER + "zip {a}" + ENTER + "unzip {a}" + DOWN + DOWN + "zip my.zip", 0.3)
-    ok &= check("a new one shows what it would do", "Suggests  unzip my.zip" in screen("new connection"))
+    ok &= check("a new one shows what it would do", "Suggests  unzip my.zip" in screen("new suggestion"))
     t.send(ENTER, 0.5)
-    ok &= check("it's saved, and its command is open", mine() == [("zip {a}", "unzip {a}", 90)] and "After  zip {a}" in screen("one command"), str(mine()))
+    ok &= check("it's saved, and its command is open", mine() == [("zip {a}", "unzip {a}", 100)] and "After  zip {a}" in screen("one command"), str(mine()))
     t.send(LEFT + LEFT, 1.0)
-    ok &= check("arrows change its score", mine()[0][2] == 89 and "99  first" in screen("score"), str(mine()))
+    ok &= check("arrows change its count", mine()[0][2] == 81 and "81×" in screen("count"), str(mine()))
     t.send("\x7f", 0.5)
     ok &= check("backspace removes it", mine() == [] and "Press u to undo" in screen("removed"))
     t.send("u", 0.5)
-    ok &= check("u brings it back", mine() == [("zip {a}", "unzip {a}", 89)] and "It's back" in screen("undone"))
+    ok &= check("u brings it back", mine() == [("zip {a}", "unzip {a}", 81)] and "It's back" in screen("undone"))
     t.send("\x7f", 0.5)
     t.send("\x1b", 0.5)
-    ok &= check("and Esc goes back to the list", mine() == [] and "+ New connection" in screen("list"))
+    ok &= check("and Esc goes back to the list", mine() == [] and "+ New suggestion" in screen("list"))
     t.send("mkdir photos", 0.3)
     ok &= check("typing finds the command", t.lines()[2].strip().startswith("› mkdir {dir}"), screen("search").strip().splitlines()[2])
     t.send(ENTER, 0.3)
@@ -79,36 +79,25 @@ def main():
         t.send(ENTER, 0.3)
 
     guess = lambda: subprocess.run([BIN, "predict", "--after", "make lint"], env=env, capture_output=True, text=True).stdout
-    # Nothing was read from the shell's history yet: choosing it does that first.
-    pick("Connections use your history")
-    t.send("", 1)
-    ok &= check("back to the template", "‹ Off ›" in row("Connections use your history"), row("Connections use"))
-    ok &= check("without the history", "make ship" not in guess(), guess())
-    pick("Connections use your history")
-    t.send("", 3)
-    ok &= check("and to the template with the history", "‹ On ›" in row("Connections use your history") and "make ship" in guess(), guess())
-    pick("Export connections")
+    pick("Export suggestions")
     t.send(ENTER, 0.6)
-    saved = home / "foreshell-connections.json"
-    ok &= check("connections are exported", saved.exists() and "Exported 0 of your own" in screen("exported"))
-    pick("Connections use your history")
-    t.send("", 1)
-    ok &= check("the history can be left out again", "make ship" not in guess(), guess())
+    saved = home / "foreshell-suggestions.json"
+    ok &= check("suggestions are exported", saved.exists() and "Exported 0 of your own" in screen("exported"))
     data = json.loads(saved.read_text())
-    data["yours"].append({"when": "zip {a}", "then": "unzip {a}", "score": 60})
-    data["learned"].append({"when": "make lint", "then": "make ship", "score": 88})
+    data["yours"].append({"when": "zip {a}", "then": "unzip {a}", "count": 60})
+    data["learned"].append({"when": "make lint", "then": "make other", "count": 88})
     saved.write_text(json.dumps(data))
-    pick("Import connections")
+    pick("Import suggestions")
     t.send(ENTER, 2)
-    ok &= check("connections are imported", "Imported 1 of your own" in screen("imported") and mine() == [("zip {a}", "unzip {a}", 60)])
-    ok &= check("and used at once", "make ship" in guess(), guess())
+    ok &= check("suggestions are imported", "Imported 1 of your own" in screen("imported") and mine() == [("zip {a}", "unzip {a}", 60)])
+    ok &= check("and used at once", "make other" in guess(), guess())
     t.send(ESC, 0.5)
     # pyte has no second page, so look at what was asked of the terminal
     left = lambda: t.raw.count(b"\x1b[?1049h") == t.raw.count(b"\x1b[?1049l") == t.raw.count(b"\x1b[?7h\x1b[?25h")
     ok &= check("Esc closes it and the terminal is as before", left() and t.cursor_line().endswith("$"), t.cursor_line())
     t.send("stty -a | grep -c ' echo ' ; echo typed\r", 0.4)
     ok &= check("typing shows again", t.lines()[-2:] == ["typed", "$"], str(t.lines()[-3:]))
-    t.send(f"{BIN} connections\r", 0.8)
+    t.send(f"{BIN} suggestions\r", 0.8)
     opened = not left()
     t.send("\x03", 0.4)
     ok &= check("Ctrl-C closes it", opened and left() and t.cursor_line().endswith("$"), t.cursor_line())
@@ -127,12 +116,14 @@ def main():
     (home / ".zshrc").write_text("# >>> foreshell >>>\n# <<< foreshell <<<\n")
     code, text = fs("check", "--shell", "zsh")
     ok &= check("then how to use it, with an example", code == 0 and 'Example: type "git st"' in text and "git st[atus]" in text and "off (optional)" in text, text)
-    ok &= check("and the commands", all(f"foreshell {c}" in text for c in ("settings", "connections", "predict", "stats", "forget TEXT")), text)
-    fs("settings", "history", "on")
-    ok &= check("the history is a setting", fs("settings", "history") == (0, "on\n") and "make ship" in guess(), guess())
+    ok &= check("and the commands", all(f"foreshell {c}" in text for c in ("settings", "suggestions", "predict", "stats", "forget TEXT")), text)
+    fs("install", "--yes", "--shell", "zsh")
+    ok &= check("installing reads it, without a question", "make ship" in guess(), guess())
     fs("forget", "make ship")
-    fs("settings", "history", "off")
-    ok &= check("what was forgotten doesn't come back", "read" not in fs("settings", "history", "on")[1] and "make ship\n" not in fs("predict", "make s")[1])
+    fs("install", "--yes", "--shell", "zsh")
+    ok &= check("what was forgotten doesn't come back", "make ship\n" not in fs("predict", "make s")[1])
+    code, text = fs("connections", "history", "on")
+    ok &= check("the choice that's gone says so", "always used" in text and code == 0, text)
     program = "cat >/dev/null; echo tar -tf x.tgz"
     code, text = fs("settings", "ai", "command", program)
     ok &= check("ai is a setting", code == 0 and fs("settings", "ai")[1].startswith("on: command"), text)

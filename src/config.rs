@@ -41,9 +41,13 @@ impl Home {
         self.0.join("config.json")
     }
     pub fn links(&self) -> PathBuf {
-        self.0.join("connections.json")
+        let (new, old) = (self.0.join("suggestions.json"), self.0.join("connections.json"));
+        if !new.exists() && old.exists() {
+            let _ = std::fs::rename(old, &new); // up to 0.2 they were called connections
+        }
+        new
     }
-    /// Connections to start from, besides the built-in ones: learned elsewhere and imported here.
+    /// Suggestions to start from, besides the built-in ones: learned elsewhere and imported here.
     pub fn templates(&self) -> PathBuf {
         self.0.join("templates.json")
     }
@@ -81,7 +85,6 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "list": "key",      // show the options: "key" (when asked) or "always"
             "flicker": true,    // the grey text burns like a flame (zsh)
             "dismiss": "left",  // the key for it (zsh): "left" or "esc"
-            "starters": true,   // built-in connections and commands, adjusted as we learn
             "all_tabs": true,   // also pick up commands from shells without foreshell
         },
         "llm": {
@@ -95,7 +98,6 @@ static DEFAULTS: LazyLock<Value> = LazyLock::new(|| {
             "key_env": null,    // the NAME of the environment variable with an API key, never the key
             "command": null,
             "timeout": 8,       // seconds
-            "when": "unsure",   // ask it when unsure | often: unless nearly certain
             // none | recent: the last 10 commands | session: everything run in this tab
             // screen: that and what's on screen, where the terminal can tell us (tmux)
             "context": "session",
@@ -120,9 +122,6 @@ fn today(mut over: Value) -> Value {
     if let Some(l) = over.get_mut("llm").and_then(Value::as_object_mut) {
         if l.get("screen") == Some(&json!(true)) && l.get("context").map_or(true, |c| c == "session") {
             l.insert("context".into(), json!("screen"));
-        }
-        if l.get("threshold").and_then(Value::as_f64).is_some_and(|t| t > UNSURE) {
-            l.insert("when".into(), json!("often"));
         }
     }
     over
@@ -183,7 +182,6 @@ pub struct Cfg {
     pub always: bool,
     pub flicker: bool,
     pub dismiss: String,
-    pub starters: bool,
     pub all_tabs: bool,
     pub llm: Llm,
 }
@@ -197,12 +195,8 @@ pub struct Llm {
     pub key_env: Option<String>,
     pub command: Option<String>,
     pub timeout: f64,
-    pub threshold: f64, // only ask when less sure than this
     pub context: String,
 }
-
-const UNSURE: f64 = 0.6;
-const OFTEN: f64 = 0.9;
 
 impl Cfg {
     pub fn of(v: &Value) -> Cfg {
@@ -211,7 +205,6 @@ impl Cfg {
             always: get(v, "suggestions.list") == "always",
             dismiss: get(v, "suggestions.dismiss").as_str().unwrap_or("left").to_owned(),
             flicker: on("suggestions.flicker"),
-            starters: on("suggestions.starters"),
             all_tabs: on("suggestions.all_tabs"),
             llm: Llm::of(&v["llm"]),
         }
@@ -229,7 +222,6 @@ impl Llm {
             key_env: text("key_env"),
             command: text("command"),
             timeout: v["timeout"].as_f64().or(DEFAULTS["llm"]["timeout"].as_f64()).unwrap_or(8.0).max(0.1),
-            threshold: if v["when"] == "often" { OFTEN } else { UNSURE },
             context: text("context").unwrap_or_default(),
         }
     }
@@ -269,7 +261,7 @@ mod tests {
             json!({"suggestions": {"dismiss": "esc", "list": "always"}}));
         assert_eq!(saved(r#"{"suggestions": {"flicker": "off", "dismiss": "left-left"}}"#), json!({"suggestions": {"flicker": false}}));
         assert_eq!(saved(r#"{"llm": {"screen": true, "threshold": 0.8, "wait_ms": 1, "timeout": 20}}"#),
-            json!({"llm": {"context": "screen", "when": "often", "timeout": 20}}));
+            json!({"llm": {"context": "screen", "timeout": 20}}));
         // It saw the screen but not the commands: now it can't have one without the other.
         assert_eq!(saved(r#"{"llm": {"screen": true, "context": "none", "threshold": 0.3}}"#), json!({"llm": {"context": "none"}}));
         assert_eq!(saved(r#"{"suggestions": {"flicker": false}}"#), json!({"suggestions": {"flicker": false}}));

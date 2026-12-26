@@ -19,7 +19,7 @@
 use crate::config::{Cfg, Home};
 use crate::engine::{Engine, Shell, RS, US};
 use crate::util::{self, log};
-use crate::store;
+use crate::{know, store};
 use serde_json::Value;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::AsRawFd;
@@ -149,6 +149,12 @@ pub fn serve(home: Home) -> i32 {
         libc::signal(libc::SIGHUP, libc::SIG_IGN);
     }
     install_shell_scripts(&home);
+    let _ = std::fs::remove_file(home.weights()); // from up to 0.2
+    match store::Store::open(&home.db()).and_then(|s| know::read_long_ones(&s, &store::default_history_files())) {
+        Ok(0) => {}
+        Ok(n) => log(&format!("read {n} commands that go on over several lines")),
+        Err(e) => log(&format!("reading the longer commands failed: {e}")),
+    }
     let eng = match Engine::open(home.clone(), Cfg::of(&home.load()), true) {
         Ok(e) => e,
         Err(e) => {
@@ -201,7 +207,6 @@ pub fn serve(home: Home) -> i32 {
     let mut b = [0u8];
     while unsafe { libc::read(ends[0], b.as_mut_ptr().cast(), 1) } < 0 {}
     log("shutting down");
-    eng.save();
     let _ = std::fs::remove_file(&sock);
     let _ = std::fs::remove_file(home.pidfile());
     0 // leaving closes every connection, so the shells notice at once
@@ -296,9 +301,7 @@ mod tests {
     #[test]
     fn protocol() {
         let d = Dir::new();
-        let mut v = d.home().load();
-        crate::config::set(&mut v, "suggestions.starters", serde_json::json!(false));
-        let eng: Arc<Engine> = Engine::open(d.home(), Cfg::of(&v), false).unwrap();
+        let eng: Arc<Engine> = Engine::open(d.home(), Cfg::of(&d.home().load()), false).unwrap();
         let ask = |text: &str| {
             let (mut a, b) = UnixStream::pair().unwrap();
             a.write_all(text.replace('|', "\x1f").as_bytes()).unwrap();
@@ -312,6 +315,6 @@ mod tests {
         assert_eq!(ask("R|s|0|1|/w|echo a\nR|s|0|1|/w|echo a\x1eb\nR|s|0|1|/w| private\np|s|1|/w|ec\nPING\n"), "S|1|echo a||echo a\n");
         assert_eq!(ask("\nR\nP|x\nQ\nnonsense|\n\u{fffd}\nw|s|2|/w|zzz\n"), "S|2|||\n".replace("|||", "||"));
         assert!(ask("Q|{oops\n").contains("candidates"));
-        assert_eq!(eng.store.count(None).unwrap(), 1);
+        assert_eq!(eng.store.count(None).unwrap(), 3); // the second had two lines
     }
 }

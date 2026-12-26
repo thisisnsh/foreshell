@@ -1,5 +1,6 @@
 //! The local log of commands (SQLite), importing shell history, and the secret filter.
 //! Nothing here ever leaves the machine.
+use crate::shellparse as sp;
 use crate::util::{self, lock};
 use regex::Regex;
 use rusqlite::{params, Connection, OptionalExtension, Row};
@@ -17,12 +18,6 @@ pub struct Event {
     pub exit: Option<i64>,
     pub duration_ms: Option<i64>,
     pub source: String,
-}
-
-impl Event {
-    pub fn failed(&self) -> bool {
-        !matches!(self.exit, None | Some(0))
-    }
 }
 
 const SECRETS: &[&str] = &[
@@ -80,9 +75,11 @@ pub fn is_sensitive(cmd: &str) -> bool {
         })
 }
 
-/// Commands to learn from and suggest: one line, not private, not secret.
+/// Commands to learn from and suggest: one at a time, not private, not secret. Several lines only
+/// if they're in quotes: `shellparse::commands` puts the others on one.
 pub fn is_usable(cmd: &str) -> bool {
-    !cmd.trim().is_empty() && !cmd.starts_with(' ') && !cmd.contains('\n') && util::len(cmd) <= 400 && !is_sensitive(cmd)
+    let one = || !cmd.contains('\n') || matches!(&sp::commands(cmd)[..], [c] if c == cmd);
+    !cmd.trim().is_empty() && !cmd.starts_with(' ') && util::len(cmd) <= 400 && one() && !is_sensitive(cmd)
 }
 
 const SCHEMA: &str = "
@@ -205,24 +202,18 @@ impl Store {
         self.add_many(evs)
     }
 
-    /// Connections are learned from what ran after this, or from everything if it's 0. None if
-    /// nobody chose, which means everything too.
-    pub fn since_mark(&self) -> Res<Option<f64>> {
-        lock(&self.db).query_row("SELECT value FROM meta WHERE key='connections_since'", [], |r| r.get(0)).optional()
+    /// Has nothing been forgotten since the shell's history was read? Before 0.3 that wasn't written
+    /// down, so then there's no telling.
+    pub fn nothing_forgotten(&self) -> Res<bool> {
+        self.has("nothing_forgotten")
     }
 
-    pub fn set_since(&self, ts: f64) -> Res<usize> {
-        lock(&self.db).execute("INSERT OR REPLACE INTO meta VALUES ('connections_since', ?)", [ts])
+    pub fn has(&self, key: &str) -> Res<bool> {
+        lock(&self.db).query_row("SELECT COUNT(*) FROM meta WHERE key=?", [key], |r| r.get::<_, i64>(0)).map(|n| n > 0)
     }
 
-    /// May the shell's history be read from the start again? Not once something was forgotten:
-    /// it would come back. Before 0.3 that wasn't written down, so then it's no as well.
-    pub fn may_read_again(&self) -> Res<bool> {
-        lock(&self.db).query_row("SELECT COUNT(*) FROM meta WHERE key='nothing_forgotten'", [], |r| r.get::<_, i64>(0)).map(|n| n > 0)
-    }
-
-    pub fn set_read(&self) -> Res<usize> {
-        lock(&self.db).execute("INSERT OR REPLACE INTO meta VALUES ('nothing_forgotten', 1)", [])
+    pub fn note(&self, key: &str) -> Res<usize> {
+        lock(&self.db).execute("INSERT OR REPLACE INTO meta VALUES (?, 1)", [key])
     }
 
     /// Delete the commands that contain `text`.
@@ -386,11 +377,11 @@ pub fn history_to_events(entries: &[Entry], before: Option<f64>, end: f64, tag: 
             session += 1;
         }
         last = Some(ts);
-        if is_usable(&e.cmd) {
+        for (i, cmd) in sp::commands(&e.cmd).into_iter().filter(|c| is_usable(c)).enumerate() {
             out.push(Event {
-                ts,
+                ts: ts + i as f64 / 1000.0,
                 session: format!("{tag}-{session}"),
-                cmd: e.cmd.clone(),
+                cmd,
                 duration_ms: (e.secs > 0).then_some(e.secs * 1000),
                 source: source.into(),
                 ..Default::default()
@@ -480,17 +471,17 @@ mod tests {
         ] {
             assert!(is_usable(cmd), "{cmd}");
         }
-        assert!(!is_usable(" ls") && !is_usable("a\nb") && !is_usable("") && !is_usable(&"x".repeat(401)));
+        assert!(!is_usable(" ls") && !is_usable("a\nb") && !is_usable("a |\nb") && is_usable("echo 'a\nb'") && !is_usable("") && !is_usable(&"x".repeat(401)));
     }
 
     #[test]
     fn zsh_history_with_metafied_bytes_and_long_commands() {
-        let raw = b": 100:0;echo caf\xc3\x83\x89\n: 101:0;for i in 1 2\\\ndo echo $i\\\ndone\n: 102:3;ls\nplain\n";
+        let raw = b": 100:0;echo caf\xc3\x83\x89\n: 101:0;for i in 1 2\\\ndo echo $i\\\ndone\n: 102:3;ls\nplain\n: 200:0;gh x |\\\n  jq '.a |\\\n b'\n";
         let e = read_zsh_history(raw);
         let cmds: Vec<_> = e.iter().map(|e| e.cmd.as_str()).collect();
-        assert_eq!(cmds, ["echo café", "for i in 1 2\ndo echo $i\ndone", "ls", "plain"]);
+        assert_eq!(cmds, ["echo café", "for i in 1 2\ndo echo $i\ndone", "ls", "plain", "gh x |\n  jq '.a |\n b'"]);
         let evs = history_to_events(&e, None, 0.0, "import", "import");
-        assert_eq!(evs.iter().map(|e| e.cmd.as_str()).collect::<Vec<_>>(), ["echo café", "ls", "plain"]);
+        assert_eq!(evs.iter().map(|e| e.cmd.as_str()).collect::<Vec<_>>(), ["echo café", "ls", "plain", "gh x | jq '.a |\n b'"]);
         assert_eq!((evs[1].duration_ms, evs[2].ts), (Some(3000), 103.0));
     }
 

@@ -3,11 +3,11 @@ mod check;
 mod config;
 mod daemon;
 mod engine;
-mod follow;
+mod eval;
+mod here;
 mod know;
 mod links;
 mod menu;
-mod model;
 mod msggen;
 mod providers;
 mod settings;
@@ -18,13 +18,12 @@ mod stats;
 mod store;
 #[cfg(test)]
 mod testing;
-mod train;
+mod tree;
 mod util;
 
 use check::Level;
 use clap::{Parser, Subcommand, ValueEnum};
 use config::{Cfg, Home, Llm};
-use know::Found;
 use links::{Links, Problem};
 use serde_json::{json, Value};
 use std::error::Error;
@@ -53,7 +52,7 @@ enum Shells {
 #[derive(ValueEnum, Clone, Copy)]
 enum LinkDo {
     List,
-    /// Add one, or change its score: add 'mkdir {a}' 'cd {a}' --score 90
+    /// Add one, or change its count: add 'mkdir {a}' 'cd {a}' --count 50
     Add,
     /// Remove one, by its id or both commands, or everything after a command
     Remove,
@@ -70,13 +69,12 @@ enum Cmd {
         /// Don't ask before changing startup files
         #[arg(short, long)]
         yes: bool,
-        /// Use your shell history for connections too
-        #[arg(long)]
+        /// From when that was a choice
+        #[arg(long, hide = true)]
         history: bool,
         /// Don't read your shell history at all
         #[arg(long)]
         no_import: bool,
-        /// Ask about the history, even with --yes, if there's someone to ask
         #[arg(long, hide = true)]
         ask: bool,
     },
@@ -91,7 +89,7 @@ enum Cmd {
         #[arg(long)]
         shell: Option<Shells>,
     },
-    /// See and change everything, including the history and the AI model
+    /// See and change everything, including the AI model
     Settings {
         name: Option<String>,
         /// For ai: apple, ollama [MODEL], server URL, command 'PROGRAM', on or off
@@ -106,14 +104,14 @@ enum Cmd {
         #[arg(long)]
         allow_remote: bool,
     },
-    /// See, add and change "after X, suggest Y"
-    #[command(alias = "conn")]
-    Connections {
+    /// See, add remove and reweight "after X, suggest Y"
+    #[command(aliases = ["connections", "conn"])]
+    Suggestions {
         action: Option<LinkDo>,
         args: Vec<String>,
-        /// How likely it is in percent. The others share the rest, and 0 is never
-        #[arg(long)]
-        score: Option<i64>,
+        /// How many uses it counts as. The highest is suggested first
+        #[arg(long, alias = "score")]
+        count: Option<i64>,
         #[arg(short, default_value_t = 25)]
         n: usize,
     },
@@ -229,7 +227,7 @@ fn detect(arg: Option<Shells>) -> Vec<&'static str> {
     }
 }
 
-fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut history: Option<bool>, ask_anyway: bool) -> Done {
+fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool) -> Done {
     let shells = detect(shell);
     if shells.is_empty() {
         say!("\n  {}  foreshell works in zsh and bash, and your shell is {}", c("31", "✗"), login_shell());
@@ -241,11 +239,6 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut hist
         if !["", "y", "yes"].contains(&ask(&format!("\n  Set up foreshell in {}? [Y/n] ", files.join(", "))).as_str()) {
             return Ok(1);
         }
-    }
-    // Whoever has used foreshell before has chosen already.
-    let new = Store::open(&home.db()).and_then(|s| Ok(s.count(None)? == 0 && s.since_mark()?.is_none()))?;
-    if new && history.is_none() && import {
-        history = ask_about_history(yes, ask_anyway);
     }
     if tty() {
         out(&c("2", "\n  Setting up..."));
@@ -262,10 +255,6 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut hist
         if import && store.count(Some("import"))? == 0 {
             know::read_histories(&store, None)?;
         }
-        if new || history.is_some() {
-            store.set_since(if history == Some(true) { 0.0 } else { util::now() })?;
-        }
-        know::rank(home, &store)?;
         daemon::start(home);
         Ok(())
     };
@@ -275,24 +264,6 @@ fn install(home: &Home, shell: Option<Shells>, yes: bool, import: bool, mut hist
     }
     done?;
     checkup(home, Some(shells[0]))
-}
-
-/// Your shell history always completes what you type. Should it shape connections as well?
-fn ask_about_history(yes: bool, anyway: bool) -> Option<bool> {
-    let mut keys: Box<dyn std::io::Read> = match std::fs::File::open("/dev/tty") {
-        _ if !tty() => return None,
-        Ok(t) if anyway => Box::new(t), // `curl | sh` has something else on stdin
-        _ if !yes && std::io::stdin().is_terminal() => Box::new(std::io::stdin()),
-        _ => return None,
-    };
-    say!("\n  Connections suggest what usually comes next, like  {}  after  {}.", c("1", "git commit"), c("1", "git add"));
-    say!("  They start from a template of common ones, and learn from every command you run.");
-    out("  Use your shell history for them too? You can change this later. [y/N] ");
-    let (mut line, mut b) = (String::new(), [0]);
-    while keys.read(&mut b).is_ok_and(|n| n == 1) && b[0] != b'\n' {
-        line.push(b[0] as char);
-    }
-    Some(["y", "yes"].contains(&line.trim().to_lowercase().as_str()))
 }
 
 fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
@@ -323,7 +294,7 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
     say!("\n  {}", c("1", "Commands"));
     for (cmd, what) in [
         ("settings", "change anything, including AI"),
-        ("connections", "what is suggested after each command"),
+        ("suggestions", "what is suggested after each command"),
         ("predict", "what it would suggest, and why"),
         ("stats", "keystrokes saved, and what you use most"),
         ("forget TEXT", "delete recorded commands with that text"),
@@ -352,7 +323,7 @@ fn uninstall(home: &Home, purge: bool) -> Done {
         if let Err(e) = setup::purge(home) {
             return oops(&e);
         }
-        step(&format!("deleted {}: history, settings and connections", setup::tilde(home.dir())));
+        step(&format!("deleted {}: history, settings and suggestions", setup::tilde(home.dir())));
     } else {
         say!("Your data is still in {} (delete it with --purge)", setup::tilde(home.dir()));
     }
@@ -369,39 +340,7 @@ fn uninstall(home: &Home, purge: bool) -> Done {
     Ok(0)
 }
 
-// ------------------------------------------------------------------ learning
-/// The background process has to be stopped while this changes what it knows.
-fn paused<T>(home: &Home, work: impl FnOnce() -> T) -> T {
-    let running = daemon::pid(home).is_some();
-    daemon::stop(home);
-    let done = work();
-    if running {
-        daemon::restart(home); // another tab may have started it meanwhile, with the old data
-    }
-    done
-}
-
-fn use_history(home: &Home, yes: bool) -> Done {
-    if yes && tty() {
-        out(&c("2", "Learning from your history..."));
-    }
-    let found = paused(home, || know::use_history(home, yes));
-    if yes && tty() {
-        out("\r\x1b[K");
-    }
-    for Found { path, commands, skipped } in found? {
-        let skipped = c("2", &format!("({skipped} skipped: secrets, multi-line, private)"));
-        step(&format!("read {} commands in {} {skipped}", util::commas(commands as i64), setup::tilde(&path)));
-    }
-    step(&format!("history is {}", settings::on_off(yes)));
-    say!("{}", c("2", if yes {
-        "  Connections are made from the template and your history"
-    } else {
-        "  Connections are back to the template, and learn from what you do from now on. Your history still completes what you type"
-    }));
-    Ok(0)
-}
-
+// ----------------------------------------------------------------- measuring
 fn eval(home: &Home, holdout: f64) -> Done {
     let events = Store::open(&home.db())?.all()?;
     if events.len() < 50 {
@@ -411,8 +350,8 @@ fn eval(home: &Home, holdout: f64) -> Done {
         return oops("--holdout is a share from 0.01 to 0.9");
     }
     step(&format!("replaying {} commands, scoring the newest {:.0}% as unseen", util::commas(events.len() as i64), holdout * 100.0));
-    let follow = engine::connections(home, &Cfg::of(&home.load()), &Links::open(&home.templates().with_extension("none")), &[], 0.0, &Default::default());
-    for (k, v) in train::evaluate(&events, holdout, follow) {
+    let mut now = engine::Replay::new(home);
+    for (k, v) in eval::evaluate(&events, holdout, &mut now) {
         let v = if k.ends_with('%') { format!("{v:.1}") } else { v.to_string() };
         say!("  {k:<50} {v:>6}");
     }
@@ -425,17 +364,20 @@ fn predict(home: &Home, q: Value) -> Done {
         Some(r) => r,
         None => engine::Engine::open(home.clone(), Cfg::of(&home.load()), false)?.query(&q),
     };
-    let text = |v: &Value| v.as_str().unwrap_or("").to_owned();
+    let text = |v: &Value| v.as_str().unwrap_or("").replace('\n', " ");
     let hist: Vec<String> = res["history"].as_array().into_iter().flatten().map(text).collect();
     if !hist.is_empty() {
-        say!("{}", c("2", &format!("after: {}", hist[hist.len().saturating_sub(3)..].join("  ⏎  "))));
+        say!("{}", c("2", &format!("after: {}", hist.join("  ⏎  "))));
     }
     for (i, x) in res["candidates"].as_array().into_iter().flatten().enumerate() {
-        let why: Vec<_> = x["why"].as_array().into_iter().flatten().map(|w| format!("{} {:+.2}", text(&w[0]), w[1].as_f64().unwrap_or(0.0))).collect();
-        say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &match x["share"].as_i64() {
-            Some(s) => format!("[connection] {s}%"),
-            None => format!("[{}] {}", text(&x["source"]), why.join(", ")),
-        }));
+        let share = x["share"].as_i64().filter(|s| *s > 0).map_or(String::new(), |s| format!(", {s}%"));
+        let why = match x["source"].as_str() {
+            Some("yours") => "you set this".into(),
+            Some("common") => "a common command".into(),
+            Some("program") => "installed here".into(),
+            _ => text(&x["why"]) + &share,
+        };
+        say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &format!("[{why}]")));
     }
     Ok(0)
 }
@@ -448,16 +390,13 @@ fn show_stats(home: &Home, top: usize, raw: bool) -> Done {
 }
 
 // ------------------------------------------------------------------ changing
-fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>, n: usize) -> Done {
+fn suggestions(home: &Home, action: LinkDo, args: &[String], count: Option<i64>, n: usize) -> Done {
     let mut mine = Links::open(&home.links());
     match action {
         LinkDo::Add => {
-            let [a, b] = args else { return Err("Usage: foreshell connections add 'mkdir {a}' 'cd {a}' --score 90   (0 is never)".into()) };
-            let x = mine.put(&json!(a), &json!(b), &json!(score.unwrap_or(links::DEFAULT_SCORE)), None)?;
-            step(&match x.score {
-                0 => format!("never suggesting after  {}  :  {}", x.when, x.then),
-                n => format!("saved {}:  {}  →  {}  (score {n})", x.id, x.when, x.then),
-            });
+            let [a, b] = args else { return Err(format!("Usage: foreshell suggestions add 'mkdir {{a}}' 'cd {{a}}' --count {}", links::DEFAULT_COUNT).into()) };
+            let x = mine.put(&json!(a), &json!(b), &json!(count.unwrap_or(links::DEFAULT_COUNT)), None)?;
+            step(&format!("saved {}:  {}  →  {}  (counts as {} uses)", x.id, x.when, x.then, x.count));
         }
         LinkDo::Remove => {
             let (when, then) = match args {
@@ -469,7 +408,7 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
                     Err(_) => (a.trim().to_owned(), String::new()),
                 },
                 [a, b] => (a.trim().to_owned(), b.trim().to_owned()),
-                _ => return Err("Usage: foreshell connections remove 'git add ...' 'git push'   (or just the first, for all that follows it)".into()),
+                _ => return Err("Usage: foreshell suggestions remove 'git add ...' 'git push'   (or just the first, for all that follows it)".into()),
             };
             // A name that's spelled another way would remove nothing.
             let has = |g: &Value| {
@@ -477,28 +416,28 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
                 let any = g["options"].as_array().into_iter().flatten().any(|o| same(&o["then"], &then) && (same(&o["when"], &when) || same(&g["when"], &when)));
                 any || (then.is_empty() && same(&g["when"], &when))
             };
-            if !know::connections(home)?.table().iter().any(has) {
-                return Err("There is no such connection. Copy it as it's written in: foreshell connections list -n 1000".into());
+            if !know::tree(home)?.table().iter().any(has) {
+                return Err("There is no such suggestion. Copy it as it's written in: foreshell suggestions list -n 1000".into());
             }
             mine.remove(&when, &then)?;
             step(&format!("removed  {when}  →  {}", if then.is_empty() { "everything after it" } else { &then }));
-            say!("{}", c("2", "  It can be learned again if you keep running it. To never see it, add it with --score 0"));
+            say!("{}", c("2", "  It only comes back if you run it there twice again"));
         }
         LinkDo::Export => match args {
             [] => say!("{}", pretty(&know::export(home)?)),
             [f] => {
                 let (yours, learned) = know::export_to(home, &know::expand(f))?;
-                step(&format!("exported {yours} of your own connections and {learned} learned ones to {f}"));
+                step(&format!("exported {yours} of your own suggestions and {learned} learned ones to {f}"));
                 say!("{}", c("2", "  They're made from commands you ran, so look through them before you share the file."));
             }
-            _ => return Err("Usage: foreshell connections export FILE".into()),
+            _ => return Err("Usage: foreshell suggestions export FILE".into()),
         },
         LinkDo::Import => {
-            let [f] = args else { return Err("Usage: foreshell connections import FILE".into()) };
+            let [f] = args else { return Err("Usage: foreshell suggestions import FILE".into()) };
             let got = know::import(home, &know::expand(f))?;
             step(&got.words());
-            for (when, then, score) in &got.yours {
-                say!("  {}  →  {}  (score {score})", when, then);
+            for (when, then, count) in &got.yours {
+                say!("  {}  →  {}  (counts as {count} uses)", when, then);
             }
             refresh(home);
         }
@@ -507,34 +446,28 @@ fn connections(home: &Home, action: LinkDo, args: &[String], score: Option<i64>,
                 say!("{}", c("31", e));
             }
             daemon::start(home);
-            let asked = daemon::query(home, &json!({"connections": true}), 10.0).and_then(|r| r["connections"].as_array().cloned());
+            let asked = daemon::query(home, &json!({"suggestions": true}), 10.0).and_then(|r| r["suggestions"].as_array().cloned());
             let groups = match asked {
                 Some(g) => g,
-                None => know::connections(home)?.table(),
+                None => know::tree(home)?.table(),
             };
             for g in groups.iter().take(n) {
                 say!("\n{}  {}", c("2", "after"), c("1", g["when"].as_str().unwrap_or("")));
-                for o in g["options"].as_array().into_iter().flatten() {
-                    let (top, score) = (o["first"] == true, o["score"].as_i64().unwrap_or(0));
-                    let bar = format!("{:<10}", "█".repeat((score as f64 / 10.0).round() as usize));
+                for (i, o) in g["options"].as_array().into_iter().flatten().enumerate() {
                     let tag = match o["kind"].as_str() {
-                        Some("yours") => format!("yours, id {}", o["id"]),
-                        Some("starter") => "template".into(),
-                        _ => "learned".into(),
+                        Some("yours") => format!("you set this, id {}", o["id"]),
+                        Some("common") => "common".into(),
+                        _ => String::new(),
                     };
-                    let mark = if top { c("32", "›") } else { " ".into() };
-                    say!("  {mark} {score:>3}% {}  {}  {}", c(if top { "32" } else { "34" }, &bar), o["then"].as_str().unwrap_or(""), c("2", &tag));
+                    let mark = if i == 0 { c("32", "›") } else { " ".into() };
+                    say!("  {mark} {:>4}×  {}  {}", o["count"].as_i64().unwrap_or(0), o["then"].as_str().unwrap_or("").replace('\n', " "), c("2", &tag));
                 }
             }
-            say!("\n{}{}", c("2", "Made from  "), if know::uses_history(home) { "the template and your history" } else { "the template" });
-            say!("{}foreshell connections", c("2", "Change them  "));
+            say!("\n{}foreshell suggestions", c("2", "Change them  "));
         }
     }
     Ok(0)
 }
-
-/// The setting that decides whether connections learn from the shell's history too.
-const HISTORY: &str = "Connections use your history";
 
 /// Save the settings and have the background process use them, if it's running.
 fn apply(home: &Home, cfg: &Value) -> std::io::Result<()> {
@@ -557,7 +490,6 @@ fn show_settings(home: &Home) {
     for s in group(false) {
         line(s.name, &settings::show(&cfg, s), s.label);
     }
-    line("history", settings::on_off(know::uses_history(home)), HISTORY);
     line("ai", providers::name(&ai), "The AI model");
     for s in group(true).filter(|_| ai.enabled) {
         line(s.name, &settings::show(&cfg, s), s.label);
@@ -568,8 +500,6 @@ fn show_settings(home: &Home) {
 fn change_settings(home: &Home, name: &str, value: &[String]) -> Done {
     let mut cfg = home.load();
     match (name, value) {
-        ("history", []) => say!("{}", settings::on_off(know::uses_history(home))),
-        ("history", [v]) => return use_history(home, settings::switch(name, v)?),
         (_, []) => say!("{}", settings::show(&cfg, settings::by_name(name)?)),
         (_, [v]) => {
             let s = settings::put(&mut cfg, name, v)?;
@@ -646,7 +576,7 @@ fn forget(home: &Home, text: &str) -> Done {
     store.set_mark(util::now())?; // don't pick them up again from the shell's history file
     step(&format!("deleted {n} commands containing '{text}'"));
     for x in Links::open(&home.links()).items.iter().filter(|x| x.when.contains(text) || x.then.contains(text)) {
-        say!("  still in your connection {0}:  {1}  →  {2}   (foreshell connections remove {0})", x.id, x.when, x.then);
+        say!("  still in your suggestion {0}:  {1}  →  {2}   (foreshell suggestions remove {0})", x.id, x.when, x.then);
     }
     say!("{}", c("2", "  Your shell's own history file is separate and wasn't changed."));
     refresh(home);
@@ -660,8 +590,8 @@ fn menus() -> bool {
 
 fn menu(home: &Home, tab: menu::Tab) -> Done {
     daemon::start(home);
-    let (a, b, d) = (home.clone(), home.clone(), home.clone());
-    menu::run(menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)), Box::new(move || daemon::stop(&d)))?)?;
+    let (a, b) = (home.clone(), home.clone());
+    menu::run(menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)))?)?;
     Ok(0)
 }
 
@@ -676,11 +606,11 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Ok(!ok as i32)
     };
     match cmd {
-        Cmd::Install { shell, yes, history, no_import, ask } => install(home, shell, yes, !no_import, history.then_some(true), ask),
+        Cmd::Install { shell, yes, no_import, .. } => install(home, shell, yes, !no_import),
         Cmd::Uninstall { purge } => uninstall(home, purge),
         Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
         Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings),
-        Cmd::Connections { action: None, .. } if menus() => menu(home, menu::Tab::Connections),
+        Cmd::Suggestions { action: None, .. } if menus() => menu(home, menu::Tab::Suggestions),
         Cmd::Settings { name: None, .. } => {
             show_settings(home);
             Ok(0)
@@ -690,7 +620,7 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             _ if model.is_some() || key_env.is_some() || allow_remote => oops("--model, --key-env and --allow-remote are for:  foreshell settings ai"),
             _ => change_settings(home, &name, &value),
         },
-        Cmd::Connections { action, args, score, n } => connections(home, action.unwrap_or(LinkDo::List), &args, score, n),
+        Cmd::Suggestions { action, args, count, n } => suggestions(home, action.unwrap_or(LinkDo::List), &args, count, n),
         Cmd::Stats { n, json } => show_stats(home, n, json),
         Cmd::Predict { buffer, after, cwd, k } => {
             let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
@@ -732,12 +662,9 @@ fn moved(args: &[&str]) -> Option<String> {
         ["llm", "enable", ..] => to("settings ai on"),
         ["llm", "disable", ..] => to("settings ai off"),
         ["llm", ..] => to("settings ai"),
-        ["import", ..] => to("settings history on"),
         ["config", ..] => to("settings"),
-        ["connections" | "conn", "history", ..] => to("settings history on"),
-        ["connections" | "conn", "template", ..] => to("settings history off"),
-        ["connections" | "conn", "hide", rest @ ..] => to(&format!("connections add {} --score 0", if rest.is_empty() { "'git add ...' 'git push'".into() } else { words(rest) })),
-        ["connections" | "conn", "set", ..] => to("connections add 'git add ...' 'git push' --score 40"),
+        ["connections" | "conn", "hide", rest @ ..] => to(&format!("suggestions remove {}", if rest.is_empty() { "'git add ...' 'git push'".into() } else { words(rest) })),
+        ["connections" | "conn", "set", ..] => to("suggestions add 'git add ...' 'git push' --count 40"),
         _ => None,
     }
 }
@@ -747,6 +674,10 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     if args.first() == Some(&"train") {
         say!("There's nothing to run: foreshell learns by itself.");
+        return;
+    }
+    if let ["import", ..] | ["connections" | "conn", "history" | "template", ..] = args[..] {
+        say!("There's nothing to run: your history and common commands are always used.");
         return;
     }
     if let Some(new) = moved(&args) {
@@ -772,15 +703,13 @@ mod tests {
             ("status", "foreshell"),
             ("llm use ollama tiny", "foreshell settings ai ollama tiny"),
             ("llm test", "foreshell settings ai"),
-            ("connections hide a b", "foreshell connections add a b --score 0"),
-            ("conn template", "foreshell settings history off"),
-            ("import --file x", "foreshell settings history on"),
+            ("connections hide a b", "foreshell suggestions remove a b"),
         ] {
             assert_eq!(moved(&old.split(' ').collect::<Vec<_>>()).unwrap(), new);
             assert!(Cli::try_parse_from(new.split(' ')).is_ok(), "{new}");
             assert!(Cli::try_parse_from(["foreshell"].into_iter().chain(old.split(' '))).is_err(), "{old}");
         }
-        for now in ["", "settings", "connections", "connections add a b", "forget status"] {
+        for now in ["", "settings", "suggestions", "connections add a b", "forget status"] {
             assert!(moved(&now.split(' ').collect::<Vec<_>>()).is_none(), "{now}");
         }
     }
@@ -788,6 +717,6 @@ mod tests {
     #[test]
     fn the_help_has_what_people_need_and_no_more() {
         let shown: Vec<_> = Cli::command().get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name().to_owned()).collect();
-        assert_eq!(shown, ["install", "uninstall", "settings", "connections", "stats", "predict", "forget"]);
+        assert_eq!(shown, ["install", "uninstall", "settings", "suggestions", "stats", "predict", "forget"]);
     }
 }

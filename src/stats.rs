@@ -1,9 +1,25 @@
 //! Whether foreshell helps, and what you do in the shell, in a few numbers.
-use crate::model::Counter;
 use crate::store::{is_usable, Event, Usage};
 use crate::util;
+use indexmap::IndexMap;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+
+/// Counts that remember the order things were first seen in, which breaks ties.
+#[derive(Default)]
+struct Counter(IndexMap<String, u32>);
+
+impl Counter {
+    fn add(&mut self, key: &str) {
+        *self.0.entry(key.to_owned()).or_default() += 1;
+    }
+    fn most_common(&self, n: usize) -> Vec<(&str, u32)> {
+        let mut v: Vec<_> = self.0.iter().map(|(k, n)| (k.as_str(), *n)).collect();
+        v.sort_by(|a, b| b.1.cmp(&a.1));
+        v.truncate(n);
+        v
+    }
+}
 
 fn pct(a: i64, b: i64) -> i64 {
     if b == 0 { 0 } else { (100.0 * a as f64 / b as f64).round() as i64 }
@@ -23,10 +39,10 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, top: usize) -> Value
     let (mut sources, mut dismissed) = (Counter::default(), Counter::default());
     for u in usage {
         if let Some(s) = u.source.as_ref().filter(|_| u.accepted) {
-            sources.add(s, 1);
+            sources.add(s);
         }
         if let Some(d) = &u.dismissed {
-            dismissed.add(d, 1);
+            dismissed.add(d);
         }
     }
 
@@ -37,9 +53,9 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, top: usize) -> Value
     for u in usage {
         let Some(cmd) = ran.get(&u.ts.to_bits()) else { continue };
         if u.accepted {
-            taken.add(cmd, 1);
+            taken.add(cmd);
         } else if u.typed == Some(true) && !u.right && util::len(cmd) >= 5 {
-            missed.add(cmd, 1);
+            missed.add(cmd);
         }
     }
     let mut missed: Vec<_> = missed.most_common(usize::MAX).into_iter().filter(|m| m.1 >= 2).collect();
@@ -50,7 +66,7 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, top: usize) -> Value
     let (mut days, mut hours): (HashMap<i64, i64>, _) = (HashMap::new(), [0; 24]);
     for e in &events {
         let (day, hour) = util::local(e.ts);
-        used.add(e.cmd.trim_end(), 1);
+        used.add(e.cmd.trim_end());
         *days.entry(day).or_default() += 1;
         hours[hour.min(23)] += 1;
     }
@@ -77,7 +93,7 @@ pub fn compute(events: &[Event], usage: &[Usage], now: f64, top: usize) -> Value
         "still_typed": missed,
         "shell": {
             "commands": events.len(),
-            "different": used.map.len(),
+            "different": used.0.len(),
             "last_7_days": (0..7).map(on).sum::<i64>(),
             "week_before": (7..14).map(on).sum::<i64>(),
             "streak": streak,
@@ -130,7 +146,7 @@ pub fn page(d: &Value, c: &dyn Fn(&str, &str) -> String) -> String {
             out += &format!("  {cmd:<WIDE$}   {}×\n", num(&r[1]));
         }
         if title == "Teach foreshell" {
-            out += &format!("  {}\n", c("2", "→ add them: foreshell connections"));
+            out += &format!("  {}\n", c("2", "→ add them: foreshell suggestions"));
         }
     }
     out
@@ -189,7 +205,7 @@ Most accepted
 
 Teach foreshell
   npm run build                           2×
-  → add them: foreshell connections
+  → add them: foreshell suggestions
 
 Most used
   git status                              2×

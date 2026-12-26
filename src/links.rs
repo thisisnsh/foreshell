@@ -1,4 +1,4 @@
-//! Connections: "after WHEN, suggest THEN", with template variables and a score.
+//! Suggestions: "after WHEN, suggest THEN", with template variables and a count.
 //!
 //!     mkdir {dir}                                ->  cd {dir}
 //!     git clone https://{host}/{user}/{repo}.git ->  cd {repo}
@@ -10,9 +10,8 @@
 //!     {message}   in THEN: a commit message written from the staged files
 //!     {{x}}       a literal {x}
 //!
-//! The score is how likely THEN is, in percent. 0 means never. What's learned later moves it (see
-//! `follow`). People's own connections are in ~/.foreshell/connections.json, which is safe to
-//! edit by hand.
+//! The count is how many uses it's worth. One that a person set stays as it is, others are learned
+//! (see `tree`). People's own are in ~/.foreshell/suggestions.json, which is safe to edit by hand.
 use crate::shellparse::{self as sp, Tok};
 use crate::store::is_sensitive;
 use crate::util;
@@ -21,10 +20,10 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_SCORE: i64 = 90;
+/// Enough to come before what's learned.
+pub const DEFAULT_COUNT: i64 = 100;
+pub const MOST: i64 = 1000;
 pub const ANY: &str = "...";
-/// The score of one that was removed. It may be learned again after that, unlike with 0.
-pub const REMOVED: i64 = -1;
 
 /// Something a person asked for that can't be done. The text says why.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,13 +49,13 @@ pub struct Link {
     pub id: i64,
     pub when: String,
     pub then: String,
-    pub score: i64,
+    pub count: i64,
     pub ts: f64, // when it was set
 }
 
 impl Link {
     pub fn json(&self) -> Value {
-        json!({"id": self.id, "when": self.when, "then": self.then, "score": self.score, "ts": self.ts})
+        json!({"id": self.id, "when": self.when, "then": self.then, "count": self.count, "ts": self.ts})
     }
 }
 
@@ -247,7 +246,7 @@ pub fn suggest(when: &str, then: &str, prev: &str, msg: &mut dyn FnMut() -> Opti
 }
 
 // ---------------------------------------------------------- checking, storing
-pub fn validate(when: &Value, then: &Value, score: &Value) -> Result<(String, String, i64), Problem> {
+pub fn validate(when: &Value, then: &Value, count: &Value) -> Result<(String, String, i64), Problem> {
     let text = |v: &Value| v.as_str().map(|s| s.trim().to_owned()).filter(|s| !s.is_empty()).ok_or(Problem::from("Both commands are needed."));
     let (when, then) = (text(when)?, text(then)?);
     if when.contains('\n') || then.contains('\n') || util::len(&when).max(util::len(&then)) > 400 {
@@ -256,7 +255,7 @@ pub fn validate(when: &Value, then: &Value, score: &Value) -> Result<(String, St
     if is_sensitive(&when) || is_sensitive(&then) {
         return Err("That looks like it contains a password or token, so it wasn't saved.".into());
     }
-    let score = score.as_f64().filter(|s| (0.0..=100.0).contains(s)).ok_or(Problem::from("The score must be a number from 0 to 100."))?;
+    let count = count.as_f64().filter(|n| (1.0..=MOST as f64).contains(n)).ok_or(Problem(format!("The count must be a number from 1 to {MOST}.")))?;
     let first = sp::lex(&when);
     if first.first().map_or(true, |t| t.value == ANY || whole(&t.value).is_some()) {
         return Err("The first command must start with a program name, like mkdir.".into());
@@ -271,15 +270,22 @@ pub fn validate(when: &Value, then: &Value, score: &Value) -> Result<(String, St
     if sp::lex(&then).iter().any(|t| t.value == ANY) {
         return Err("... only works in the first command. Name it, like {files...}, to reuse it.".into());
     }
-    Ok((when, then, score.round_ties_even() as i64))
+    Ok((when, then, count.round_ties_even() as i64))
 }
 
 fn removal(when: &str, then: &str) -> Result<(String, String), Problem> {
-    let (when, checked, _) = validate(&json!(when), &json!(if then.trim().is_empty() { "ls" } else { then }), &json!(0))?;
+    let (when, checked, _) = validate(&json!(when), &json!(if then.trim().is_empty() { "ls" } else { then }), &json!(1))?;
     Ok((when, if then.trim().is_empty() { String::new() } else { checked }))
 }
 
-/// Someone's own connections. The file is read again when it changes on disk.
+/// How many uses a saved one is worth. Up to 0.2 they had a score in percent, and 0 was "never",
+/// which is the same as removed now.
+pub fn count_of(row: &Value) -> Value {
+    let new = row.get("count").or(row.get("score"));
+    new.cloned().unwrap_or(json!(DEFAULT_COUNT))
+}
+
+/// Someone's own suggestions. The file is read again when it changes on disk.
 pub struct Links {
     path: PathBuf,
     pub items: Vec<Link>,
@@ -324,15 +330,14 @@ impl Links {
         let rows: Value = serde_json::from_slice(&raw).map_err(|e| e.to_string())?;
         let saved = self.sig.map_or(0.0, |s| s.0 as f64); // for those written by hand
         let (mut items, mut removed) = (Vec::new(), Vec::new());
-        for (n, r) in rows.as_array().ok_or("it should be a list of connections")?.iter().enumerate() {
-            if r["removed"] == true {
+        for (n, r) in rows.as_array().ok_or("it should be a list of suggestions")?.iter().enumerate() {
+            if r["removed"] == true || count_of(r) == 0 {
                 let (when, then) = removal(r["when"].as_str().unwrap_or(""), r["then"].as_str().unwrap_or("")).map_err(|e| e.0)?;
-                removed.push(Link { id: 0, when, then, score: REMOVED, ts: r["ts"].as_f64().unwrap_or(saved) });
+                removed.push(Link { id: 0, when, then, count: 0, ts: r["ts"].as_f64().unwrap_or(saved) });
                 continue;
             }
-            let score = r.get("score").cloned().unwrap_or(json!(DEFAULT_SCORE));
-            let (when, then, score) = validate(&r["when"], &r["then"], &score).map_err(|e| e.0)?;
-            items.push(Link { id: r["id"].as_i64().unwrap_or(n as i64 + 1), when, then, score, ts: r["ts"].as_f64().unwrap_or(saved) });
+            let (when, then, count) = validate(&r["when"], &r["then"], &count_of(r)).map_err(|e| e.0)?;
+            items.push(Link { id: r["id"].as_i64().unwrap_or(n as i64 + 1), when, then, count, ts: r["ts"].as_f64().unwrap_or(saved) });
         }
         if items.iter().map(|x| x.id).collect::<HashSet<_>>().len() != items.len() {
             for (n, x) in items.iter_mut().enumerate() {
@@ -360,45 +365,45 @@ impl Links {
     }
 
     pub fn index(&self, id: i64) -> Result<usize, Problem> {
-        self.items.iter().position(|x| x.id == id).ok_or_else(|| format!("There is no connection {id}.").into())
+        self.items.iter().position(|x| x.id == id).ok_or_else(|| format!("There is no suggestion {id}.").into())
     }
 
-    /// Add a connection, or change the one with this id. The same pair is never stored twice.
-    pub fn put(&mut self, when: &Value, then: &Value, score: &Value, id: Option<i64>) -> Result<Link, Problem> {
+    /// Add a suggestion, or change the one with this id. The same pair is never stored twice.
+    pub fn put(&mut self, when: &Value, then: &Value, count: &Value, id: Option<i64>) -> Result<Link, Problem> {
         self.writable()?;
-        let (when, then, score) = validate(when, then, score)?;
+        let (when, then, count) = validate(when, then, count)?;
         let same = self.items.iter().position(|x| x.when == when && x.then == then);
         let i = match (id, same) {
             (Some(id), same) => {
                 let i = self.index(id)?;
                 if same.is_some_and(|s| s != i) {
-                    return Err("You already have that connection.".into());
+                    return Err("You already have that suggestion.".into());
                 }
                 i
             }
             (None, Some(i)) => i,
             (None, None) => {
                 let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                self.items.push(Link { id, when: String::new(), then: String::new(), score, ts: 0.0 });
+                self.items.push(Link { id, when: String::new(), then: String::new(), count, ts: 0.0 });
                 self.items.len() - 1
             }
         };
         self.removed.retain(|x| x.when != when || x.then != then);
-        self.items[i] = Link { id: self.items[i].id, when, then, score, ts: util::now() };
+        self.items[i] = Link { id: self.items[i].id, when, then, count, ts: util::now() };
         self.save()?;
         Ok(self.items[i].clone())
     }
 
-    /// Add many at once. One that's there already gets the new score.
+    /// Add many at once. One that's there already gets the new count.
     pub fn merge(&mut self, rows: &[(String, String, i64)]) -> Result<(), Problem> {
         self.writable()?;
-        for (when, then, score) in rows {
+        for (when, then, count) in rows {
             self.removed.retain(|x| x.when != *when || x.then != *then);
             match self.items.iter_mut().find(|x| x.when == *when && x.then == *then) {
-                Some(x) => (x.score, x.ts) = (*score, util::now()),
+                Some(x) => (x.count, x.ts) = (*count, util::now()),
                 None => {
                     let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                    self.items.push(Link { id, when: when.clone(), then: then.clone(), score: *score, ts: util::now() });
+                    self.items.push(Link { id, when: when.clone(), then: then.clone(), count: *count, ts: util::now() });
                 }
             }
         }
@@ -413,7 +418,7 @@ impl Links {
         let hit = |x: &Link| x.when == when && (then.is_empty() || x.then == then);
         self.items.retain(|x| !hit(x));
         self.removed.retain(|x| !hit(x));
-        self.removed.push(Link { id: 0, when, then, score: REMOVED, ts: util::now() });
+        self.removed.push(Link { id: 0, when, then, count: 0, ts: util::now() });
         self.save()
     }
 
@@ -425,7 +430,7 @@ impl Links {
     }
 }
 
-// ------------------------------------------------------- learned connections
+// ------------------------------------------------------- learned suggestions
 fn esc(s: &str) -> String {
     let (mut out, mut last) = (String::new(), 0);
     for v in vars(s).iter().filter(|v| !v.literal) {
@@ -454,6 +459,12 @@ pub fn generalize(prev: &str, cmd: &str) -> (String, String) {
                     names.push((&t.value, format!("{{{}}}", (b'a' + names.len().min(25) as u8) as char)));
                 }
                 parts.push(names.iter().find(|n| n.0 == t.value).unwrap().1.clone());
+            } else if t.start == ptoks[ptoks.len() - 1].start && t.quote.is_none() && sp::base(&t.value) != t.value && reused(sp::base(&t.value)) {
+                // "…/app.git", then "cd app"
+                let (name, at) = (sp::base(&t.value), t.value.rfind(sp::base(&t.value)).unwrap_or(0));
+                let var = format!("{{{}}}", (b'a' + names.len().min(25) as u8) as char);
+                parts.push(format!("{}{var}{}", esc(&t.value[..at]), esc(&t.value[at + name.len()..])));
+                names.push((name, var));
             } else if parts.last().map(String::as_str) != Some(ANY) {
                 parts.push(ANY.into());
             }
@@ -476,6 +487,24 @@ pub fn generalize(prev: &str, cmd: &str) -> (String, String) {
         last = t.end;
     }
     (when, out + &esc(&cmd[last..]))
+}
+
+/// A command that WHEN matches: 'cp {a} {b}' -> 'cp one two'
+pub fn example(when: &str) -> String {
+    let mut words = "one two three four five six seven eight nine ten".split(' ');
+    let mut names: HashMap<&str, &str> = HashMap::new();
+    let (mut out, mut last) = (String::new(), 0);
+    for v in vars(when) {
+        out.push_str(&when[last..v.start]);
+        if v.literal {
+            out.push_str(&format!("{{{}}}", v.name));
+        } else {
+            out.push_str(names.entry(v.name).or_insert_with(|| words.next().unwrap_or("more")));
+        }
+        last = v.end;
+    }
+    out.push_str(&when[last..]);
+    out.split(' ').map(|w| if w == ANY { "x" } else { w }).collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -519,20 +548,20 @@ mod tests {
     }
 
     #[test]
-    fn bad_connections_say_why() {
-        for (when, then, score, why) in [
+    fn bad_ones_say_why() {
+        for (when, then, count, why) in [
             ("", "ls", json!(50), "Both"),
             ("mkdir {a}", "cd {b}", json!(50), "{b}"),
             ("{x}", "ls", json!(50), "program name"),
             ("ls", "cat ...", json!(50), "first command"),
-            ("ls", "pwd", json!(101), "0 to 100"),
-            ("ls", "pwd", json!("9"), "0 to 100"),
-            ("ls", "pwd", json!(true), "0 to 100"),
+            ("ls", "pwd", json!(1001), "1 to 1000"),
+            ("ls", "pwd", json!(0), "1 to 1000"),
+            ("ls", "pwd", json!(true), "1 to 1000"),
             ("ls", "mysql -phunter2", json!(50), "password"),
             ("ls\npwd", "ls", json!(50), "single line"),
             ("ls x{a...}", "cat {a}", json!(5), "separate"),
         ] {
-            let e = validate(&json!(when), &json!(then), &score).unwrap_err();
+            let e = validate(&json!(when), &json!(then), &count).unwrap_err();
             assert!(e.0.contains(why), "{e}");
         }
     }
@@ -540,7 +569,7 @@ mod tests {
     #[test]
     fn store_and_hand_edits() {
         let dir = crate::testing::Dir::new();
-        let p = dir.path().join("connections.json");
+        let p = dir.path().join("suggestions.json");
         let put = |l: &mut Links, w: &str, t: &str, s: i64, id| l.put(&json!(w), &json!(t), &json!(s), id);
         let mut a = Links::open(&p);
         let x = put(&mut a, "mkdir {a}", "cd {a}", 80, None).unwrap();
@@ -557,16 +586,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap(), "[{oops"); // and never overwrites the broken file
         std::fs::write(&p, r#"[{"when": "a", "then": "b"}, {"when": "c", "then": "d"}]"#).unwrap();
         b.refresh();
-        assert!(b.error.is_none() && b.items[1].id == 2 && b.items[0].score == DEFAULT_SCORE);
+        // As 0.2 wrote them: with a score, and 0 for never.
+        std::fs::write(&p, r#"[{"when": "a", "then": "b", "score": 40}, {"when": "a", "then": "c", "score": 0, "ts": 5}]"#).unwrap();
+        b.refresh();
+        assert!(b.items.len() == 1 && b.items[0].count == 40 && b.removed.len() == 1 && b.removed[0].ts == 5.0);
+        std::fs::write(&p, r#"[{"when": "a", "then": "b"}, {"when": "c", "then": "d"}]"#).unwrap();
+        b.refresh();
+        assert!(b.error.is_none() && b.items[1].id == 2 && b.items[0].count == DEFAULT_COUNT);
     }
 
     #[test]
-    fn learned_connections_use_the_same_syntax() {
+    fn learned_ones_use_the_same_syntax() {
         for (prev, cmd, when, then) in [
             ("mkdir api", "cd api", "mkdir {a}", "cd {a}"),
             ("git checkout -b x1", "git push -u origin x1", "git checkout -b {a}", "git push -u origin {a}"),
             ("cp aa bb", "diff bb aa", "cp {a} {b}", "diff {b} {a}"),
             ("git add README.md", "git commit -m \"docs\"", "git add ...", "git commit -m \"{message}\""),
+            ("git clone https://x.io/me/app.git", "cd app", "git clone https://x.io/me/{a}.git", "cd {a}"),
             ("cd src && ls", "pwd", "cd src && ls", "pwd"),
             ("awk '{print}' f1", "cat f1", "awk ... {a}", "cat {a}"),
             ("echo '{x}' && ls", "pwd", "echo '{{x}}' && ls", "pwd"),

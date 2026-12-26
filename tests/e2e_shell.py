@@ -129,13 +129,11 @@ def main():
         a, b = sqlite3.connect(f"file:{src / 'history.db'}?mode=ro", uri=True), sqlite3.connect(f"{home}/history.db")
         a.backup(b)
         a.close(), b.close()
-    if (src / "weights.json").exists():
-        shutil.copy(src / "weights.json", home)
     llm = "--llm" in sys.argv
     Path(home, "config.json").write_text(json.dumps({"llm": {"enabled": llm}, "suggestions": {"flicker": False, "dismiss": "esc"}}))
-    Path(home, "connections.json").write_text(json.dumps(
-        [         {"when": "echo {a} {b}", "then": "printf %s {a}", "score": 40, "ts": 1},
-         {"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "score": 60, "ts": 2}]))
+    Path(home, "suggestions.json").write_text(json.dumps(
+        [{"when": "echo {a} {b}", "then": "printf %s {a}", "count": 400, "ts": 1},
+         {"when": "echo {a} {b}", "then": "printf %s-%s {b} {a}", "count": 600, "ts": 2}]))
     repo = tmp / "repo"
     repo.mkdir()
     subprocess.run(["git", "init", "-q"], cwd=repo)
@@ -264,9 +262,17 @@ def main():
         ok &= check("↑ again goes further back", t.cursor_line() != first, t.cursor_line())
         t.send("\x1b[B\x1b[B", wait=0.6)
         t.send("\x15p", wait=0.6)
-        ok &= check("your connection, two variables", t.ghost() == "rintf %s-%s two one", f"ghost={t.ghost()!r}")
+        ok &= check("a suggestion you set, two variables", t.ghost() == "rintf %s-%s two one", f"ghost={t.ghost()!r}")
         t.send("\x1b[C\r", wait=0.8)
-        ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
+        ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "yours")], str(usage(home)[-1:]))
+        for _ in range(2):
+            t.send("uname -s |\r  sed 's/zz/ab/\r  s/yy/cd/'\r", wait=0.8)
+        t.send("una", wait=0.5)
+        ok &= check("a command with several lines is one suggestion", t.cursor_line().endswith("$ uname -s | sed 's/zz/ab/")
+                    and t.screen.display[t.screen.cursor.y + 1].strip() == "s/yy/cd/'", str(t.lines()[-3:]))
+        t.send("\x1b[C", wait=0.3)
+        ok &= check("→ fills in all of it", t.lines()[-1].strip() == "s/yy/cd/'" and t.screen.cursor.x > 5, str(t.lines()[-3:]))
+        t.send("\x03", wait=0.4)
         if llm:
             t.send("ffmpeg -i in.mov ", wait=6)
             ok &= check("AI completes a command you've never run", len(t.ghost()) > 2, f"ghost={t.ghost()!r}")
@@ -409,10 +415,10 @@ def main():
         t.send("echo one two\r", wait=1.0)
         hint = [l for l in t.lines() if "↳" in l][-1:]
         if major < 4:
-            ok &= check("your connection, two variables", bool(hint) and "printf %s-%s two one" in hint[0], str(hint))
+            ok &= check("a suggestion you set, two variables", bool(hint) and "printf %s-%s two one" in hint[0], str(hint))
         else:
             t.send("p\x1b[C", wait=0.6)
-            ok &= check("your connection, two variables", t.cursor_line().endswith("$ printf %s-%s two one"), t.cursor_line())
+            ok &= check("a suggestion you set, two variables", t.cursor_line().endswith("$ printf %s-%s two one"), t.cursor_line())
             t.send("\x1b[C", wait=1.0)
             ok &= check("→ again gives the next option", t.cursor_line().endswith("$ printf %s one"), t.cursor_line())
             for _ in range(9):
@@ -421,7 +427,12 @@ def main():
                 t.send("\x1b[C", wait=0.3)
             ok &= check("→ after the last option brings back what you typed", t.cursor_line().endswith("$ p"), t.cursor_line())
             t.send("\x1b[C\r", wait=1.0)
-            ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "connection")], str(usage(home)[-1:]))
+            ok &= check("counted as used", usage(home)[-1:] == [("printf %s-%s two one", 1, "yours")], str(usage(home)[-1:]))
+            for _ in range(2):
+                t.send("uname -s |\r  sed 's/zz/ab/\r  s/yy/cd/'\r", wait=0.8)
+            t.send("una\x1b[C", wait=0.6)
+            ok &= check("a command with several lines is one suggestion", any(l.endswith("sed 's/zz/ab/") for l in t.lines()[-2:]) and "s/yy/cd/'" in t.lines()[-1], str(t.lines()[-3:]))
+            t.send("\x03", wait=0.4)
             if llm:
                 t.send("ffmpeg -i in.mov \x1b[C", wait=6)
                 ok &= check("AI completes a command you've never run", len(t.cursor_line()) > 22, t.cursor_line())

@@ -99,7 +99,7 @@ main() {
   "$BIN/foreshell" stop --quiet || true
   if [ -f "$HOMEDIR/venv/pyvenv.cfg" ]; then rm -rf "$HOMEDIR/venv"; fi
 
-  "$BIN/foreshell" install --yes --ask
+  "$BIN/foreshell" install --yes
   case "$OLD" in
     *pipx*) say "The old Python version isn't needed anymore:  pipx uninstall foreshell" ;;
     */uv/*) say "The old Python version isn't needed anymore:  uv tool uninstall foreshell" ;;
