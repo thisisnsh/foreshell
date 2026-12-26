@@ -1,5 +1,10 @@
 # People only get what is released here. Commits on main reach nobody until there is a tag for them:
+#   packaging/mac.sh release      on a Mac: tests, then puts the Mac programs in a draft release
 #   git tag v0.2.0 && git push origin v0.2.0
+# The Mac programs are built locally because GitHub is short of Macs, and cancels jobs that wait 15
+# minutes for one. Once https://github.com/actions/runner-images/issues/15291 is closed, uncomment the
+# two Mac lines under build, and have draft run this instead of looking for the Mac programs:
+#   gh release create "$TAG" --draft --verify-tag --generate-notes
 # If a release turns out bad, make an earlier one the latest again. Whoever has the bad
 # one already goes back with FORESHELL_VERSION or foreshell@VERSION, see the README:
 #   gh workflow run release.yml -f tag=v0.2.0
@@ -27,14 +32,25 @@ jobs:
       - uses: actions/checkout@v7
       - name: The tag matches the version in Cargo.toml
         run: grep -qx "version = \"${TAG#v}\"" Cargo.toml
-      - run: gh release create "$TAG" --draft --verify-tag --generate-notes
+      - name: The draft has the Mac programs, built from this commit
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          AGAIN="Delete the tag, run packaging/mac.sh release, then tag again"
+          gh release view "$TAG" --json isDraft,targetCommitish,assets > draft.json || fail "There is no draft of $TAG. $AGAIN"
+          [ "$(jq -r .isDraft draft.json)" = true ] || fail "$TAG is already published"
+          [ "$(jq -r .targetCommitish draft.json)" = "$(git rev-parse HEAD)" ] || fail "The Mac programs are from another commit. $AGAIN"
+          for T in aarch64-apple-darwin x86_64-apple-darwin; do
+            for F in "foreshell-$T.tar.gz" "foreshell-$T.tar.gz.sha256"; do
+              jq -e --arg f "$F" 'any(.assets[]; .name == $f)' draft.json >/dev/null || fail "$F is missing. $AGAIN"
+            done
+          done
   build:
     needs: draft
     strategy:
       matrix:
         include:
-          - { target: aarch64-apple-darwin, os: macos-26 }
-          - { target: x86_64-apple-darwin, os: macos-26 }
+          # - { target: aarch64-apple-darwin, os: macos-26 } # built by packaging/mac.sh for now, see the top
+          # - { target: x86_64-apple-darwin, os: macos-26 }
           - { target: x86_64-unknown-linux-musl, os: ubuntu-24.04 }
           - { target: aarch64-unknown-linux-musl, os: ubuntu-24.04-arm }
     runs-on: ${{ matrix.os }}

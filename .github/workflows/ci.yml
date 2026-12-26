@@ -10,7 +10,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-26, ubuntu-latest]
+        # GitHub is short of Macs and cancels jobs that wait 15 minutes for one, so the Mac tests run
+        # locally for now, with packaging/mac.sh. Once this is closed, put macos-26 back:
+        # https://github.com/actions/runner-images/issues/15291
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
