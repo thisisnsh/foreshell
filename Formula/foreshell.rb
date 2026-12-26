@@ -2,27 +2,27 @@
 class Foreshell < Formula
   desc "Next-command suggestions for zsh and bash that learn from your history"
   homepage "https://foreshell.dev"
-  license "MIT"
+  license "GPL-3.0-only"
 
   on_macos do
     on_arm do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-aarch64-apple-darwin.tar.gz"
-      sha256 "0ad4838d14f163dc18978ad142241d9a91e1e38ec90615e6393b0c9d2b5c53bc"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.6.0/foreshell-aarch64-apple-darwin.tar.gz"
+      sha256 "32caeb56d012d5b97740022cc0c1b4e8a2f8782003537b10d171e07c1abb464d"
     end
     on_intel do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-x86_64-apple-darwin.tar.gz"
-      sha256 "99250ea2f0dbffc9de83117395730fb653abcca324b45257f5f1008f6e075e9c"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.6.0/foreshell-x86_64-apple-darwin.tar.gz"
+      sha256 "31ade9d6834eda22dbbdcc20c39ce433010ec4de830693d21398d00fee021f64"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-aarch64-unknown-linux-musl.tar.gz"
-      sha256 "6069e54f6474561c8f13984eaf26a4e9f145be4e52125528d318cc219aa60f06"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.6.0/foreshell-aarch64-unknown-linux-musl.tar.gz"
+      sha256 "2acf01759999747410fefddb01c663b2e4078fbefe046e4df7b5af53cdebb369"
     end
     on_intel do
-      url "https://github.com/thisisnsh/foreshell/releases/download/v0.5.1/foreshell-x86_64-unknown-linux-musl.tar.gz"
-      sha256 "a59a6c9938f80e1afc49bcbd19377282dd540a718fe114a83282fa082b874ad7"
+      url "https://github.com/thisisnsh/foreshell/releases/download/v0.6.0/foreshell-x86_64-unknown-linux-musl.tar.gz"
+      sha256 "59cee78c44ca3d0f55a434d8a0b6de0abb43236bd363569d302878a6c2e0faa3"
     end
   end
 
