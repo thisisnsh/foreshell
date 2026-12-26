@@ -40,7 +40,9 @@ Then run `foreshell`. If the command isn't found, use `~/.foreshell/bin/foreshel
 - bash 3.2, the one in macOS: a dim line above the prompt shows the likeliest next command, and Ctrl-] accepts it.
 - Nothing is suggested on an empty line, except in bash 3.2.
 - `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
-- `foreshell suggestions` shows what is suggested after each command. `foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50` adds one, or changes how many uses it counts as. The highest count goes first.
+- `foreshell update` installs the latest release. `foreshell update 0.2.0` selects a specific version. These commands require 0.4.0 or newer. On older versions use the installer or Homebrew.
+- `foreshell teach 'mkdir {a}' 'cd {a}'` teaches a suggestion. With no arguments it opens a form.
+- `foreshell suggestions` shows read-only scores. Press Enter on an option to prefer it or clear the preference. Use `foreshell suggestions prefer 'git add ...' 'git diff --cached'` or `foreshell suggestions unprefer 'git add ...'` in scripts.
 - `foreshell suggestions remove 'git add ...' 'git push'` deletes one. It only comes back if the user runs it there twice again.
 - `foreshell suggestions export FILE` and `foreshell suggestions import FILE` move suggestions between computers.
 - `foreshell settings ai ollama MODEL` chooses an AI model, which only writes commit messages, from the changes the user staged. `foreshell settings ai off` turns AI off.

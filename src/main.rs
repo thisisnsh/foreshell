@@ -19,6 +19,7 @@ mod store;
 #[cfg(test)]
 mod testing;
 mod tree;
+mod update;
 mod util;
 
 use check::Level;
@@ -52,8 +53,12 @@ enum Shells {
 #[derive(ValueEnum, Clone, Copy)]
 enum LinkDo {
     List,
-    /// Add one, or change its count: add 'mkdir {a}' 'cd {a}' --count 50
+    /// Teach a follow-up
     Add,
+    /// Choose the first suggestion for a pattern
+    Prefer,
+    /// Let foreshell choose again
+    Unprefer,
     /// Remove one, by its id or both commands, or everything after a command
     Remove,
     Export,
@@ -104,14 +109,15 @@ enum Cmd {
         #[arg(long)]
         allow_remote: bool,
     },
-    /// See, add remove and reweight "after X, suggest Y"
+    /// Get the latest release or install a specific version
+    Update { version: Option<String> },
+    /// Teach a follow-up interactively or with two quoted commands
+    Teach { args: Vec<String> },
+    /// See, teach, prefer and remove follow-ups
     #[command(aliases = ["connections", "conn"])]
     Suggestions {
         action: Option<LinkDo>,
         args: Vec<String>,
-        /// How many uses it counts as. The highest is suggested first
-        #[arg(long, alias = "score")]
-        count: Option<i64>,
         #[arg(short, default_value_t = 25)]
         n: usize,
     },
@@ -295,6 +301,8 @@ fn checkup(home: &Home, shell: Option<&'static str>) -> Done {
     for (cmd, what) in [
         ("settings", "change anything, including AI"),
         ("suggestions", "what is suggested after each command"),
+        ("teach", "teach a new suggestion"),
+        ("update", "install the latest or a specific release"),
         ("predict", "what it would suggest, and why"),
         ("stats", "keystrokes saved, and what you use most"),
         ("forget TEXT", "delete recorded commands with that text"),
@@ -370,7 +378,7 @@ fn predict(home: &Home, q: Value) -> Done {
         say!("{}", c("2", &format!("after: {}", hist.join("  ⏎  "))));
     }
     for (i, x) in res["candidates"].as_array().into_iter().flatten().enumerate() {
-        let share = x["share"].as_i64().filter(|s| *s > 0).map_or(String::new(), |s| format!(", {s}%"));
+        let share = x["share"].as_i64().filter(|s| *s > 0).map_or(String::new(), |s| format!(", score {s}"));
         let why = match x["source"].as_str() {
             Some("yours") => "you set this".into(),
             Some("ai") => "written by the AI".into(),
@@ -391,15 +399,28 @@ fn show_stats(home: &Home, top: usize, raw: bool) -> Done {
 }
 
 // ------------------------------------------------------------------ changing
-fn suggestions(home: &Home, action: LinkDo, args: &[String], count: Option<i64>, n: usize) -> Done {
+fn suggestions(home: &Home, action: LinkDo, args: &[String], n: usize) -> Done {
     let mut mine = Links::open(&home.links());
     match action {
         LinkDo::Add => {
-            let [a, b] = args else { return Err(format!("Usage: foreshell suggestions add 'mkdir {{a}}' 'cd {{a}}' --count {}", links::DEFAULT_COUNT).into()) };
-            let x = mine.put(&json!(a), &json!(b), &json!(count.unwrap_or(links::DEFAULT_COUNT)), None)?;
-            step(&format!("saved {}:  {}  →  {}  (counts as {} uses)", x.id, x.when, x.then, x.count));
+            let [a, b] = args else { return Err("Usage: foreshell teach 'mkdir {a}' 'cd {a}'".into()) };
+            let x = mine.teach(a, b, None)?;
+            step(&format!("saved {}  {}  →  {}", x.id, x.when, x.then));
             if links::by_ai(&x.then) && !providers::works(home, &Llm::of(&home.load()["llm"])) {
                 say!("{}", c("33", "  AI is off, so you won't see it. Turn it on:  foreshell settings ai on"));
+            }
+        }
+        LinkDo::Prefer | LinkDo::Unprefer => {
+            match (action, args) {
+                (LinkDo::Prefer, [a, b]) => {
+                    mine.prefer(a, Some(b))?;
+                    step(&format!("preferred  {a}  →  {b}"));
+                }
+                (LinkDo::Unprefer, [a]) => {
+                    mine.prefer(a, None)?;
+                    step(&format!("automatic ranking after  {a}"));
+                }
+                _ => return Err("Use foreshell suggestions prefer WHEN THEN or foreshell suggestions unprefer WHEN".into()),
             }
         }
         LinkDo::Remove => {
@@ -440,8 +461,8 @@ fn suggestions(home: &Home, action: LinkDo, args: &[String], count: Option<i64>,
             let [f] = args else { return Err("Usage: foreshell suggestions import FILE".into()) };
             let got = know::import(home, &know::expand(f))?;
             step(&got.words());
-            for (when, then, count) in &got.yours {
-                say!("  {}  →  {}  (counts as {count} uses)", when, then);
+            for (when, then, _) in &got.yours {
+                say!("  {}  →  {}", when, then);
             }
             refresh(home);
         }
@@ -463,8 +484,8 @@ fn suggestions(home: &Home, action: LinkDo, args: &[String], count: Option<i64>,
                         Some("common") => "common".into(),
                         _ => String::new(),
                     };
-                    let mark = if i == 0 { c("32", "›") } else { " ".into() };
-                    say!("  {mark} {:>4}×  {}  {}", o["count"].as_i64().unwrap_or(0), o["then"].as_str().unwrap_or("").replace('\n', " "), c("2", &tag));
+                    let mark = if o["preferred"] == true { c("32", "★") } else if i == 0 { c("32", "›") } else { " ".into() };
+                    say!("  {mark} score {:>4}  {}  {}", o["count"].as_i64().unwrap_or(0), o["then"].as_str().unwrap_or("").replace('\n', " "), c("2", &tag));
                 }
             }
             say!("\n{}foreshell suggestions", c("2", "Change them  "));
@@ -598,10 +619,12 @@ fn menus() -> bool {
     tty() && std::io::stdin().is_terminal() && util::env("TERM").is_some_and(|t| t != "dumb")
 }
 
-fn menu(home: &Home, tab: menu::Tab) -> Done {
+fn menu(home: &Home, tab: menu::Tab, teach: bool) -> Done {
     daemon::start(home);
     let (a, b) = (home.clone(), home.clone());
-    menu::run(menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)))?)?;
+    let mut app = menu::App::new(home.clone(), tab, Box::new(move |q| daemon::query(&a, q, 10.0)), Box::new(move || daemon::restart(&b)))?;
+    if teach { app.teach(); }
+    menu::run(app)?;
     Ok(0)
 }
 
@@ -619,8 +642,8 @@ fn run(home: &Home, cmd: Cmd) -> Done {
         Cmd::Install { shell, yes, no_import, .. } => install(home, shell, yes, !no_import),
         Cmd::Uninstall { purge } => uninstall(home, purge),
         Cmd::Check { shell } => checkup(home, shell.map(shell_name)),
-        Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings),
-        Cmd::Suggestions { action: None, .. } if menus() => menu(home, menu::Tab::Suggestions),
+        Cmd::Settings { name: None, .. } if menus() => menu(home, menu::Tab::Settings, false),
+        Cmd::Suggestions { action: None, .. } if menus() => menu(home, menu::Tab::Suggestions, false),
         Cmd::Settings { name: None, .. } => {
             show_settings(home);
             Ok(0)
@@ -630,7 +653,10 @@ fn run(home: &Home, cmd: Cmd) -> Done {
             _ if model.is_some() || key_env.is_some() || allow_remote => oops("--model, --key-env and --allow-remote are for:  foreshell settings ai"),
             _ => change_settings(home, &name, &value),
         },
-        Cmd::Suggestions { action, args, count, n } => suggestions(home, action.unwrap_or(LinkDo::List), &args, count, n),
+        Cmd::Update { version } => update::run(home, version.as_deref()),
+        Cmd::Teach { args } if args.is_empty() && menus() => menu(home, menu::Tab::Suggestions, true),
+        Cmd::Teach { args } => suggestions(home, LinkDo::Add, &args, 0),
+        Cmd::Suggestions { action, args, n } => suggestions(home, action.unwrap_or(LinkDo::List), &args, n),
         Cmd::Stats { n, json } => show_stats(home, n, json),
         Cmd::Predict { buffer, after, cwd, k } => {
             let cwd = cwd.or_else(|| std::env::current_dir().ok().map(|d| d.to_string_lossy().into_owned()));
@@ -674,7 +700,7 @@ fn moved(args: &[&str]) -> Option<String> {
         ["llm", ..] => to("settings ai"),
         ["config", ..] => to("settings"),
         ["connections" | "conn", "hide", rest @ ..] => to(&format!("suggestions remove {}", if rest.is_empty() { "'git add ...' 'git push'".into() } else { words(rest) })),
-        ["connections" | "conn", "set", ..] => to("suggestions add 'git add ...' 'git push' --count 40"),
+        ["connections" | "conn", "set", ..] => to("suggestions prefer 'git add ...' 'git push'"),
         _ => None,
     }
 }
@@ -727,6 +753,6 @@ mod tests {
     #[test]
     fn the_help_has_what_people_need_and_no_more() {
         let shown: Vec<_> = Cli::command().get_subcommands().filter(|c| !c.is_hide_set()).map(|c| c.get_name().to_owned()).collect();
-        assert_eq!(shown, ["install", "uninstall", "settings", "suggestions", "stats", "predict", "forget"]);
+        assert_eq!(shown, ["install", "uninstall", "settings", "update", "teach", "suggestions", "stats", "predict", "forget"]);
     }
 }

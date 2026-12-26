@@ -9,3 +9,4 @@ kubectl get pods|kubectl logs -f |kubectl describe pod |kubectl apply -f |kubect
 brew install |brew update|brew upgrade|brew search |brew list|brew services list|sudo apt update|sudo apt install |systemctl status 
 cargo build|cargo run|cargo test|cargo check|go build|go run .|go test ./...|go mod tidy|make|make test|make build
 gh pr create|gh pr list|gh pr view --web|gh pr checkout |gh repo clone |gh auth login|vim |nano |tmux |tmux attach|ollama list|ollama run |jq .
+foreshell|foreshell stats|foreshell suggestions|foreshell teach|foreshell settings|foreshell predict --after |foreshell update|foreshell --version|foreshell suggestions list

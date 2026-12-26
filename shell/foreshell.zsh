@@ -301,6 +301,10 @@ _fs_line_init() {
   _fs_sugg= _fs_opts=() _fs_sel=0 _fs_hide=0 _fs_off=0 _fs_flame=() _fs_burning=0 _fs_flicked= _fs_last_buf=$BUFFER
   (( ++_fs_flick ))
   _fs_request
+  if [[ -n $_fs_fd && -z $BUFFER ]]; then
+    _fs_enc "$PWD"
+    _fs_send "W$_fs_US$_fs_sid$_fs_US$REPLY"
+  fi
 }
 
 _fs_pre_redraw() {

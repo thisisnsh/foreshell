@@ -92,7 +92,11 @@ _fs_prompt() {
   local b d
   _fs_enc "$PWD"; d=$REPLY
   _fs_req=$((_fs_req + 1))
-  msgs+=("p$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US")
+  if (( BASH_VERSINFO[0] >= 4 )); then
+    msgs+=("B$_fs_US$_fs_sid$_fs_US$d")  # prepare for → without ranking the empty line
+  else
+    msgs+=("p$_fs_US$_fs_sid$_fs_US$_fs_req$_fs_US$d$_fs_US")
+  fi
   _fs_next=""
   _fs_last=""
   _fs_opts=()

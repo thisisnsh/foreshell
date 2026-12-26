@@ -108,6 +108,7 @@ struct Opt {
     kind: String,
     id: Option<i64>,
     count: i64,
+    preferred: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -255,6 +256,7 @@ impl App {
             kind: text(&o["kind"]),
             id: o["id"].as_i64(),
             count: o["count"].as_i64().unwrap_or(0),
+            preferred: o["preferred"] == true,
         };
         let mut new: Vec<Group> = groups
             .iter()
@@ -377,22 +379,19 @@ impl App {
         self.build();
     }
 
-    /// Up or down by about a tenth, so that it doesn't take forever.
-    fn recount(&mut self, up: bool) {
+    pub fn teach(&mut self) {
+        self.link_form("Teach a suggestion", None, "", "");
+    }
+
+    fn prefer(&mut self) {
         let Some(o) = self.selected().cloned() else { return };
-        let step = (o.count / 10).max(1);
-        let new = (o.count + if up { step } else { -step }).clamp(1, links::MOST);
-        self.last = None;
-        if new == o.count && o.kind == "yours" {
-            return;
-        }
-        match Links::open(&self.home.links()).put(&json!(o.when), &json!(o.then), &json!(new), o.id) {
+        let then = (!o.preferred).then_some(o.then.as_str());
+        match Links::open(&self.home.links()).prefer(&o.when, then) {
             Err(e) => self.note = Note::Bad(e.0),
-            Ok(x) => {
-                let (i, n) = (self.open.unwrap_or(0), self.opt);
-                let o = &mut self.groups[i].options[n];
-                (o.count, o.id, o.kind) = (new, Some(x.id), "yours".into());
-                self.moved = true;
+            Ok(()) => {
+                self.last = None;
+                self.build();
+                self.note = Note::Good(if o.preferred { "Automatic ranking restored" } else { "Preferred when it fits" }.into());
             }
         }
     }
@@ -447,8 +446,7 @@ impl App {
         let v: Vec<String> = f.fields.iter().map(Field::get).collect();
         match f.what {
             What::Link(id) => {
-                let count = v[2].parse::<f64>().map_or(Value::Null, |n| json!(n));
-                match Links::open(&self.home.links()).put(&json!(v[0]), &json!(v[1]), &count, id) {
+                match Links::open(&self.home.links()).teach(&v[0], &v[1], id) {
                     Err(e) => self.note = Note::Bad(e.0),
                     Ok(x) => {
                         self.note = Note::Good(format!("Saved  {}  →  {}", x.when, x.then));
@@ -511,11 +509,10 @@ impl App {
         }
     }
 
-    fn link_form(&mut self, title: &'static str, id: Option<i64>, when: &str, then: &str, count: i64) {
+    fn link_form(&mut self, title: &'static str, id: Option<i64>, when: &str, then: &str) {
         let fields = vec![
             Field::new("After I run", "mkdir {a}", when),
             Field::new("Suggest", "cd {a}", then),
-            Field::new("Count", "how many uses it counts as", &count.to_string()),
             Field::new("Example", "mkdir photos, to see what it would suggest", ""),
         ];
         let on = if when.is_empty() { 0 } else { 1 };
@@ -673,7 +670,7 @@ impl App {
             Key::Enter | Key::Right => match lines[self.sel] {
                 Line::New => {
                     let when = self.search.get();
-                    self.link_form("New suggestion", None, &when, "", links::DEFAULT_COUNT);
+                    self.link_form("New suggestion", None, &when, "");
                 }
                 Line::Try => {
                     let fields = vec![Field::new("After I run", "git add README.md", ""), Field::new("And have typed", "nothing yet", "")];
@@ -702,16 +699,19 @@ impl App {
             Key::Down => self.opt = (self.opt + 1).min(last),
             Key::Home | Key::PageUp => self.opt = 0,
             Key::End | Key::PageDown => self.opt = last,
-            Key::Left => self.recount(false),
-            Key::Right if self.opt < add => self.recount(true),
+            Key::Enter if self.opt < add => self.prefer(),
+            Key::Char('+') => {
+                let when = self.groups[i].when.clone();
+                self.link_form("Another suggestion", None, &when, "");
+            }
             Key::Back | Key::Delete => self.remove(),
             Key::Char('u') => self.undo(),
             Key::Enter | Key::Right if self.opt > add => self.view = View::RemoveAll(i),
-            Key::Enter | Key::Right => match self.selected().cloned() {
-                Some(o) => self.link_form("Change suggestion", o.id, &o.when, &o.then, o.count),
+            Key::Enter | Key::Char('e') => match self.selected().cloned() {
+                Some(o) => self.link_form("Change suggestion", o.id, &o.when, &o.then),
                 None => {
                     let when = self.groups[i].options.first().map_or(self.groups[i].when.clone(), |o| o.when.clone());
-                    self.link_form("Another suggestion", None, &when, "", links::DEFAULT_COUNT);
+                    self.link_form("Another suggestion", None, &when, "");
                 }
             },
             _ => {}
@@ -838,7 +838,7 @@ impl App {
                         out.extend([String::new(), paint("2", section)]);
                     }
                     // The top one. In a search, the one that was found.
-                    let top = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().rev().max_by_key(|o| o.count));
+                    let top = self.hit(g).map(|i| &g.options[i]).or(g.options.iter().rev().max_by_key(|o| (o.preferred, o.count)));
                     let then = fit(top.map_or("", |o| &o.then), w.saturating_sub(left + 7));
                     format!("{}  {}  {then}", pad(&g.when, left), if on { "→".into() } else { paint("2", "→") })
                 }
@@ -855,25 +855,26 @@ impl App {
 
     /// Everything that can follow one command.
     fn draw_group(&self, g: &Group, w: usize) -> (Vec<String>, usize, &'static str) {
-        let mut out = vec![format!("After  {}", paint("1", &fit(&g.when, w - 7))), paint("2", &fit("how often you ran each one after it. The highest that fits what you type goes first", w)), String::new()];
-        let left = g.options.iter().map(|o| util::len(&o.then)).max().unwrap_or(0).max(20).min(w.saturating_sub(12).max(10));
+        let mut out = vec![format!("After  {}", paint("1", &fit(&g.when, w - 7))), paint("2", &fit("Relative scores change with use. ★ comes first when it fits.", w)), String::new()];
+        let left = g.options.iter().map(|o| util::len(&o.then)).max().unwrap_or(0).max(20).min(w.saturating_sub(18).max(10));
         for (n, o) in g.options.iter().enumerate() {
             let on = n == self.opt;
-            let row = fit(&format!("{} {}  {:>4}×", if on { "›" } else { " " }, pad(&o.then, left), o.count), w);
+            let row = fit(&format!("{} {} {}  score {:>4}", if on { "›" } else { " " }, if o.preferred { "★" } else { " " }, pad(&o.then, left), o.count), w);
             out.push(if on { paint("1", &row) } else { row });
         }
         for (n, text) in ["+ Another suggestion", "- Remove all of these"].iter().enumerate().take(1 + !g.options.is_empty() as usize) {
             out.push(if self.opt == g.options.len() + n { paint("1", &format!("› {text}")) } else { format!("  {text}") });
         }
         let about: String = self.selected().map_or(String::new(), |o| match o.kind.as_str() {
-            "yours" => "You set this count, so it stays",
-            "learned" => "Learned from what you run. Old uses count less. A count you set stays",
+            "yours" => "One of your suggestions",
+            "learned" => "Learned from what you run. Older uses count less.",
             _ => "A common one, until you have habits of your own",
         }.into());
         out.extend([String::new(), paint("2", &fit(&about, w))]);
         let keys = match self.selected() {
             None => "↑↓ move   enter choose   esc back",
-            Some(_) => "↑↓ move   ←→ count   backspace remove   enter edit   esc back",
+            Some(o) if o.preferred => "↑↓ move   enter unprefer   + teach   e edit   backspace remove   esc back",
+            Some(_) => "↑↓ move   enter prefer   + teach   e edit   backspace remove   esc back",
         };
         (out, 3 + self.opt, keys)
     }
@@ -893,8 +894,8 @@ impl App {
                 if !v[0].is_empty() && !v[1].is_empty() {
                     out.push(match links::validate(&json!(v[0]), &json!(v[1]), &json!(1)) {
                         Err(e) => paint("31", &fit(&e.0, w)),
-                        Ok(_) if v[3].is_empty() => String::new(),
-                        Ok((when, then, _)) => match links::suggest(&when, &then, &v[3], &mut || Some("Updated readme".into())) {
+                        Ok(_) if v[2].is_empty() => String::new(),
+                        Ok((when, then, _)) => match links::suggest(&when, &then, &v[2], &mut || Some("Updated readme".into())) {
                             Some(s) => format!("Suggests  {}", paint("1", &fit(&s, w.saturating_sub(10)))),
                             None => "The example doesn't match, so nothing is suggested".into(),
                         },
@@ -1137,30 +1138,20 @@ mod tests {
         assert!(mine().is_empty() && plain(&a, 100, 40).contains("{b} is used"));
         press(&mut a, &[Key::Clear]);
         write(&mut a, "ls {a}");
-        press(&mut a, &[Key::Down, Key::Down]);
+        press(&mut a, &[Key::Down]);
         write(&mut a, "mkdir q");
         assert!(plain(&a, 100, 40).contains("Suggests  ls q"));
-        press(&mut a, &[Key::Up, Key::Clear]);
-        write(&mut a, "x");
         press(&mut a, &[Key::Enter]);
-        assert!(plain(&a, 100, 40).contains("1 to 1000"));
-        press(&mut a, &[Key::Back]);
-        write(&mut a, "50");
+        assert_eq!(a.selected().unwrap().then, "ls {a}");
+        assert!(plain(&a, 100, 40).contains("score"));
+        press(&mut a, &[Key::Right, Key::Left, Key::Enter]);
+        assert!(mine()[0].preferred && a.selected().unwrap().preferred);
         press(&mut a, &[Key::Enter]);
-        assert_eq!((mine()[0].then.as_str(), mine()[0].count), ("ls {a}", 50));
-        assert_eq!(a.selected().unwrap().then, "ls {a}"); // its command is open, and it's selected
-        assert!(plain(&a, 100, 40).contains("After  mkdir {a}") && plain(&a, 100, 40).contains("50×"));
-        press(&mut a, &[Key::Right, Key::Right]);
-        assert_eq!(mine()[0].count, 60);
-        let place = a.opt;
-        press(&mut a, &[Key::Left; 60]);
-        a.settle();
-        assert!(mine()[0].count == 1 && a.selected().unwrap().then == "ls {a}" && a.opt == place); // nothing jumps
+        assert!(!mine()[0].preferred);
         press(&mut a, &[Key::Back]);
         assert!(mine().is_empty() && a.open.is_some() && !plain(&a, 100, 40).contains("ls {a}  "));
-        // Changing one that was learned makes it yours.
-        press(&mut a, &[Key::Home, Key::Right]);
-        assert_eq!((mine().len(), mine()[0].then.starts_with("cd {"), mine()[0].count), (1, true, 5));
+        press(&mut a, &[Key::Home, Key::Enter]);
+        assert!(mine()[0].preferred && mine()[0].then.starts_with("cd {"));
         press(&mut a, &[Key::End, Key::Up, Key::Enter]); // this line adds another
         assert!(plain(&a, 100, 40).contains("Another suggestion") && matches!(&a.view, View::Form(f) if f.fields[0].get().starts_with("mkdir {") && f.on == 1));
         press(&mut a, &[Key::Esc, Key::Esc]);
@@ -1250,7 +1241,7 @@ mod tests {
         std::fs::write(d.home().links(), "[oops").unwrap();
         let (mut a, _) = app(&d, Tab::Suggestions);
         assert!(plain(&a, 100, 40).contains("suggestions.json"));
-        press(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Right]);
+        press(&mut a, &[Key::Down, Key::Down, Key::Enter, Key::Enter]);
         assert!(plain(&a, 100, 40).contains("Fix the file first"));
         assert_eq!(std::fs::read_to_string(d.home().links()).unwrap(), "[oops");
     }

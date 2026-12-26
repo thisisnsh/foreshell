@@ -133,7 +133,11 @@ pub fn export(home: &Home) -> Result<Value, Problem> {
     }
     Ok(json!({
         "foreshell": 1,
-        "yours": mine.items.iter().map(|x| row(&x.when, &x.then, x.count)).collect::<Vec<_>>(),
+        "yours": mine.items.iter().map(|x| {
+            let mut r = x.json();
+            r.as_object_mut().unwrap().retain(|k, _| k != "ts" && k != "id");
+            r
+        }).collect::<Vec<_>>(),
         "learned": learned,
     }))
 }
@@ -189,13 +193,13 @@ pub fn import(home: &Home, path: &Path) -> Result<Imported, Problem> {
         _ => return Err("That file has no suggestions in it.".into()),
     };
     let mut res = Imported::default();
-    let mut check = |rows: Vec<Value>, own: bool| -> Vec<(String, String, i64)> {
+    let mut check = |rows: Vec<Value>, own: bool| -> Vec<links::Link> {
         let n = rows.len();
         let good: Vec<_> = rows
             .iter()
-            .filter_map(|r| links::validate(&r["when"], &r["then"], &links::count_of(r)).ok())
-            .filter(|x| !(x.0.clone() + &x.1).contains(char::is_control)) // could disguise what it does
-            .filter(|x| own || !providers::is_destructive(&x.1))
+            .filter_map(|r| links::Link::from_row(r).ok())
+            .filter(|x| !(x.when.clone() + &x.then).contains(char::is_control)) // could disguise what it does
+            .filter(|x| own || !providers::is_destructive(&x.then))
             .collect();
         res.skipped += n - good.len();
         good
@@ -208,7 +212,8 @@ pub fn import(home: &Home, path: &Path) -> Result<Imported, Problem> {
     if !learned.is_empty() {
         Links::open(&home.templates()).merge(&learned)?;
     }
-    (res.yours, res.learned) = (yours, learned.len());
+    res.yours = yours.into_iter().map(|x| (x.when, x.then, x.count)).collect();
+    res.learned = learned.len();
     Ok(res)
 }
 
@@ -265,6 +270,19 @@ mod tests {
         assert_eq!(go(&["make one", "make two"], None, false), (1, Some(("s".into(), Some("/w".into())))));
         assert_eq!(go(&["make one", "make two"], Some("two"), false), (0, None)); // it could have been in there
         assert_eq!(go(&["make one", "make two"], None, true), (0, None)); // they never wanted it read
+    }
+
+    #[test]
+    fn preferences_survive_export() {
+        let (a, b) = (Dir::new(), Dir::new());
+        let mut mine = Links::open(&a.home().links());
+        mine.teach("make test", "git status", None).unwrap();
+        mine.prefer("make test", Some("git status")).unwrap();
+        let path = a.path().join("export.json");
+        export_to(&a.home(), &path).unwrap();
+        import(&b.home(), &path).unwrap();
+        let restored = Links::open(&b.home().links());
+        assert!(restored.items[0].preferred && restored.items[0].origin == links::Origin::Taught);
     }
 
     #[test]

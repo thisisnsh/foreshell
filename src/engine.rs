@@ -18,7 +18,6 @@ pub const US: char = '\x1f';
 pub const RS: char = '\x1e';
 const BACK: usize = 3; // commands that decide what's next
 const OPTIONS: usize = 5; // to choose from
-const MOST: usize = 40; // that are worked out
 const AGAIN: Duration = Duration::from_secs(60); // before the AI is asked something it had no answer to
 
 #[derive(Default)]
@@ -27,6 +26,7 @@ struct Session {
     last_rid: String,
     // About the current line, to measure whether we helped.
     first: Option<String>, // the first thing offered
+    visible: Vec<String>,
     sources: Vec<(String, &'static str)>,
     accepts: Vec<(usize, String)>,
     start: String, // the line as we first saw it
@@ -39,6 +39,8 @@ pub struct Context {
     pub before: Vec<String>,
     pub cwd: Option<String>,
     pub buffer: String,
+    exit: Option<i64>,
+    git: Option<msggen::Staged>,
 }
 
 pub struct Cand {
@@ -103,6 +105,7 @@ pub struct Engine {
     pub store: Store,
     st: Mutex<State>,
     worker: Mutex<Option<Arc<Worker>>>,
+    prompts: std::sync::mpsc::SyncSender<(String, String)>,
 }
 
 fn warn<T>(what: &str, r: rusqlite::Result<T>) {
@@ -118,17 +121,30 @@ fn ran(ev: &Event) -> bool {
 
 /// The tree as it is after all of these commands.
 pub fn tree(home: &Home, links: &Links, events: &[Event]) -> Tree {
+    history_tree(home, links, events, &[])
+}
+
+fn history_tree(home: &Home, links: &Links, events: &[Event], usage: &[Usage]) -> Tree {
+    // Reuse the privacy-filtered usage log. Pairwise comparisons stay in memory.
+    let feedback: HashMap<_, _> = usage.iter().rev().take(600).map(|u| (u.ts.to_bits(), u)).collect();
     let mut t = Tree::new(starters::follow_ups(home), links.items.clone(), links.removed.clone());
+    t.here = Some(Here::default());
     let mut tabs: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut exits = HashMap::new();
     for e in events.iter().filter(|e| ran(e) && is_usable(&e.cmd)) {
         let before = tabs.entry(&e.session).or_default();
-        t.learn(before, e.cwd.as_deref(), &e.cmd, e.ts);
+        let exit = exits.insert(&e.session, e.exit).flatten();
+        t.observe(before, e.cwd.as_deref(), &e.cmd, e.ts, exit, e.source == "live");
+        if let Some(u) = feedback.get(&e.ts.to_bits()).filter(|_| e.source == "live") {
+            let prev = before.last().copied();
+            if u.accepted { t.feedback(prev, &e.cmd, 0.15); }
+            if let Some(c) = u.dismissed.as_deref().filter(|c| *c != e.cmd) { t.feedback(prev, c, -1.0); }
+        }
         if before.len() == BACK {
             before.remove(0);
         }
         before.push(&e.cmd);
     }
-    t.here = Some(Here::default());
     t
 }
 
@@ -152,15 +168,26 @@ fn last<'a>(before: impl DoubleEndedIterator<Item = &'a Event>) -> Vec<String> {
 
 impl crate::eval::Guess for Replay {
     fn first(&mut self, before: &[Event], cwd: Option<&str>, typed: &str) -> Option<String> {
+        let exit = before.iter().rev().find(|e| ran(e)).and_then(|e| e.exit);
         let before = last(before.iter().filter(|e| ran(e)));
-        self.0.decide(&Context { before, cwd: cwd.map(str::to_owned), buffer: typed.into() }).top()
+        self.0.decide(&Context { before, cwd: cwd.map(str::to_owned), buffer: typed.into(), exit, git: None }).top()
     }
     fn learn(&mut self, before: &[Event], ev: &Event) {
         if ran(ev) {
+            let exit = before.iter().rev().find(|e| ran(e)).and_then(|e| e.exit);
             let before = last(before.iter().filter(|e| ran(e)));
-            self.0.tree.learn(&refs(&before), ev.cwd.as_deref(), &ev.cmd, ev.ts);
+            self.0.tree.observe(&refs(&before), ev.cwd.as_deref(), &ev.cmd, ev.ts, exit, ev.source == "live");
         }
     }
+}
+
+/// Never wait on a Git subprocess with the shared engine locked.
+fn git_for(cwd: &str, buffer: &str) -> Option<msggen::Staged> {
+    if cwd.is_empty() || !("git ".starts_with(buffer) || buffer.starts_with("git ")) { return None; }
+    msggen::cached(cwd).or_else(|| {
+        ["git commit", "git switch ", "git checkout ", "git merge "].iter()
+            .any(|s| s.starts_with(buffer) || buffer.starts_with(s)).then(|| msggen::staged(cwd))
+    })
 }
 
 fn refs(v: &[String]) -> Vec<&str> {
@@ -175,7 +202,8 @@ impl State {
     fn learn(&mut self, ev: &Event) {
         if ran(ev) {
             let before = last(self.session(&ev.session).history.iter());
-            self.tree.learn(&refs(&before), ev.cwd.as_deref(), &ev.cmd, ev.ts);
+            let exit = self.session(&ev.session).history.back().and_then(|e| e.exit);
+            self.tree.observe(&refs(&before), ev.cwd.as_deref(), &ev.cmd, ev.ts, exit, ev.source == "live");
         }
         self.remember(ev);
     }
@@ -201,11 +229,14 @@ impl State {
         let lower = self.tree.lower();
         let mut from_files: Option<Option<String>> = None;
         let mut staged: Option<Option<String>> = None;
-        let found = self.tree.rank(&refs(&ctx.before), cwd, buf);
+        let mut signals = ctx.git.as_ref().map(|s| s.signals).unwrap_or_default();
+        signals.exit = ctx.exit;
+        let branches = ctx.git.as_ref().map_or(&[][..], |s| s.branches.as_slice());
+        let found = self.tree.with_branches(&refs(&ctx.before), cwd, buf, signals, branches);
         let yours = found.first().and_then(|f| f.yours);
         let (mut cands, mut ask): (Vec<Cand>, Option<Ask>) = (vec![], None);
         let fits = |c: &str| c.starts_with(buf) && c != buf && is_usable(c);
-        for f in found.into_iter().take(MOST) {
+        for f in found {
             let source = match f.step {
                 _ if f.yours.is_some() => "yours",
                 Step::Rest if f.runs == 0 => "common",
@@ -217,10 +248,10 @@ impl State {
                 let mut source = source;
                 let text = match links::writer(&form.then) {
                     None => Some(String::new()), // it's all the person's words
-                    Some(Writer::Files) => from_files.get_or_insert_with(|| msggen::commit_message(cwd, prev, lower)).clone(),
+                    Some(Writer::Files) => from_files.get_or_insert_with(|| msggen::commit_message(ctx.git.as_ref(), prev, lower)).clone(),
                     Some(Writer::Ai(how)) => {
                         source = "ai";
-                        let id = staged.get_or_insert_with(|| cwd.and_then(msggen::staged_id)).clone();
+                        let id = staged.get_or_insert_with(|| ctx.git.as_ref().and_then(msggen::Staged::id)).clone();
                         let (Some(id), Some(cwd), Some(command)) = (id, cwd, form.fill(prev, "____")) else { continue };
                         let key = [cwd, &command, how, &id].join("\0");
                         match self.written.get(&key) {
@@ -248,7 +279,7 @@ impl State {
                 }
             }
         }
-        if cands.is_empty() && !buf.is_empty() {
+        if cands.is_empty() && !buf.is_empty() && !self.tree.here.as_ref().is_some_and(Here::needs_checks) {
             let more = starters::programs(buf).into_iter().filter(|c| !providers::is_destructive(c));
             cands.extend(more.map(|cmd| Cand { cmd, source: "program", step: Step::Rest, share: 0.0 }));
         }
@@ -264,6 +295,7 @@ impl State {
         if st.first.is_none() && !buffer.is_empty() {
             st.first = top.map(str::to_owned);
         }
+        st.visible = cands.iter().take(OPTIONS).map(|c| c.cmd.clone()).collect();
         for c in cands.iter().take(OPTIONS).rev() {
             st.sources.retain(|s| s.0 != c.cmd);
             st.sources.push((c.cmd.clone(), c.source));
@@ -289,7 +321,7 @@ impl Engine {
         let events = store.all()?;
         let links = Links::open(&home.links());
         let start = ai && cfg.llm.enabled && providers::agreed(&cfg.llm);
-        let mut tree = tree(&home, &links, &events);
+        let mut tree = history_tree(&home, &links, &events, &store.usage()?);
         tree.ai = start;
         let mut st = State { tree, sessions: HashMap::new(), links, written: HashMap::new() };
         for e in events.iter().rev().take(2000).rev() {
@@ -298,7 +330,18 @@ impl Engine {
         if ai {
             log(&format!("loaded {} commands in {:.2}s", events.len(), t.elapsed().as_secs_f64()));
         }
-        let eng = Arc::new(Engine { home, cfg, store, st: Mutex::new(st), worker: Mutex::new(None) });
+        let (prompts, rx) = std::sync::mpsc::sync_channel(8);
+        let eng = Arc::new(Engine { home, cfg, store, st: Mutex::new(st), worker: Mutex::new(None), prompts });
+        if ai {
+            // One bounded worker for all tabs. Idle work never queues behind typing.
+            let engine = Arc::downgrade(&eng);
+            std::thread::spawn(move || {
+                for (sid, cwd) in rx {
+                    let Some(e) = engine.upgrade() else { break };
+                    e.prepare(&sid, &cwd);
+                }
+            });
+        }
         if start {
             let w = Arc::new(Worker::default());
             *lock(&eng.worker) = Some(w.clone());
@@ -329,7 +372,7 @@ impl Engine {
                 match self.store.all() {
                     Ok(events) => {
                         let ai = st.tree.ai;
-                        st.tree = tree(&self.home, &st.links, &events);
+                        st.tree = history_tree(&self.home, &st.links, &events, &self.store.usage().unwrap_or_default());
                         st.tree.ai = ai;
                     }
                     Err(e) => log(&format!("could not read the history: {e}")),
@@ -357,15 +400,35 @@ impl Engine {
         msggen::forget_staged();
         let mut st = self.state();
         let s = st.session(sid);
+        let visible = std::mem::take(&mut s.visible);
+        let previous = s.history.back().map(|e| e.cmd.clone());
         let (shown, sources, accepts) = (s.first.take(), std::mem::take(&mut s.sources), std::mem::take(&mut s.accepts));
         let (start, dismissed) = (std::mem::take(&mut s.start), s.dismissed.take());
         for ev in &evs {
             st.learn(ev);
         }
+        if let [ev] = evs.as_slice() {
+            if ran(ev) {
+                let kept = accepts.iter().any(|(_, c)| c == &ev.cmd);
+                let prev = previous.as_deref();
+                if kept {
+                    let other = visible.first().filter(|c| **c != ev.cmd && visible.contains(&ev.cmd));
+                    if let Some(loser) = other { st.tree.feedback(prev, loser, -0.5); }
+                    st.tree.feedback(prev, &ev.cmd, if other.is_some() { 0.75 } else { 0.15 });
+                }
+                if !kept && accepts.iter().any(|(_, c)| ev.cmd.starts_with(c)) {
+                    // An accepted prefix followed by an edit reinforces the final arguments.
+                    st.tree.feedback(prev, &ev.cmd, 0.1);
+                }
+                if let Some(c) = dismissed.as_deref().filter(|c| *c != ev.cmd) {
+                    st.tree.feedback(prev, c, -1.0);
+                }
+            }
+        }
         // A commit is probably next, so have its message ready.
-        if let Some(ev) = evs.last().filter(|e| sp::head(&e.cmd) == "git add") {
+        if let Some(ev) = evs.last().filter(|e| e.exit == Some(0) && sp::head(&e.cmd) == "git add") {
             let before = last(st.session(sid).history.iter());
-            self.write(Job { to: None, sid: sid.into(), ctx: Context { before, cwd: ev.cwd.clone(), buffer: "git commit -m".into() } });
+            self.write(Job { to: None, sid: sid.into(), ctx: Context { before, cwd: ev.cwd.clone(), buffer: "git commit -m".into(), exit: ev.exit, git: None } });
         }
         drop(st);
         let Some(ev) = evs.last() else { return }; // secret, or private (leading space): never stored
@@ -424,13 +487,57 @@ impl Engine {
         }
     }
 
+    /// Run file probes outside the lock on a cache miss. A concurrent command may
+    /// change the candidates, so score the current tree again after merging.
+    fn checked<'a>(&'a self, mut st: MutexGuard<'a, State>, ctx: &Context) -> (MutexGuard<'a, State>, Decision) {
+        if let Some(h) = &mut st.tree.here { h.defer(); }
+        let d = st.decide(ctx);
+        let checks = st.tree.here.as_mut().and_then(Here::take_checks);
+        let Some(checks) = checks else { return (st, d) };
+        drop(st);
+        let results = checks.resolve(ctx.cwd.as_deref().unwrap_or_default());
+        let mut st = self.state();
+        if let Some(h) = &mut st.tree.here { h.merge(results); }
+        let d = st.decide(ctx);
+        (st, d)
+    }
+
+    pub fn prompt(&self, sid: &str, cwd: &str) {
+        let _ = self.prompts.try_send((sid.to_owned(), cwd.to_owned()));
+    }
+
+    fn prepare(&self, sid: &str, cwd: &str) {
+        let (before, exit, initials) = {
+            let Ok(mut st) = self.st.try_lock() else { return };
+            let s = st.session(sid);
+            let before = last(s.history.iter());
+            let exit = s.history.back().and_then(|e| e.exit);
+            let initials = st.tree.initials(before.last().map_or("", String::as_str));
+            (before, exit, initials)
+        };
+        for initial in initials {
+            let git = (initial == "g").then(|| msggen::staged(cwd));
+            let Ok(mut st) = self.st.try_lock() else { return };
+            if last(st.session(sid).history.iter()) != before { return; }
+            let ctx = Context { before: before.clone(), cwd: Some(cwd.into()), buffer: initial, exit, git };
+            drop(self.checked(st, &ctx));
+        }
+    }
+
     // ------------------------------------------------------------- predict
     pub fn predict(&self, sid: &str, rid: &str, cwd: &str, buffer: &str) -> (Decision, Context) {
+        // A short prefix may be any command starting with g. Use the prompt
+        // worker's snapshot if available, but never wait for Git on that key.
+        let git = if !buffer.is_empty() && "git ".starts_with(buffer) {
+            msggen::cached(cwd)
+        } else {
+            git_for(cwd, buffer)
+        };
         let mut st = self.state();
         let s = st.session(sid);
         s.last_rid = rid.into();
-        let ctx = Context { before: last(s.history.iter()), cwd: Some(cwd.to_owned()).filter(|c| !c.is_empty()), buffer: buffer.into() };
-        let d = st.decide(&ctx);
+        let ctx = Context { before: last(s.history.iter()), cwd: Some(cwd.to_owned()).filter(|c| !c.is_empty()), buffer: buffer.into(), exit: s.history.back().and_then(|e| e.exit), git };
+        let (mut st, d) = self.checked(st, &ctx);
         st.offered(sid, buffer, d.top().as_deref(), &d.cands);
         (d, ctx)
     }
@@ -444,7 +551,7 @@ impl Engine {
         }
         to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref()));
         if d.ask.is_some() && !buffer.is_empty() {
-            self.write(Job { to: Some((to.clone(), rid.into())).filter(|_| kind == "P"), sid: sid.into(), ctx });
+            self.write(Job { to: (kind == "P").then(|| (to.clone(), rid.into())), sid: sid.into(), ctx });
         }
     }
 
@@ -471,6 +578,7 @@ impl Engine {
 
     /// The answer, and what the AI still has to write for it.
     fn look(&self, q: &Value) -> (Value, Option<Job>) {
+        let git = git_for(q["cwd"].as_str().unwrap_or_default(), q["buffer"].as_str().unwrap_or_default());
         let mut guard = self.state();
         let st = &mut *guard;
         if q["suggestions"] == true {
@@ -479,8 +587,10 @@ impl Engine {
         let known = q["sid"].as_str().and_then(|s| st.sessions.get(s)).map(|s| last(s.history.iter()));
         let before = known.unwrap_or_else(|| q["history"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect());
         let before = before[before.len().saturating_sub(BACK)..].to_vec();
-        let ctx = Context { before, cwd: q["cwd"].as_str().map(str::to_owned), buffer: q["buffer"].as_str().unwrap_or("").to_owned() };
-        let d = st.decide(&ctx);
+        let exit = q["sid"].as_str().and_then(|id| st.sessions.get(id)?.history.back()?.exit);
+        let ctx = Context { before, exit, git, cwd: q["cwd"].as_str().map(str::to_owned), buffer: q["buffer"].as_str().unwrap_or("").to_owned() };
+        let (guard, d) = self.checked(guard, &ctx);
+        drop(guard);
         let cands: Vec<_> = d.cands.iter().take(q["k"].as_u64().unwrap_or(5) as usize).map(|c| {
             json!({"cmd": c.cmd, "share": (c.share * 100.0).round() as i64, "source": c.source, "why": c.step.words()})
         }).collect();
@@ -561,7 +671,8 @@ impl Worker {
         j.0.remove(0)
     }
 
-    fn handle(eng: &Engine, model: &mut Provider, job: Job) -> Result<(), links::Problem> {
+    fn handle(eng: &Engine, model: &mut Provider, mut job: Job) -> Result<(), links::Problem> {
+        job.ctx.git = job.ctx.cwd.as_deref().map(msggen::staged);
         for round in 0..OPTIONS {
             let mut st = eng.state();
             if let Some((shell, rid)) = &job.to {
@@ -569,7 +680,10 @@ impl Worker {
                     return Ok(()); // something else was typed already
                 }
             }
-            let d = st.decide(&job.ctx);
+            let (mut st, d) = eng.checked(st, &job.ctx);
+            if let Some((_, rid)) = &job.to {
+                if st.session(&job.sid).last_rid != *rid { return Ok(()); }
+            }
             if let (Some((shell, rid)), true) = (&job.to, round > 0 || d.ask.is_none()) {
                 let top = d.top();
                 st.offered(&job.sid, &job.ctx.buffer, top.as_deref(), &d.cands);

@@ -31,7 +31,9 @@
 cd foreshell
 git checkout "$(git describe --tags --abbrev=0)"
 ./try.sh zsh</pre><button type="button">Copy</button></div><p>Use <code>./try.sh bash</code> to try it in bash. The <code>git checkout</code> line picks the latest release. Without it you get the newest source code, which might not be stable.</p></section>
-<section id="install-update"><h2>Update</h2><p>Run the install command again, or with Homebrew:</p>
+<section id="install-update"><h2>Update</h2><div class="code"><pre>foreshell update</pre><button type="button">Copy</button></div>
+<p>From version 0.4.0, this gets the latest release using your original installation method. To pick a version, run <code>foreshell update 0.2.0</code>. Open a new tab afterward.</p>
+<p>On 0.3.0 or earlier, including after a downgrade, run the install command again. For the regular Homebrew formula, use</p>
 <div class="code"><pre>brew upgrade thisisnsh/foreshell/foreshell</pre><button type="button">Copy</button></div><p>What it has learned and your settings are kept.</p></section>
 <section id="install-version"><h2>Choose or go back to a version</h2><p>The install command always gives you the latest release. If an update went wrong, or you want a certain version, name it. Your settings and what it has learned are kept.</p>
 <div class="code"><pre>curl -fsSL https://foreshell.dev/install.sh | FORESHELL_VERSION=0.2.0 sh</pre><button type="button">Copy</button></div>

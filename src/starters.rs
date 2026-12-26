@@ -51,7 +51,7 @@ const BUILTIN: [&str; 11] = ["cd", "ls", "pwd", "clear", "history", "export", "s
 
 fn installed(program: &str) -> bool {
     static SEEN: LazyLock<Mutex<HashMap<String, bool>>> = LazyLock::new(Default::default);
-    if BUILTIN.contains(&program) || program.starts_with(['.', '~', '/']) {
+    if program == "foreshell" || BUILTIN.contains(&program) || program.starts_with(['.', '~', '/']) {
         return true;
     }
     let mut seen = util::lock(&SEEN);

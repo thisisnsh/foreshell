@@ -120,3 +120,10 @@
 75 | ollama pull {model} | ollama run {model}
 15 | cd ... | ls
 15 | ls | cd ..
+75 | foreshell teach {when} {then} | foreshell predict --after {when}
+70 | foreshell suggestions add {when} {then} | foreshell predict --after {when}
+70 | foreshell suggestions prefer {when} {then} | foreshell predict --after {when}
+60 | foreshell stats | foreshell suggestions
+70 | foreshell update ... | foreshell --version
+60 | foreshell settings ai ... | foreshell
+60 | foreshell predict --after {when} | foreshell suggestions

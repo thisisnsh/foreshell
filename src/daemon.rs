@@ -9,6 +9,8 @@
 //!     w ...                              the same as p, from tabs opened before 0.3
 //!     A <sid> <typed length> <text>      a suggestion, or part of it, was accepted
 //!     D <sid> <text>                     a suggestion was dismissed (zsh)
+//!     B <sid> <cwd>                      bash prompt, acknowledge and prepare
+//!     W <sid> <cwd>                      prepare likely initials for the new prompt
 //!     C                                  how to behave: "C <key that dismisses> <flicker>" (zsh)
 //!     F <token> <step>                   time the next frame of the flicker: "F <token> <step + 1>
 //!                                        <strength>" when it's due, nothing when it's off (zsh)
@@ -59,6 +61,11 @@ fn handle(eng: &Engine, stream: UnixStream) {
                 if kind != "P" {
                     return;
                 }
+            }
+            ("W", 3..) => eng.prompt(&f[1], &rest(2)),
+            ("B", 3..) => {
+                eng.prompt(&f[1], &rest(2));
+                return shell.send(&["S".into(), "0".into(), "".into(), "".into()]);
             }
             ("C", _) => shell.send(&["C".into(), eng.cfg.dismiss.clone(), if eng.cfg.flicker { "always" } else { "off" }.into()]),
             ("F", 3..) if eng.cfg.flicker => {

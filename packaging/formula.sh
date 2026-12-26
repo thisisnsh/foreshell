@@ -53,6 +53,7 @@ $OTHER
   test do
     assert_match version.to_s, shell_output("#{bin}/foreshell --version")
     ENV["FORESHELL_HOME"] = testpath/"fs"
+    mkdir "photos"
     assert_match "cd photos", shell_output("#{bin}/foreshell predict --after 'mkdir photos'")
   end
 end

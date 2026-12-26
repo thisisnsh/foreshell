@@ -67,7 +67,9 @@ build() { # CHECKOUT
 }
 
 main() {
+  UPDATE=no
   case "${1:-}" in
+    --update) UPDATE=yes ;;
     "") ;;
     --mlx|--llm) die "the trainable model needed Python and was removed. Other models: foreshell settings ai" ;;
     *) sed -n '2,14p' "$0" 2>/dev/null || true; exit 0 ;;
@@ -81,15 +83,24 @@ main() {
   if [ -n "$HERE" ] && [ -z "${FORESHELL_URL:-}${FORESHELL_VERSION:-}" ] && grep -q '^name = "foreshell"' "$HERE/Cargo.toml" 2>/dev/null
   then build "$HERE"; else download; fi
 
+  if [ "$UPDATE" = yes ]; then
+    actual=$("$NEW/foreshell" --version) || die "the downloaded program could not run"
+    [ -z "${FORESHELL_VERSION:-}" ] || [ "$actual" = "foreshell $FORESHELL_VERSION" ] || die "unexpected version: $actual"
+  fi
   HOMEDIR=${FORESHELL_HOME:-$HOME/.foreshell}
   BIN=$HOMEDIR/bin
   (umask 077 && mkdir -p "$BIN")
-  for f in foreshell foreshell-apple; do
+  for f in foreshell-apple foreshell; do
     [ -f "$NEW/$f" ] || continue
     # Move it into place in one step: a running program can't be written over.
-    cp "$NEW/$f" "$BIN/.$f.new" && chmod 755 "$BIN/.$f.new" && mv -f "$BIN/.$f.new" "$BIN/$f"
+    tmpfile=$(mktemp "$BIN/.$f.XXXXXX")
+    cp "$NEW/$f" "$tmpfile"
+    chmod 755 "$tmpfile"
+    mv -f "$tmpfile" "$BIN/$f"
   done
   "$BIN/foreshell" --version >/dev/null || die "the program doesn't run on this machine"
+
+  if [ "$UPDATE" = yes ]; then return 0; fi
 
   # Up to 0.1, foreshell was a Python program.
   LINK=$HOME/.local/bin/foreshell

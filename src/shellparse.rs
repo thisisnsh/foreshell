@@ -12,7 +12,7 @@ const SUBCOMMAND_TOOLS: &str = " git docker docker-compose podman kubectl helm n
     wrangler flutter dart pod fastlane heroku vercel netlify supabase mix rails \
     bundle rake dotnet mvn gradle ./gradlew nx turbo apt apt-get dnf yum pacman \
     port nix ollama tmux jj hg svn ansible vagrant minikube kind k9s cmake \
-    xcodebuild security defaults diskutil ";
+    xcodebuild security defaults diskutil foreshell ";
 const PREFIX_WORDS: [&str; 8] = ["sudo", "time", "nohup", "command", "builtin", "exec", "noglob", "env"];
 const VALUE_FLAGS: [&str; 9] = ["-C", "-c", "--git-dir", "--work-tree", "-f", "--file", "-n", "--namespace", "--context"];
 const MSG_FLAGS: [&str; 5] = ["-m", "--message", "-am", "-sm", "-asm"];

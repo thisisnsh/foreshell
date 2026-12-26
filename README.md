@@ -19,8 +19,7 @@ Website: [foreshell.dev](https://foreshell.dev)
   command you run, in every tab. What you do in a folder counts more there.
 * **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
   `←` to dismiss them all. In bash, press `→` again.
-* **Takes your corrections.** Add your own suggestions, change how much one counts, or
-  delete the ones you don't want.
+* **Takes your corrections.** Teach it a follow-up, pick a favorite, or remove a suggestion.
 * **Writes your commit messages.** Apple's AI or yours reads what you staged and says what changed. AI never
   picks commands, and it's optional.
 * **Never runs anything.** Nothing runs until you accept it and press Enter.
@@ -90,7 +89,12 @@ git checkout "$(git describe --tags --abbrev=0)"     # the latest release
 > aren't ready yet, and this README describes `main`. The commands above and the
 > [releases](https://github.com/thisisnsh/foreshell/releases) are stable.
 
-**Update** by running the install command again, or with `brew upgrade thisisnsh/foreshell/foreshell`.
+**Update** with `foreshell update`. To install a particular release, run `foreshell update 0.2.0`.
+The command uses the original installation method, keeps your data and restarts the background process.
+Open a new tab to load the updated keys.
+
+The update command arrived in 0.4.0. On 0.3.0 or earlier, including after a downgrade, run the install
+command again or use `brew upgrade thisisnsh/foreshell/foreshell` for the unversioned Homebrew formula.
 
 **Choose a version**, or go back to one if an update went wrong. Your settings and what it learned are kept.
 The versions are on the [releases page](https://github.com/thisisnsh/foreshell/releases).
@@ -141,8 +145,11 @@ common ones and your shell history, and you can add your own.
 ```sh
 foreshell suggestions                                      # see and change them in a menu
 foreshell suggestions list                                 # or print them
-foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50
-foreshell suggestions add 'cp {from} {to}' 'diff {from} {to}'
+foreshell teach                                            # open the teaching form
+foreshell teach 'mkdir {a}' 'cd {a}'
+foreshell suggestions prefer 'git add ...' 'git diff --cached'
+foreshell suggestions unprefer 'git add ...'
+foreshell teach 'cp {from} {to}' 'diff {from} {to}'
 foreshell suggestions remove 'git add ...' 'git push'     # or just 'git add ...' for all that follows it
 ```
 
@@ -156,9 +163,14 @@ foreshell suggestions remove 'git add ...' 'git push'     # or just 'git add ...
 | `{ai: short, past tense}` | A commit message that the AI writes from your staged changes, and how you want it. In the message of a `git commit` only |
 | `{{a}}` | A literal `{a}` |
 
-**The count** is how often you ran the second command after the first. The highest one that fits what you type
-goes first. Old uses slowly count less, so new habits take over. Change a count, with `←` `→` in the menu or by
-adding the suggestion again, and it stays at what you set.
+**Teach** with `foreshell teach` or press `+` inside a group. Use `e` to edit a suggestion.
+A new rule gets a head start while foreshell continues to learn. The old `suggestions add` command also works.
+
+**Prefer** with Enter on a suggestion. A star marks the one that comes first when it fits what you
+typed and works here. Choose another to replace it, or press Enter again to return to automatic ranking.
+
+**Scores** show the relative strength of each follow-up before the current folder, prefix and other
+context are considered. They are read-only. Existing scores from older versions are kept.
 
 **To delete one**, press `Backspace` on it in the menu, whether it's yours, learned or a common one. It only
 comes back if you run it there twice again. *Remove all of these* clears everything after a command.
@@ -178,7 +190,7 @@ foreshell suggestions import my-suggestions.json
 
 The file has the ones you set and the ones foreshell learned. It leaves out web addresses, ids and
 your folders in the learned ones, but look through it before you share it. Importing adds to what's
-there. Where both have the same one, the count in the file is used.
+there. Imported rules include your preferences and replace matching rules.
 
 ### Settings
 
@@ -207,8 +219,8 @@ the other one, and it never changes what you've accepted. `git commit -am` only 
 To have it write in your style, add a suggestion that says how:
 
 ```sh
-foreshell suggestions add 'git add ...' 'git commit -m "{ai: lowercase, present tense, under 50 characters}"'
-foreshell suggestions add 'git add {file}' 'git commit -m "{file}: {ai: why it changed}"'
+foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense, under 50 characters}"'
+foreshell teach 'git add {file}' 'git commit -m "{file}: {ai: why it changed}"'
 ```
 
 With AI off, none of these are suggested or listed.
@@ -236,6 +248,8 @@ variable that you name with `--key-env`.
 | `foreshell` | Shows what works, how to fix the rest and how to use it |
 | `foreshell settings` | Shows or changes everything, including the AI model |
 | `foreshell suggestions` | Shows or changes what is suggested after each command |
+| `foreshell teach` | Teaches a follow-up interactively or with two quoted commands |
+| `foreshell update [VERSION]` | Installs the latest release or a specific version |
 | `foreshell predict --after "git add ."` | What it would suggest, and why |
 | `foreshell stats` | Keystrokes saved, what to teach it and what you use most |
 | `foreshell forget TEXT` | Deletes recorded commands that contain the text |
@@ -288,23 +302,20 @@ More at [foreshell.dev/help.html](https://foreshell.dev/help.html), or
 
 **The tree** (`src/tree.rs`)
 
-Each command you run adds one to the counts of what ran before it. On every letter, foreshell keeps the
-commands that start with what you typed, and asks these questions in order:
+The tree combines what follows your last one, two or three commands with what follows a similar
+command, recent habits and common follow-ups. A sequence seen only once has little influence.
+Newer observations count more. Commands from live tabs provide more reliable sequence information
+than imported history, where commands from different tabs can be mixed together.
 
-1. What usually follows your last three commands?
-2. Your last two?
-3. Your last one?
-4. The same kind of command, like any `git fetch`?
-5. What do you run most lately?
-
-It stops at the first clear winner: something you ran there at least twice, that makes up most of what fits.
-Without a clear winner it shows the top one anyway.
-
-* *This folder counts more.* What you've done here at least twice counts three times.
+* *Context matters.* The last command's exit status, the current tab, folder, package and repository
+  help choose between matches. Local Git state can distinguish a failed add from changes ready to commit.
+* *Corrections matter.* Taking a different option gives it a temporary boost over the first.
+  Dismissing a suggestion temporarily lowers its score in similar contexts.
+* *Less work as you type.* At a new prompt, foreshell prepares likely first letters in the background.
+  Longer prefixes narrow the candidate list. Only the top matches are sorted.
 * *Names carry over.* After `mkdir api` and `cd api`, making `web` suggests `cd web`. `git add F` is followed by
   `git commit -m "<message>"`, written from what's staged, in your own style.
-* *Once could be chance.* A command you ran once gives way to the part of it you use more, like `npm run`, or to a
-  common command.
+* *Once could be chance.* If the arguments are uncertain, foreshell can offer just the common part, like `npm run`.
 * *Only what works here.* `cd`, `cat`, `npm run` and a few others are left out when the folder, file or script
   isn't there.
 * *It forgets.* Old uses fade, and branches you don't come back to are dropped.

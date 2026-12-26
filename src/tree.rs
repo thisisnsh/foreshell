@@ -1,22 +1,6 @@
-//! What you usually run next: counts in a tree, and the waterfall that picks from it.
-//!
-//! Every command adds one to the counts of what ran before it, for all folders together and for
-//! the folder it ran in. To suggest something, start with the most specific question and stop at
-//! the first clear winner:
-//!
-//! 1. after the last three commands
-//! 2. after the last two
-//! 3. after the last one
-//! 4. after the same kind of command, like any `git fetch`
-//! 5. anything recent
-//!
-//! A clear winner ran there at least twice, and makes up most of the uses that fit what's typed.
-//! Without one it's the top one of step 3, 4 or 5, whichever is first to have something.
-//!
-//! The commands before the last are compared by kind, so `git add .` and `git add a.py` are the
-//! same there. A new tab is a place of its own. Counts fade as the branch they're on is used.
-//!
-//! These numbers were chosen by replaying a real history (see `foreshell eval`).
+//! Interpolated command histories. Each more specific context borrows probability
+//! from the broader distribution, so a rare sequence can't erase a strong habit.
+//! Counts decay on use. Session, feedback and working state adjust the final odds.
 use crate::links::{self, Link};
 use crate::starters::{self, Follow};
 use crate::store::is_usable;
@@ -29,7 +13,9 @@ use std::ops::Bound;
 const HERE: f64 = 3.0;
 /// About twice lately. Once could be chance.
 const TWICE: f64 = 1.5;
-const CLEAR: f64 = 0.6;
+/// Evidence a sparse sequence borrows from its parent.
+const PRIOR: f64 = 4.0;
+pub const LIMIT: usize = 40;
 /// After this many more uses of the branch, a use counts half.
 const HALF: f64 = 50.0;
 /// The same for everything that ran: what's recent, which counts more, and what's a habit.
@@ -54,11 +40,14 @@ fn fade(n: u32, half: f64) -> f64 {
 
 impl Uses {
     fn add(&mut self, id: u32, half: f64, at: u32) {
+        self.weighted(id, half, at, 1.0);
+    }
+    fn weighted(&mut self, id: u32, half: f64, at: u32, weight: f64) {
         self.n += 1;
         self.at = at;
         let n = self.n;
         let u = self.of.entry(id).or_insert((0.0, n));
-        *u = (u.0 * fade(n - u.1, half) + 1.0, n);
+        *u = (u.0 * fade(n - u.1, half) + weight, n);
     }
     fn get(&self, id: u32, half: f64) -> f64 {
         self.of.get(&id).map_or(0.0, |u| u.0 * fade(self.n - u.1, half))
@@ -110,6 +99,9 @@ pub enum Step {
     Last,
     Kind,
     Recent,
+    Outcome,
+    Project,
+    Feedback,
     /// Once, or never: common commands
     Rest,
 }
@@ -122,6 +114,9 @@ impl Step {
             Step::Last => "after your last command",
             Step::Kind => "after this kind of command",
             Step::Recent => "what you run most lately",
+            Step::Outcome => "how the last command ended",
+            Step::Project => "what you use in this project",
+            Step::Feedback => "your corrections",
             Step::Rest => "fits what you typed",
         }
     }
@@ -161,6 +156,8 @@ impl Form {
 /// What the person changed about what follows one command.
 #[derive(Default)]
 struct Changes {
+    priority: HashMap<String, usize>,
+    taught: HashSet<String>,
     set: HashMap<String, (f64, i64)>, // count and id
     more: HashSet<String>, // of those, commits that have messages with a learned count too
     again: HashMap<String, u32>, // removed ones: how often they ran since
@@ -170,6 +167,7 @@ struct Changes {
 impl Changes {
     fn count(&self, cmd: &str, learned: f64) -> f64 {
         match (self.set.get(cmd), self.again.get(cmd)) {
+            (Some(s), _) if self.taught.contains(cmd) => s.0 + learned,
             (Some(s), _) if self.more.contains(cmd) => s.0.max(learned),
             (Some(s), _) => s.0,
             (None, Some(n)) => learned.min(*n as f64),
@@ -188,8 +186,35 @@ struct Row {
     from: Option<usize>, // the common follow-up it is
 }
 
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Signals {
+    pub exit: Option<i64>,
+    pub staged: Option<bool>,
+    pub ahead: bool,
+    pub behind: bool,
+    pub dirty: bool,
+}
+
+struct Warm {
+    before: Vec<String>,
+    folder: String,
+    signals: Signals,
+    ai: bool,
+    at: std::time::Instant,
+    found: Vec<Found>,
+}
+
 #[derive(Default)]
 pub struct Tree {
+    outcomes: HashMap<(u32, bool), Uses>,
+    // Last explicit preferences by previous command kind, with a short half-life.
+    feedback: HashMap<u32, HashMap<String, (f64, u32)>>,
+    scopes: HashMap<String, [Option<String>; 2]>,
+    projects: HashMap<String, Uses>,
+    warm: HashMap<String, Warm>,
+    prefix: String,
+    matching: Vec<u32>,
+    prepared: Option<(String, bool, Changes, HashMap<String, f64>)>,
     cmds: Names,
     kinds: Names,
     patterns: Names,
@@ -238,6 +263,9 @@ impl Tree {
 
     /// Other counts that the person set. After removing one, everything has to be learned again.
     pub fn change(&mut self, set: Vec<Link>) {
+        self.prefix.clear();
+        self.prepared = None;
+        self.warm.clear();
         self.set = set;
     }
 
@@ -252,7 +280,12 @@ impl Tree {
 
     // ---------------------------------------------------------------- learning
     /// `cmd` ran after `before`, the last one last.
+    #[cfg(test)]
     pub fn learn(&mut self, before: &[&str], folder: Option<&str>, cmd: &str, ts: f64) {
+        self.observe(before, folder, cmd, ts, None, true);
+    }
+
+    pub fn observe(&mut self, before: &[&str], folder: Option<&str>, cmd: &str, ts: f64, exit: Option<i64>, live: bool) {
         if !is_usable(cmd) {
             return;
         }
@@ -271,6 +304,17 @@ impl Tree {
             self.sorted.insert(cmd.clone(), id);
         }
         self.runs[id as usize - 1] += 1;
+        self.prefix.clear();
+        self.prepared = None;
+        self.warm.clear();
+        if let Some(f) = folder.filter(|_| self.here.is_some()) {
+            let roots = self.scopes.entry(f.to_owned()).or_insert_with(|| crate::here::roots(f));
+            for root in roots.iter().flatten().collect::<HashSet<_>>() {
+                self.projects.entry(root.clone()).or_default().add(id, HALF, n);
+            }
+        }
+        // Imported sessions can interleave multiple tabs. Preserve their vocabulary.
+        let weight = if live { 1.0 } else { 0.75 };
         let folder = folder.map(|f| self.folders.id(f));
         let before: Vec<String> = before.iter().map(|c| sp::bare(c)).collect();
         let last = before.last().map_or(0, |c| self.cmds.id(c));
@@ -282,13 +326,17 @@ impl Tree {
             let mut b = Branch { last, before: [0; 2], folder: 0 };
             b.before[..depth].copy_from_slice(&kinds[..depth]);
             for folder in [Some(0), folder].into_iter().flatten() {
-                self.branches.entry(Branch { folder, ..b }).or_default().add(id, HALF, n);
+                self.branches.entry(Branch { folder, ..b }).or_default().weighted(id, HALF, n, weight);
             }
         }
         if let Some(prev) = before.last() {
             let pattern = self.patterns.id(&sp::abstracted(&cmd, prev));
-            let k = self.after.entry(self.kinds.id(&kind(prev))).or_default();
-            k.uses.add(pattern, HALF, n);
+            let kind = self.kinds.id(&kind(prev));
+            if let Some(exit) = exit {
+                self.outcomes.entry((kind, exit == 0)).or_default().add(id, HALF, n);
+            }
+            let k = self.after.entry(kind).or_default();
+            k.uses.weighted(pattern, HALF, n, weight);
             k.example.clone_from(prev);
             for (i, _) in self.removed.iter().enumerate().filter(|(_, x)| ts > x.ts && applies(x, prev)) {
                 *self.again.entry((i, pattern)).or_default() += 1;
@@ -301,9 +349,14 @@ impl Tree {
         }
         if n % KEEP == 0 {
             let stays = |u: &Uses| u.n > 1 || n - u.at < KEEP;
+            self.feedback.retain(|_, by_cmd| {
+                by_cmd.retain(|_, (_, at)| n - *at < KEEP);
+                !by_cmd.is_empty()
+            });
+            self.outcomes.retain(|_, u| stays(u));
             self.branches.retain(|_, u| stays(u));
             self.after.retain(|_, k| stays(&k.uses));
-            for u in self.branches.values_mut().chain(self.after.values_mut().map(|k| &mut k.uses)) {
+            for u in self.branches.values_mut().chain(self.outcomes.values_mut()).chain(self.after.values_mut().map(|k| &mut k.uses)) {
                 let now = u.n;
                 u.of.retain(|_, x| x.0 * fade(now - x.1, HALF) > 0.05);
             }
@@ -316,6 +369,14 @@ impl Tree {
     fn know(&mut self, cmd: &str) {
         self.runs.push(0);
         self.risky.push(providers::is_destructive(cmd));
+    }
+
+    pub fn feedback(&mut self, prev: Option<&str>, cmd: &str, amount: f64) {
+        let k = prev.map_or(0, |p| self.kinds.id(&kind(&sp::bare(p))));
+        if !is_usable(cmd) { return; }
+        self.warm.clear();
+        let value = self.feedback.entry(k).or_default().entry(sp::bare(cmd)).or_insert((0.0, self.n));
+        *value = ((value.0 * fade(self.n - value.1, 40.0) + amount).clamp(-2.5, 2.5), self.n);
     }
 
     // --------------------------------------------------------------- suggesting
@@ -389,7 +450,8 @@ impl Tree {
             }
         }
         out.extend(self.messages(prev, bare).map(|m| Form { bare: bare.into(), when: m.when.clone(), then: m.then.clone(), count: learned, yours: None }));
-        out.sort_by(|a, b| b.count.total_cmp(&a.count));
+        let preferred = |f: &Form| f.yours.and_then(|id| self.set.iter().find(|x| x.id == id && x.preferred)).map(|x| x.when.len());
+        out.sort_by(|a, b| preferred(b).cmp(&preferred(a)).then(b.count.total_cmp(&a.count)));
         out
     }
 
@@ -418,6 +480,9 @@ impl Tree {
             if self.messages(Some(prev), &bare).next().is_some() {
                 c.more.insert(bare.clone());
             }
+            if x.preferred { c.priority.insert(bare.clone(), x.when.len()); }
+            if x.origin == links::Origin::Taught { c.taught.insert(bare.clone()); }
+            if x.origin == links::Origin::Pin { c.more.insert(bare.clone()); }
             let old = c.set.entry(bare).or_insert(new);
             if new.0 > old.0 {
                 *old = new;
@@ -434,19 +499,72 @@ impl Tree {
     }
 
     /// Everything that fits, the one to suggest first.
+    #[cfg(test)]
     pub fn rank(&mut self, before: &[&str], folder: Option<&str>, typed: &str) -> Vec<Found> {
+        self.predict(before, folder, typed, Signals::default())
+    }
+
+    /// The next few likely initials, for idle-time work after each prompt.
+    pub fn initials(&self, prev: &str) -> Vec<String> {
+        let mut scores = BTreeMap::<char, f64>::new();
+        for r in self.after_kind(prev) {
+            if let Some(c) = r.cmd.chars().next() { *scores.entry(c).or_default() += r.count; }
+        }
+        let mut choices: Vec<_> = scores.into_iter().collect();
+        choices.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut out: Vec<_> = choices.into_iter().take(3).map(|x| x.0.to_string()).collect();
+        for c in prev.chars().take(1).chain(['g', 'c']) {
+            if out.len() < 3 && !out.contains(&c.to_string()) { out.push(c.to_string()); }
+        }
+        out
+    }
+
+    #[cfg(test)]
+    pub fn predict(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals) -> Vec<Found> {
+        self.with_branches(before, folder, typed, signals, &[])
+    }
+
+    pub fn with_branches(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals, branches: &[String]) -> Vec<Found> {
+        let cwd = folder.unwrap_or("");
+        if let Some(w) = self.warm.get(typed) {
+            if w.signals == signals && w.folder == cwd && w.before == before && w.ai == self.ai && w.at.elapsed().as_millis() < 1500 {
+                return w.found.clone();
+            }
+        }
+        let found = self.score(before, folder, typed, signals, branches);
+        if self.here.as_ref().is_some_and(Here::needs_checks) { return vec![]; }
+        if self.here.is_some() && typed.len() == 1 {
+            if self.warm.len() >= 8 { self.warm.clear(); }
+            self.warm.insert(typed.to_owned(), Warm {
+                before: before.iter().map(|c| c.to_string()).collect(), folder: cwd.to_owned(),
+                signals, ai: self.ai, at: std::time::Instant::now(), found: found.clone(),
+            });
+        }
+        found
+    }
+
+    fn score(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals, branches: &[String]) -> Vec<Found> {
         struct Item {
             cmd: String,
             id: Option<u32>,
             runs: u32,
             common: Option<usize>, // its place in that list
-            named: bool, // it has a name from the command before
             count: [f64; 6],
+            score: f64,
+            step: Step,
         }
         let before: Vec<String> = before.iter().map(|c| sp::bare(c)).collect();
         let prev = before.last().map(String::as_str);
-        let ch = prev.map_or_else(Changes::default, |p| self.changes(p));
-        let follows = prev.map_or_else(Vec::new, |p| self.after_kind(p));
+        let key = prev.unwrap_or("");
+        if !self.prepared.as_ref().is_some_and(|(p, ai, ..)| p == key && *ai == self.ai) {
+            let ch = prev.map_or_else(Changes::default, |p| self.changes(p));
+            let rows = prev.map_or_else(Vec::new, |p| self.after_kind(p));
+            self.prepared = Some((key.to_owned(), self.ai, ch, rows.into_iter().map(|r| (r.cmd, r.count)).collect()));
+        }
+        let (_, _, ch, follows) = self.prepared.as_ref().unwrap();
+        let roots = if let Some(f) = folder.filter(|_| self.here.is_some()) {
+            self.scopes.entry(f.to_owned()).or_insert_with(|| crate::here::roots(f)).clone()
+        } else { [None, None] };
 
         // 1. What fits
         let open = sp::bare(typed); // the message has been started
@@ -455,21 +573,43 @@ impl Tree {
         let from = commit.unwrap_or(typed);
         let mut items: Vec<Item> = vec![];
         let mut have: HashSet<String> = HashSet::new();
-        let known = self.sorted.range::<str, _>((Bound::Included(from), Bound::Unbounded)).take_while(|c| c.0.starts_with(from));
-        for (cmd, id) in known.filter(|c| fits(c.0)) {
-            have.insert(cmd.clone());
-            items.push(Item { cmd: cmd.clone(), id: Some(*id), runs: self.runs[*id as usize - 1], common: None, named: false, count: [0.0; 6] });
+        // As typing continues narrow the last range by ID. Backspace, changing
+        // tabs or a newly learned command can always fall back to the full index.
+        if !self.prefix.is_empty() && from.starts_with(&self.prefix) {
+            self.matching.retain(|id| self.cmds.text(*id).starts_with(from));
+        } else {
+            self.matching.clear();
+            self.matching.extend(self.sorted.range::<str, _>((Bound::Included(from), Bound::Unbounded))
+                .take_while(|c| c.0.starts_with(from)).map(|(_, id)| *id));
         }
-        for cmd in follows.iter().map(|r| &r.cmd).chain(ch.set.keys()).filter(|c| fits(c)) {
+        self.prefix.clear();
+        self.prefix.push_str(from);
+        for id in &self.matching {
+            let cmd = self.cmds.text(*id);
+            if !fits(cmd) { continue; }
+            have.insert(cmd.to_owned());
+            items.push(Item { cmd: cmd.to_owned(), id: Some(*id), runs: self.runs[*id as usize - 1], common: None, score: 0.0, step: Step::Rest, count: [0.0; 6] });
+        }
+        let mut scripts = match (&mut self.here, folder) {
+            (Some(h), Some(f)) => h.completions(f, typed),
+            _ => vec![],
+        };
+        // Resolve the argument only after the action is known. Local branches
+        // and package scripts can be entirely new to the history.
+        scripts.sort();
+        if let Some(action) = ["git switch ", "git checkout ", "git merge "].into_iter().find(|a| typed.starts_with(a)) {
+            scripts.extend(branches.iter().map(|name| format!("{action}{name}")));
+        }
+        for cmd in follows.keys().chain(ch.set.keys()).chain(&scripts).filter(|c| fits(c)) {
             if have.insert(cmd.clone()) {
-                items.push(Item { cmd: cmd.clone(), id: None, runs: 0, common: None, named: true, count: [0.0; 6] });
+                items.push(Item { cmd: cmd.clone(), id: None, runs: 0, common: None, score: 0.0, step: Step::Rest, count: [0.0; 6] });
             }
         }
         if !typed.is_empty() {
             for (i, cmd) in starters::BARE.iter().enumerate().filter(|(_, c)| fits(c) && starters::runnable(c)) {
                 match items.iter_mut().find(|x| x.cmd == *cmd) {
                     Some(x) => x.common = Some(i),
-                    None => items.push(Item { cmd: cmd.clone(), id: None, runs: 0, common: Some(i), named: false, count: [0.0; 6] }),
+                    None => items.push(Item { cmd: cmd.clone(), id: None, runs: 0, common: Some(i), score: 0.0, step: Step::Rest, count: [0.0; 6] }),
                 }
             }
         }
@@ -483,8 +623,7 @@ impl Tree {
         let mut starts: BTreeMap<String, u32> = BTreeMap::new();
         if let (Some(h), Some(folder)) = (&mut self.here, folder) {
             items.retain(|x| {
-                let named = x.named || prev.is_some_and(|p| sp::head(p) == "mkdir" && x.cmd.starts_with("cd ") && sp::abstracted(&x.cmd, p).contains(sp::SLOT));
-                if named || h.works(&x.cmd, folder) {
+                if h.works(&x.cmd, folder) {
                     return true;
                 }
                 if let Some(start) = h.start(&x.cmd).filter(|s| s.starts_with(typed) && *s != typed) {
@@ -493,6 +632,8 @@ impl Tree {
                 false
             });
         }
+
+        if self.here.as_ref().is_some_and(Here::needs_checks) { return vec![]; }
 
         // 3. How often each one ran, at each step
         let folder = folder.and_then(|f| self.folders.find(f));
@@ -507,59 +648,141 @@ impl Tree {
         };
         let branch: Vec<_> = (0..3).map(|depth| (uses(depth, 0), folder.and_then(|f| uses(depth, f)))).collect();
         let mine = folder.and_then(|f| self.in_folder.get(&f));
+        let k = prev.map_or(Some(0), |p| self.kinds.find(&kind(p)));
+        let outcome = k.zip(signals.exit).and_then(|(k, e)| self.outcomes.get(&(k, e == 0)));
+        let project = roots[1].as_ref().and_then(|r| self.projects.get(r));
+        let package = roots[0].as_ref().filter(|r| Some(*r) != roots[1].as_ref()).and_then(|r| self.projects.get(r));
         for x in &mut items {
             let get = |u: Option<&Uses>| x.id.and_then(|id| Some(u?.get(id, HALF))).unwrap_or(0.0);
             for (i, (all, here)) in branch.iter().enumerate() {
                 let (all, here) = (get(*all), get(*here));
-                let count = if here >= TWICE { all + (HERE - 1.0) * here } else { all };
-                x.count[2 - i] = if prev.is_some() { ch.count(&x.cmd, count) } else { count };
+                let count = if here >= TWICE && ch.set.is_empty() { all + (HERE - 1.0) * here } else { all };
+                x.count[2 - i] = if branch[i].0.is_some() && !ch.taught.contains(&x.cmd) {
+                    ch.count(&x.cmd, count)
+                } else { count };
             }
-            let after = follows.iter().find(|r| r.cmd == x.cmd).map_or(0.0, |r| r.count);
+            let after = follows.get(&x.cmd).copied().unwrap_or_default();
             x.count[3] = if prev.is_some() { ch.count(&x.cmd, after) } else { 0.0 };
             let lately = x.id.map_or(0.0, |id| self.recent.get(id, RECENT.0) * RECENT.1 + self.habit.get(id, HABIT));
             let here = get(mine);
-            // What ran once comes after the rest, and common ones that never did in their order.
-            x.count[5] = match (x.runs, x.common) {
-                (0, common) => 1e-9 * (2.0 - common.unwrap_or(99_999) as f64 / 1e5),
-                (1, _) => 1e-3 * lately,
-                _ => {
-                    x.count[4] = lately + if here >= TWICE { RECENT.1 * (HERE - 1.0) * here } else { 0.0 };
-                    1.0 + lately
-                }
+            let local = get(project) + get(package) * 2.0;
+            x.count[5] = if outcome.is_some() && !ch.taught.contains(&x.cmd) { ch.count(&x.cmd, get(outcome)) } else { get(outcome) };
+            // Even a single recent command can break a tie. Use a weak prior for
+            // unseen common commands in their published order.
+            let argument = scripts.iter().position(|c| c == &x.cmd).map_or(0.0, |i| 0.2 / (1.0 + i as f64));
+            let common = x.common.map_or(argument, |i| 0.25 / (1.0 + i as f64 * 0.015));
+            let session: f64 = before.iter().rev().enumerate().filter(|(_, c)| **c == x.cmd)
+                .map(|(i, _)| 1.0 / (i + 1) as f64).sum();
+            x.count[4] = match x.runs {
+                0 => common.max(0.001),
+                1 => common.max(lately * 0.02),
+                _ => lately + local + if here >= TWICE { 10.0 * here } else { 0.0 } + session * 2.0,
             };
+            if local > lately { x.step = Step::Project; }
         }
 
-        // 4. The first clear winner, or the top one anyway
-        const STEPS: [Step; 6] = [Step::Last3, Step::Last2, Step::Last, Step::Kind, Step::Recent, Step::Rest];
-        let most = |s: usize| items.iter().map(|x| x.count[s]).fold(0.0, f64::max);
-        let sum = |s: usize| items.iter().map(|x| x.count[s]).sum::<f64>();
-        let clear = (0..5).find(|s| most(*s) >= TWICE && most(*s) >= CLEAR * sum(*s));
-        let step = clear.or_else(|| (2..5).find(|s| most(*s) >= TWICE)).unwrap_or(5);
-        let total = sum(step).max(1e-12);
-        items.sort_by(|a, b| b.count[step].total_cmp(&a.count[step]).then(b.count[5].total_cmp(&a.count[5])));
+        // Blend normalized estimates, starting with recent usage. The contribution of
+        // each context grows with evidence. Don't count identical nested samples twice.
+        let mut totals = [0.0; 6];
+        for x in &items {
+            for (sum, n) in totals.iter_mut().zip(x.count) { *sum += n; }
+        }
+        let cold = !items.iter().any(|x| x.runs >= 2);
+        let failed = signals.exit.is_some_and(|e| e != 0);
+        let previous = prev.map(sp::head).unwrap_or_default();
+        for x in &mut items {
+            let mut p = x.count[4] / totals[4].max(1e-12);
+            if x.step == Step::Rest && x.runs >= 2 { x.step = Step::Recent; }
+            for (i, why, prior) in [
+                (3, Step::Kind, if cold && !failed { 0.5 } else { PRIOR }),
+                (2, Step::Last, PRIOR), (1, Step::Last2, 6.0), (0, Step::Last3, 6.0),
+                (5, Step::Outcome, if failed { 1.0 } else { 6.0 }),
+            ] {
+                let n = totals[i];
+                if n == 0.0 || (i < 2 && (n - totals[i + 1]).abs() < 1e-9) { continue; }
+                let support = if i < 3 { n.min(1.0) * n } else { n };
+                // One observation still helps, but singletons in overlapping
+                // contexts are usually the same event, not independent votes.
+                let weak = n < 1.45 && !(cold && i == 3);
+                let weight = support / (support + prior) * if weak { 0.15 } else { 1.0 };
+                let fraction = x.count[i] / n;
+                if fraction > 0.0 && (fraction >= p || (i == 2 && x.count[i] >= TWICE)) { x.step = why; }
+                p += weight * (fraction - p);
+            }
+            if let Some((bias, at)) = k.and_then(|k| self.feedback.get(&k)?.get(&x.cmd)) {
+                let adjustment = bias * fade(self.n - *at, 40.0);
+                p *= adjustment.exp();
+                if adjustment > 0.4 { x.step = Step::Feedback; }
+            }
+            if !ch.set.contains_key(&x.cmd) {
+                if x.cmd.starts_with("git commit -m") && (signals.staged == Some(false) || failed && previous == "git add") {
+                    p *= 0.02;
+                }
+                if x.cmd == "git status" && ((failed && previous.starts_with("git ")) ||
+                    (previous == "git add" && signals.staged == Some(false))) { p += 0.6; }
+                if x.cmd == "git push" {
+                    if failed && previous == "git commit" { p *= 0.05; }
+                    else if signals.ahead && previous == "git commit" { p += 0.4; }
+                }
+                if x.cmd == "git pull" && signals.behind && previous == "git switch" { p += 0.4; }
+                if x.cmd == "git diff" && signals.dirty && previous == "git status" { p += 0.25; }
+                if failed && matches!(previous.as_str(), "mkdir" | "git clone") && x.cmd.starts_with("cd ") { p *= 0.1; }
+                if x.id.is_some_and(|id| self.risky[id as usize - 1]) && typed.len() < 3 { p *= 0.1; }
+            }
+            if x.runs == 1 && x.count[3] < 1.4 && !ch.set.contains_key(&x.cmd) { p *= 0.1; }
+            x.score = p;
+        }
+        let total = items.iter().map(|x| x.score).sum::<f64>().max(1e-12);
+        let compare = |a: &Item, b: &Item| ch.priority.get(&b.cmd).cmp(&ch.priority.get(&a.cmd))
+            .then_with(|| b.score.total_cmp(&a.score)).then_with(|| b.count[4].total_cmp(&a.count[4]))
+            .then_with(|| a.cmd.cmp(&b.cmd));
+        if items.len() > LIMIT {
+            items.select_nth_unstable_by(LIMIT, compare);
+            items.truncate(LIMIT);
+        }
+        items.sort_unstable_by(compare);
         let shown = |x: &Item| {
-            let set = ch.set.get(&x.cmd).filter(|_| step < 4);
-            let after = follows.iter().find(|r| r.cmd == x.cmd).map_or(0.0, |r| r.count);
-            let at = if x.count[step] > 0.0 { STEPS[step] } else { Step::Rest };
-            Found { cmd: x.cmd.clone(), step: at, share: if step < 5 { x.count[step] / total } else { 0.0 }, runs: x.runs, yours: set.map(|s| s.1), forms: self.forms(prev, &x.cmd, after.max(x.count[2])) }
+            let after = follows.get(&x.cmd).copied().unwrap_or_default();
+            Found { cmd: x.cmd.clone(), step: x.step, share: x.score / total, runs: x.runs,
+                yours: ch.set.get(&x.cmd).map(|s| s.1), forms: self.forms(prev, &x.cmd, after.max(x.count[2])) }
         };
         let mut out: Vec<Found> = items.iter().map(shown).collect();
 
         // 5. What ran once says little: only its start, if that's used more, or a common one
-        let once = items.first().filter(|x| x.runs == 1 && x.common.is_none() && x.count[step] < TWICE).map(|x| x.cmd.clone());
+        let once = items.first().filter(|x| x.runs == 1 && x.common.is_none() && !ch.set.contains_key(&x.cmd) && x.count[3] < TWICE && x.count[2] < TWICE).map(|x| x.cmd.clone());
         if let Some(cmd) = once {
             let used = |start: &str| {
                 let same = |c: &str| c.strip_prefix(start).is_some_and(|r| r.is_empty() || r.starts_with(' '));
                 items.iter().filter(|x| same(&x.cmd)).map(|x| x.runs).sum::<u32>()
             };
             let ends: Vec<usize> = sp::lex(&cmd).iter().map(|t| t.end).filter(|e| *e < cmd.len()).collect();
-            let start = ends.into_iter().rev().map(|e| &cmd[..e]).take_while(|s| s.len() > typed.len() + 1).find(|s| used(s) >= 2);
+            let start = ends.into_iter().rev().map(|e| &cmd[..e]).take_while(|s| s.len() > typed.len() + 1)
+                .find(|s| used(s) >= 2 && !ch.gone(s) && !providers::is_destructive(s));
             if let Some(start) = start {
                 let runs = used(start);
                 out.retain(|f| f.cmd != start);
                 out.insert(0, Found { cmd: start.into(), step: Step::Rest, share: 0.0, runs, yours: None, forms: vec![] });
             } else if let Some(i) = items.iter().position(|x| x.runs == 0 && x.common.is_some()) {
                 out[..=i].rotate_right(1);
+            }
+        }
+        // Ambiguous arguments: finish the shared action when it has most of the
+        // mass but neither leading alternative has a convincing lead.
+        if let [first, second, ..] = items.as_slice() {
+            if first.runs > 1 && second.runs > 1 && first.score < 0.48 * total &&
+                second.score >= 0.78 * first.score && !ch.set.contains_key(&first.cmd) {
+                for t in sp::lex(&first.cmd).iter().rev().filter(|t| !t.op && t.end > typed.len() + 1 && t.end < first.cmd.len()) {
+                    let prefix = &first.cmd[..t.end];
+                    let same = |c: &str| c.strip_prefix(prefix).is_some_and(|r| r.starts_with(' '));
+                    if sp::lex(prefix).iter().any(|t| t.op || t.quote.is_some()) { continue; }
+                    if !same(&second.cmd) || !prefix.contains(' ') || providers::is_destructive(prefix) || ch.gone(prefix) { continue; }
+                    let mass = items.iter().filter(|x| same(&x.cmd)).map(|x| x.score).sum::<f64>();
+                    if mass > 0.8 * total {
+                        out.retain(|f| f.cmd != prefix);
+                        out.insert(0, Found { cmd: prefix.into(), step: Step::Kind, share: mass / total, runs: first.runs, yours: None, forms: vec![] });
+                        break;
+                    }
+                }
             }
         }
         if out.is_empty() {
@@ -594,13 +817,14 @@ impl Tree {
             let learned: HashMap<String, f64> = rows.iter().map(|r| (r.cmd.clone(), r.count)).collect();
             rows.iter_mut().for_each(|r| r.count = ch.count(&r.cmd, r.count));
             rows.retain(|r| !ch.gone(&r.cmd) && (r.count >= TWICE || r.from.is_some() || ch.set.contains_key(&r.cmd)));
-            rows.sort_by(|a, b| b.count.total_cmp(&a.count).then(a.cmd.cmp(&b.cmd)));
+            rows.sort_by(|a, b| ch.priority.get(&b.cmd).cmp(&ch.priority.get(&a.cmd)).then(b.count.total_cmp(&a.count)).then(a.cmd.cmp(&b.cmd)));
             rows.truncate(ROWS);
             if id > 0 && typo(id, n, &rows) {
                 continue;
             }
             let row = |when: String, then: String, kind: &str, id: Option<i64>, count: f64| {
-                let v = json!({"when": when, "then": then, "kind": kind, "id": id, "count": (count.round() as i64).max(1)});
+                let preferred = id.is_some_and(|id| self.set.iter().any(|x| x.id == id && x.preferred));
+                let v = json!({"when": when, "then": then, "kind": kind, "id": id, "preferred": preferred, "count": (count.round() as i64).max(1)});
                 (when, then, v)
             };
             let mut options: Vec<(String, String, Value)> = rows
@@ -629,7 +853,7 @@ impl Tree {
                     vec![row(when, then, from, mine.map(|x| x.id), r.count)]
                 })
                 .collect();
-            options.sort_by_key(|o| -o.2["count"].as_i64().unwrap_or(0));
+            options.sort_by_key(|o| (o.2["preferred"] != true, -o.2["count"].as_i64().unwrap_or(0)));
             if options.iter().all(|(w, t, _)| had.contains(&(w.clone(), t.clone()))) {
                 continue;
             }
@@ -662,7 +886,7 @@ mod tests {
     use super::*;
 
     fn link(id: i64, when: &str, then: &str, count: i64, ts: f64) -> Link {
-        Link { id, when: when.into(), then: then.into(), count, ts }
+        Link { id, when: when.into(), then: then.into(), count, ts, ..Link::default() }
     }
     fn common(when: &str, then: &str, uses: f64) -> Follow {
         Follow { when: when.into(), then: then.into(), uses }
@@ -878,10 +1102,93 @@ mod tests {
         assert_eq!(top(&mut t, w, &[], "npm r"), "npm run dev");
         assert_eq!(top(&mut t, w, &[], "bas"), "base64 -i");
         assert_eq!(top(&mut t, w, &[], "cd n"), "");
-        assert_eq!(top(&mut t, w, &["mkdir new"], "cd n"), "cd new"); // it's about to be there
+        assert_eq!(top(&mut t, w, &["mkdir new"], "cd n"), ""); // creation failed
         std::fs::write(d.path().join("two.p12"), "").unwrap();
         run(&mut t, "/a", &["ls"]);
         assert_eq!(top(&mut t, w, &[], "bas"), "base64 -i two.p12");
+    }
+
+    #[test]
+    fn common_priors_and_exit_status_guide_cold_starts() {
+        let mut t = Tree::new(starters::FOLLOW_UPS.clone(), vec![], vec![]);
+        let first = |t: &mut Tree, prev: &str, exit, staged| {
+            let signals = Signals { exit: Some(exit), staged, ..Default::default() };
+            t.predict(&[prev], None, "g", signals)[0].cmd.clone()
+        };
+        assert_eq!(first(&mut t, "git commit -m fix", 0, None), "git push");
+        assert_eq!(first(&mut t, "git commit -m fix", 1, None), "git status");
+        assert_eq!(first(&mut t, "git switch main", 0, None), "git pull");
+        assert_eq!(first(&mut t, "git add .", 0, Some(false)), "git status");
+        assert!(first(&mut t, "git add .", 0, Some(true)).starts_with("git commit"));
+        assert_eq!(top(&mut t, "/w", &["foreshell teach 'make test' 'git diff'"], "f"), "foreshell predict --after 'make test'");
+        assert_eq!(top(&mut t, "/w", &[], "foreshell u"), "foreshell update");
+    }
+
+    #[test]
+    fn sparse_context_borrows_from_a_stronger_history() {
+        let mut t = Tree::default();
+        again(&mut t, 40, "/a", &["git fetch", "git status"]);
+        again(&mut t, 2, "/a", &["pwd", "ls", "git fetch", "git push"]);
+        assert_eq!(top(&mut t, "/new", &["pwd", "ls", "git fetch"], "g"), "git status");
+        again(&mut t, 12, "/a", &["pwd", "ls", "git fetch", "git push"]);
+        assert_eq!(top(&mut t, "/new", &["pwd", "ls", "git fetch"], "g"), "git push");
+    }
+
+    #[test]
+    fn outcome_and_feedback_have_separate_contexts() {
+        let mut t = Tree::default();
+        for _ in 0..8 {
+            t.observe(&["make test"], None, "show logs", 1.0, Some(1), true);
+            t.observe(&["make test"], None, "ship", 1.0, Some(0), true);
+        }
+        let pick = |t: &mut Tree, exit| t.predict(&["make test"], None, "s", Signals { exit, ..Default::default() })[0].cmd.clone();
+        assert_eq!(pick(&mut t, Some(1)), "show logs");
+        assert_eq!(pick(&mut t, Some(0)), "ship");
+        t.feedback(Some("make test"), "ship", -1.0);
+        assert_eq!(pick(&mut t, None), "show logs");
+        t.feedback(Some("make test"), "ship", 1.5);
+        assert_eq!(pick(&mut t, None), "ship");
+    }
+
+    #[test]
+    fn uncertain_arguments_and_new_local_names() {
+        let mut t = Tree::default();
+        for _ in 0..5 {
+            for cmd in ["npm run preview", "npm run lint", "npm run docs"] {
+                run(&mut t, "/w", &[cmd]);
+            }
+        }
+        assert_eq!(top(&mut t, "/w", &[], "n"), "npm run");
+        assert_eq!(top(&mut t, "/w", &[], "npm run pr"), "npm run preview");
+        assert_eq!(top(&mut t, "/w", &[], "npm run l"), "npm run lint");
+        let d = crate::testing::Dir::new();
+        let cwd = d.path().to_str().unwrap();
+        std::fs::write(d.path().join("package.json"), r#"{"scripts":{"quick-check":"x","evil;ls":"x"}}"#).unwrap();
+        t.here = Some(Here::default());
+        assert_eq!(top(&mut t, cwd, &[], "npm run q"), "npm run quick-check");
+        assert_eq!(top(&mut t, cwd, &[], "npm run e"), "");
+        assert_eq!(t.with_branches(&[], Some(cwd), "git switch f", Signals::default(), &["feature/test".into()])[0].cmd, "git switch feature/test");
+    }
+
+    #[test]
+    fn scopes_and_warm_predictions_follow_edits() {
+        let d = crate::testing::Dir::new();
+        let folder = |name| d.path().join(name).to_string_lossy().into_owned();
+        std::fs::create_dir_all(folder("repo/.git")).unwrap();
+        std::fs::create_dir_all(folder("repo/app/src")).unwrap();
+        std::fs::write(folder("repo/app/Cargo.toml"), "").unwrap();
+        let mut t = Tree { here: Some(Here::default()), ..Tree::default() };
+        again(&mut t, 6, &folder("repo/app"), &["ls", "make local"]);
+        again(&mut t, 7, &folder("other"), &["ls", "make other"]);
+        let here = folder("repo/app/src");
+        let pick = |t: &mut Tree| top(t, &here, &["pwd"], "m");
+        assert_eq!(pick(&mut t), "make local");
+        let mut pin = link(1, "pwd", "make other", 1, 0.0);
+        pin.preferred = true;
+        t.change(vec![pin]);
+        assert_eq!(pick(&mut t), "make other");
+        t.change(vec![]);
+        assert_eq!(pick(&mut t), "make local");
     }
 
     #[test]

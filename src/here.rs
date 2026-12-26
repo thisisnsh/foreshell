@@ -16,11 +16,32 @@ pub struct Here {
     known: HashMap<String, HashMap<String, bool>>, // folder, command
     scripts: HashMap<String, Option<HashSet<String>>>,
     at: Option<Instant>,
+    pending: Option<Checks>,
+}
+
+/// One batch of cache misses, resolved without holding the engine mutex.
+#[derive(Default)]
+pub struct Checks {
+    scripts: bool,
+    paths: HashSet<(String, bool)>,
+}
+
+impl Checks {
+    pub fn resolve(self, folder: &str) -> Here {
+        let mut here = Here::default();
+        if self.scripts { here.scripts.insert(folder.into(), scripts(folder)); }
+        let known = here.known.entry(folder.into()).or_default();
+        for (path, directory) in self.paths {
+            known.insert(format!("{directory}:{path}"), exists(folder, &path, directory));
+        }
+        here
+    }
 }
 
 /// The file or folder it's about, and where that starts in the command. None if there isn't one,
 /// or no telling which.
 fn target(cmd: &str) -> Option<(String, usize)> {
+    if !FILES.contains(&cmd.split_whitespace().next()?) { return None; }
     let toks = sp::lex(cmd);
     let program = toks.first().filter(|t| !t.op && FILES.contains(&t.value.as_str()))?.value.as_str();
     for t in &toks[1..] {
@@ -40,7 +61,7 @@ fn target(cmd: &str) -> Option<(String, usize)> {
     None
 }
 
-fn exists(folder: &str, path: &str) -> bool {
+fn exists(folder: &str, path: &str, directory: bool) -> bool {
     let full = match path.strip_prefix('~') {
         Some(rest) => util::home_dir().join(rest.trim_start_matches('/')),
         None => Path::new(folder).join(path),
@@ -51,8 +72,24 @@ fn exists(folder: &str, path: &str) -> bool {
             d.flatten().map(|f| f.file_name().to_string_lossy().into_owned()).any(|n| n.len() >= a.len() + b.len() && n.starts_with(a) && n.ends_with(b))
         }),
         _ if path.contains('*') => true,
+        _ if directory => full.is_dir(),
         _ => full.exists(),
     }
+}
+
+/// The closest package and its repository. Do this once per distinct working directory.
+pub fn roots(folder: &str) -> [Option<String>; 2] {
+    let mut roots = [None, None];
+    for dir in Path::new(folder).ancestors().filter(|p| p.is_absolute()) {
+        if roots[0].is_none() && ["package.json", "Cargo.toml", "pyproject.toml", "go.mod"].iter().any(|m| dir.join(m).is_file()) {
+            roots[0] = Some(dir.to_string_lossy().into_owned());
+        }
+        if dir.join(".git").exists() {
+            roots[1] = Some(dir.to_string_lossy().into_owned());
+            break;
+        }
+    }
+    roots
 }
 
 /// The scripts of the closest package.json, looking up to the top of the repository.
@@ -77,21 +114,77 @@ impl Here {
         *self = Here::default();
     }
 
+    pub fn defer(&mut self) {
+        self.refresh();
+        self.pending = Some(Checks::default());
+    }
+
+    pub fn needs_checks(&self) -> bool {
+        self.pending.as_ref().is_some_and(|c| c.scripts || !c.paths.is_empty())
+    }
+
+    pub fn take_checks(&mut self) -> Option<Checks> {
+        let needed = self.needs_checks();
+        self.pending.take().filter(|_| needed)
+    }
+
+    pub fn merge(&mut self, checked: Here) {
+        self.refresh();
+        self.scripts.extend(checked.scripts);
+        for (folder, paths) in checked.known {
+            self.known.entry(folder).or_default().extend(paths);
+        }
+    }
+
+    fn read_scripts(&mut self, folder: &str) -> Option<&HashSet<String>> {
+        if let Some(todo) = &mut self.pending {
+            if !self.scripts.contains_key(folder) {
+                todo.scripts = true;
+                return None;
+            }
+        }
+        self.scripts.entry(folder.to_owned()).or_insert_with(|| scripts(folder)).as_ref()
+    }
+
+    /// Only suggest literal script names that form a single shell word.
+    pub fn completions(&mut self, folder: &str, typed: &str) -> Vec<String> {
+        let Some((tool, rest)) = typed.split_once(' ') else { return vec![] };
+        if !matches!(tool, "npm" | "pnpm" | "yarn" | "bun") || !rest.starts_with("run ") {
+            return vec![];
+        }
+        self.refresh();
+        self.read_scripts(folder)
+            .into_iter().flatten().filter(|s| !s.starts_with('-') && !s.is_empty() && util::quote(s) == **s)
+            .map(|s| format!("{tool} run {s}")).filter(|c| c.starts_with(typed) && c != typed).collect()
+    }
+
+    fn refresh(&mut self) {
+        if self.pending.is_none() && self.at.map_or(true, |t| t.elapsed() > FRESH) {
+            *self = Here { at: Some(Instant::now()), ..Default::default() };
+        }
+    }
+
     pub fn works(&mut self, cmd: &str, folder: &str) -> bool {
         if !folder.starts_with('/') {
             return true;
         }
-        if self.at.map_or(true, |t| t.elapsed() > FRESH) {
-            *self = Here { at: Some(Instant::now()), ..Default::default() };
-        }
+        self.refresh();
         let mut words = cmd.split_whitespace();
-        if let (Some("npm" | "pnpm" | "yarn"), Some("run"), Some(script)) = (words.next(), words.next(), words.next()) {
-            let all = self.scripts.entry(folder.to_owned()).or_insert_with(|| scripts(folder));
-            return script.starts_with('-') || all.as_ref().map_or(true, |a| a.contains(script)); // can't read it: no telling
+        if let (Some("npm" | "pnpm" | "yarn" | "bun"), Some("run"), Some(script)) = (words.next(), words.next(), words.next()) {
+            let all = self.read_scripts(folder);
+            return script.starts_with('-') || all.map_or(true, |a| a.contains(script)); // can't read it: no telling
         }
         let Some((path, _)) = target(cmd) else { return true };
         let known = self.known.entry(folder.to_owned()).or_default();
-        *known.entry(path.clone()).or_insert_with(|| exists(folder, &path))
+        let directory = cmd.starts_with("cd ");
+        let key = format!("{directory}:{path}");
+        if let Some(todo) = &mut self.pending {
+            if !known.contains_key(&key) {
+                todo.paths.insert((path, directory));
+                return true;
+            }
+        }
+        *known.entry(key).or_insert_with(|| exists(folder, &path, directory))
     }
 
     /// The part before the file, to offer when the file isn't here: `base64 -i`

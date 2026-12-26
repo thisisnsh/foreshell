@@ -6,51 +6,90 @@ use regex::Regex;
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::{LazyLock, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// What's staged: how and which files, and git's own description, which differs whenever they do.
 #[derive(Clone, Default)]
-struct Staged {
+pub struct Staged {
+    pub signals: crate::tree::Signals,
+    pub branches: Vec<String>,
     files: Vec<(char, String)>,
     id: String,
 }
 
+static EPOCH: AtomicU64 = AtomicU64::new(0);
 static CACHE: LazyLock<Mutex<HashMap<String, (Instant, Staged)>>> = LazyLock::new(Default::default);
 
 fn git(cwd: &str, args: &[&str], ms: u64) -> Option<String> {
     if !std::path::Path::new(cwd).is_dir() {
         return None;
     }
-    let r = util::run(Command::new("git").args(["-C", cwd]).args(args), "", Duration::from_millis(ms)).ok()?;
+    let r = util::run(Command::new("git").args(["-C", cwd, "-c", "core.fsmonitor=false"]).args(args), "", Duration::from_millis(ms)).ok()?;
     (r.code == 0).then_some(r.stdout)
 }
 
-fn staged(cwd: &str) -> Staged {
-    if let Some((t, f)) = util::lock(&CACHE).get(cwd) {
-        if t.elapsed() < Duration::from_secs(2) {
-            return f.clone();
+pub fn cached(cwd: &str) -> Option<Staged> {
+    util::lock(&CACHE).get(cwd).filter(|(t, _)| t.elapsed() < Duration::from_secs(2)).map(|(_, s)| s.clone())
+}
+
+pub fn staged(cwd: &str) -> Staged {
+    let epoch = EPOCH.load(Ordering::Acquire);
+    if let Some(s) = cached(cwd) { return s; }
+    if crate::here::roots(cwd)[1].is_none() { return Staged::default(); }
+    let raw = git(cwd, &["-c", "core.quotepath=off", "diff", "--cached", "--raw", "--no-renames", "--abbrev=40"], 500);
+    let mut signals = crate::tree::Signals { staged: raw.as_ref().map(|id| !id.is_empty()), ..Default::default() };
+    if raw.is_some() {
+        if let Some(status) = git(cwd, &["--no-optional-locks", "status", "--porcelain=v2", "--branch", "--untracked-files=no", "--ignore-submodules=all"], 150) {
+            for line in status.lines() {
+                if let Some(counts) = line.strip_prefix("# branch.ab ") {
+                    if let Some((ahead, behind)) = counts.split_once(' ') {
+                        signals.ahead = ahead != "+0";
+                        signals.behind = behind != "-0";
+                    }
+                } else if line.starts_with("1 ") || line.starts_with("2 ") {
+                    signals.dirty |= line.as_bytes().get(3).is_some_and(|c| *c != b'.');
+                }
+            }
         }
     }
-    let id = git(cwd, &["-c", "core.quotepath=off", "diff", "--cached", "--raw", "--no-renames", "--abbrev=40"], 500).unwrap_or_default();
+    let branches = if raw.is_some() {
+        git(cwd, &["for-each-ref", "--sort=-committerdate", "--count=64", "--format=%(HEAD)%(refname:short)", "refs/heads/"], 100)
+            .unwrap_or_default().lines().filter_map(|l| l.strip_prefix(' '))
+            .filter(|s| !s.starts_with('-') && !s.is_empty()).map(util::quote).collect()
+    } else { vec![] };
+    let id = raw.unwrap_or_default();
     // :100644 100644 1234abc 5678def M<tab>path
     let file = |l: &str| l.split_once('\t').and_then(|(how, path)| Some((how.rsplit(' ').next()?.chars().next()?, path.to_owned())));
-    let now = Staged { files: id.lines().filter_map(file).collect(), id };
+    let now = Staged { signals, branches, files: id.lines().filter_map(file).collect(), id };
     let mut cache = util::lock(&CACHE);
     if cache.len() > 200 {
         cache.clear();
     }
-    cache.insert(cwd.to_owned(), (Instant::now(), now.clone()));
+    // A command in another tab can invalidate the snapshot while Git is running.
+    if EPOCH.load(Ordering::Acquire) == epoch {
+        cache.insert(cwd.to_owned(), (Instant::now(), now.clone()));
+    }
     now
 }
 
 /// The same for as long as the same changes are staged. None if there are none.
+impl Staged {
+    pub fn id(&self) -> Option<String> {
+        (!self.id.is_empty()).then(|| self.id.clone())
+    }
+}
+
+#[cfg(test)]
 pub fn staged_id(cwd: &str) -> Option<String> {
     Some(staged(cwd).id).filter(|id| !id.is_empty())
 }
 
 /// A command ran, so what's staged may be different now.
 pub fn forget_staged() {
-    util::lock(&CACHE).clear();
+    let mut cache = util::lock(&CACHE);
+    EPOCH.fetch_add(1, Ordering::Release);
+    cache.clear();
 }
 
 /// The staged changes in a few thousand characters, for the AI: code before docs and tests, and the
@@ -136,8 +175,9 @@ fn dir(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(d, _)| d)
 }
 
-pub fn commit_message(cwd: Option<&str>, prev: Option<&str>, lower: bool) -> Option<String> {
-    let mut files = cwd.map(|c| staged(c).files).unwrap_or_default();
+pub fn commit_message(snapshot: Option<&Staged>, prev: Option<&str>, lower: bool) -> Option<String> {
+    let mut files = snapshot.map(|s| s.files.clone()).unwrap_or_default();
+    if snapshot.is_some_and(|s| s.signals.staged == Some(false)) { return None; }
     if files.is_empty() {
         let prev = prev.filter(|p| shellparse::head(p) == "git add")?;
         files = shellparse::words(prev)

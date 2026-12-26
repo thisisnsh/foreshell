@@ -17,23 +17,27 @@ foreshell stats</pre><button type="button">Copy</button></div>
 <section id="usage-suggestions"><h2>Suggestions</h2>
 <p>A suggestion says “after this command, offer that one”. foreshell learns them by itself, starting from common ones and your shell history, and you can add your own.</p>
 <div class="code"><pre>foreshell suggestions
-foreshell suggestions add 'mkdir {a}' 'cd {a}' --count 50
-foreshell suggestions add 'cp {from} {to}' 'diff {from} {to}'
+foreshell teach
+foreshell teach 'mkdir {a}' 'cd {a}'
+foreshell suggestions prefer 'git add ...' 'git diff --cached'
+foreshell suggestions unprefer 'git add ...'
+foreshell teach 'cp {from} {to}' 'diff {from} {to}'
 
 # delete one
 foreshell suggestions remove 'git add ...' 'git push'</pre><button type="button">Copy</button></div>
 <table class="stack"><thead><tr><th>Write</th><th>To match</th></tr></thead><tbody>
 <tr><td class="m">{a}</td><td>One argument. Use any name you like.</td></tr><tr><td class="m">{user}/{repo}</td><td>Parts of one argument</td></tr><tr><td class="m">{files...}</td><td>One or more arguments</td></tr><tr><td class="m">...</td><td>Anything or nothing, in the first command only</td></tr><tr><td class="m">{message}</td><td>A commit message made from the names of your staged files, in the second command only. With nothing staged, you get the command up to there.</td></tr><tr><td class="m">{ai: short, past tense}</td><td>A commit message that the AI writes from your staged changes, and how you want it. In the message of a <code>git commit</code> only.</td></tr></tbody></table>
-<p>The count is how often you ran the second command after the first. The highest one that fits what you type goes first. Old uses slowly count less, so new habits take over. Change a count, with <kbd>←</kbd> <kbd>→</kbd> in the menu or by adding the suggestion again, and it stays at what you set.</p>
+<p>Run <code>foreshell teach</code> to open a form, or press <kbd>+</kbd> inside a group. Use <kbd>e</kbd> to edit a suggestion. A new suggestion gets a head start and keeps learning from what you run.</p>
+<p>Press <kbd>Enter</kbd> on a suggestion to prefer it. The one with a ★ comes first when it fits here. Pick another to replace it, or press <kbd>Enter</kbd> again to let foreshell choose.</p>
+<p>The read-only scores show the strength of each follow-up before your current context is considered. Older saved scores are kept.</p>
 <p>To delete one, press <kbd>Backspace</kbd> on it in the menu. It only comes back if you run it there twice again. <i>Remove all of these</i> clears everything after a command.</p></section>
 <section id="usage-pick"><h2>How it picks one</h2>
-<p>foreshell looks at commands that start with what you typed, and asks these questions in order. It stops at the first one with a clear answer. If none is clear, it shows the top one anyway.</p>
-<ol><li>What usually follows your last three commands?</li><li>Your last two?</li><li>Your last one?</li><li>The same kind of command, like any <code>git fetch</code>?</li><li>What do you run most lately?</li></ol>
-<p>What you've done in this folder counts more. A command you ran only once gives way to one you use more, or to a common one. <code>cd</code>, <code>cat</code>, <code>npm run</code> and a few others are left out when the folder, file or script isn't there.</p></section>
+<p>foreshell combines recent habits with what usually comes after your last few commands. A pattern seen only once has little influence. Your current tab, folder, package and repository matter, along with whether the last command succeeded.</p>
+<p>Choosing another option or dismissing a suggestion helps next time. When several choices share a beginning, you might see just that part, like <code>npm run</code>. Local scripts and Git branches can appear even on their first use.</p></section>
 <section id="usage-move"><h2>Export and import suggestions</h2>
 <div class="code"><pre>foreshell suggestions export my-suggestions.json
 foreshell suggestions import my-suggestions.json</pre><button type="button">Copy</button></div>
-<p>The file has the ones you set and the ones foreshell learned. It leaves out web addresses, ids and your folders in the learned ones, but look through it before you share it. Importing adds to what's there. Where both have the same one, the count in the file is used.</p></section>
+<p>The file has the ones you set and the ones foreshell learned. It leaves out web addresses, ids and your folders in the learned ones, but look through it before you share it. Importing adds to what's there. The file includes preferences and replaces matching rules.</p></section>
 <section id="usage-settings"><h2>Settings</h2>
 <div class="code"><pre>foreshell settings
 foreshell settings list always</pre><button type="button">Copy</button></div>
@@ -47,8 +51,8 @@ foreshell settings list always</pre><button type="button">Copy</button></div>
 <section id="usage-commit"><h2>AI commit messages</h2>
 <p>After <code>git add</code>, foreshell suggests a commit twice: with a message the AI wrote from your staged changes, and with one made from the names of the files. Until the AI is done you see the other one, and it never changes what you've accepted. <code>git commit -am</code> only has the one from the names.</p>
 <p>To have it write in your style, add a suggestion that says how. With AI off, none of these are suggested or listed.</p>
-<div class="code"><pre>foreshell suggestions add 'git add ...' 'git commit -m "{ai: lowercase, short}"'
-foreshell suggestions add 'git add {file}' 'git commit -m "{file}: {ai: short}"'</pre><button type="button">Copy</button></div></section>
+<div class="code"><pre>foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, short}"'
+foreshell teach 'git add {file}' 'git commit -m "{file}: {ai: short}"'</pre><button type="button">Copy</button></div></section>
 <section id="usage-ai"><h2>Choose an AI model</h2>
 <p>On a Mac with Apple silicon and macOS 26 or newer, foreshell uses Apple's on-device model. It needs Apple Intelligence turned on. You can use another model instead:</p>
 <div class="code"><pre># a model in Ollama
@@ -63,4 +67,4 @@ foreshell settings ai off</pre><button type="button">Copy</button></div>
 <p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
-<tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>
+<tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell teach</td><td>Teach a follow-up</td></tr><tr><td class="m">foreshell update [VERSION]</td><td>Install the latest or a specific version</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr><tr><td class="m">foreshell forget TEXT</td><td>Deletes recorded commands that contain the text</td></tr><tr><td class="m">foreshell install</td><td>Sets up your shell</td></tr><tr><td class="m">foreshell uninstall</td><td>Removes it from your shell</td></tr></tbody></table></section>

@@ -11,8 +11,8 @@
 //!     {ai: ...}   in THEN: a commit message the AI writes, and how. Gone while the AI is off
 //!     {{x}}       a literal {x}
 //!
-//! The count is how many uses it's worth. One that a person set stays as it is, others are learned
-//! (see `tree`). People's own are in ~/.foreshell/suggestions.json, which is safe to edit by hand.
+//! Existing manual weights remain readable. Newly taught suggestions start with a small
+//! prior, and a preferred suggestion takes precedence while its context matches.
 use crate::shellparse::{self as sp, Tok};
 use crate::store::is_sensitive;
 use crate::util;
@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-/// Enough to come before what's learned.
-pub const DEFAULT_COUNT: i64 = 100;
+/// An initial prior. As real observations accumulate they outweigh this.
+pub const DEFAULT_COUNT: i64 = 4;
 pub const MOST: i64 = 1000;
 pub const ANY: &str = "...";
 
@@ -45,8 +45,19 @@ impl From<String> for Problem {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+/// Pinning a built-in or learned rule must be reversible without teaching it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum Origin {
+    #[default]
+    Legacy,
+    Taught,
+    Pin,
+}
+
+#[derive(Clone, Debug, PartialEq, Default)]
 pub struct Link {
+    pub preferred: bool,
+    pub origin: Origin,
     pub id: i64,
     pub when: String,
     pub then: String,
@@ -56,7 +67,19 @@ pub struct Link {
 
 impl Link {
     pub fn json(&self) -> Value {
-        json!({"id": self.id, "when": self.when, "then": self.then, "count": self.count, "ts": self.ts})
+        let mut row = json!({"id": self.id, "when": self.when, "then": self.then, "count": self.count, "ts": self.ts});
+        if self.preferred { row["preferred"] = json!(true); }
+        if self.origin == Origin::Pin { row["pin_only"] = json!(true); }
+        if self.origin == Origin::Taught { row["taught"] = json!(true); }
+        row
+    }
+
+    pub fn from_row(r: &Value) -> Result<Self, Problem> {
+        let (when, then, count) = validate(&r["when"], &r["then"], &count_of(r))?;
+        let preferred = r["preferred"] == true;
+        let origin = if preferred && r["pin_only"] == true { Origin::Pin }
+            else if r["taught"] == true { Origin::Taught } else { Origin::Legacy };
+        Ok(Self { when, then, count, preferred, origin, ..Self::default() })
     }
 }
 
@@ -374,11 +397,13 @@ impl Links {
                     continue;
                 }
                 let (when, then) = removal(r["when"].as_str().unwrap_or(""), r["then"].as_str().unwrap_or("")).map_err(|e| e.0)?;
-                removed.push(Link { id: 0, when, then, count: 0, ts: r["ts"].as_f64().unwrap_or(saved) });
+                removed.push(Link { id: 0, when, then, count: 0, ts: r["ts"].as_f64().unwrap_or(saved), ..Link::default() });
                 continue;
             }
-            let (when, then, count) = validate(&r["when"], &r["then"], &count_of(r)).map_err(|e| e.0)?;
-            items.push(Link { id: r["id"].as_i64().unwrap_or(n as i64 + 1), when, then, count, ts: r["ts"].as_f64().unwrap_or(saved) });
+            let mut item = Link::from_row(r).map_err(|e| e.0)?;
+            item.id = r["id"].as_i64().unwrap_or(n as i64 + 1);
+            item.ts = r["ts"].as_f64().unwrap_or(saved);
+            items.push(item);
         }
         if items.iter().map(|x| x.id).collect::<HashSet<_>>().len() != items.len() {
             for (n, x) in items.iter_mut().enumerate() {
@@ -409,44 +434,69 @@ impl Links {
         self.items.iter().position(|x| x.id == id).ok_or_else(|| format!("There is no suggestion {id}.").into())
     }
 
-    /// Add a suggestion, or change the one with this id. The same pair is never stored twice.
+    fn put_row(&mut self, mut row: Link, id: Option<i64>) -> Result<Link, Problem> {
+        let same = self.items.iter().find(|x| x.when == row.when && x.then == row.then).map(|x| x.id);
+        if let Some(id) = id {
+            self.index(id)?;
+            if same.is_some_and(|s| s != id) {
+                return Err("You already have that suggestion.".into());
+            }
+        }
+        row.id = id.or(same).unwrap_or_else(|| self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1);
+        row.ts = util::now();
+        self.removed.retain(|x| x.when != row.when || x.then != row.then);
+        self.items.retain(|x| x.id != row.id);
+        if row.preferred {
+            self.clear_preference(&row.when);
+        }
+        self.items.push(row.clone());
+        Ok(row)
+    }
+
+    #[cfg(test)]
     pub fn put(&mut self, when: &Value, then: &Value, count: &Value, id: Option<i64>) -> Result<Link, Problem> {
         self.writable()?;
         let (when, then, count) = validate(when, then, count)?;
-        let same = self.items.iter().position(|x| x.when == when && x.then == then);
-        let i = match (id, same) {
-            (Some(id), same) => {
-                let i = self.index(id)?;
-                if same.is_some_and(|s| s != i) {
-                    return Err("You already have that suggestion.".into());
-                }
-                i
-            }
-            (None, Some(i)) => i,
-            (None, None) => {
-                let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                self.items.push(Link { id, when: String::new(), then: String::new(), count, ts: 0.0 });
-                self.items.len() - 1
-            }
-        };
-        self.removed.retain(|x| x.when != when || x.then != then);
-        self.items[i] = Link { id: self.items[i].id, when, then, count, ts: util::now() };
+        let x = self.put_row(Link { when, then, count, ..Link::default() }, id)?;
         self.save()?;
-        Ok(self.items[i].clone())
+        Ok(x)
     }
 
-    /// Add many at once. One that's there already gets the new count.
-    pub fn merge(&mut self, rows: &[(String, String, i64)]) -> Result<(), Problem> {
+    pub fn teach(&mut self, when: &str, then: &str, id: Option<i64>) -> Result<Link, Problem> {
         self.writable()?;
-        for (when, then, count) in rows {
-            self.removed.retain(|x| x.when != *when || x.then != *then);
-            match self.items.iter_mut().find(|x| x.when == *when && x.then == *then) {
-                Some(x) => (x.count, x.ts) = (*count, util::now()),
-                None => {
-                    let id = self.items.iter().map(|x| x.id).max().unwrap_or(0) + 1;
-                    self.items.push(Link { id, when: when.clone(), then: then.clone(), count: *count, ts: util::now() });
-                }
-            }
+        let (when, then, count) = validate(&json!(when), &json!(then), &json!(DEFAULT_COUNT))?;
+        let preferred = self.items.iter().any(|x| x.preferred && id.map_or(x.when == when && x.then == then, |id| x.id == id));
+        let x = self.put_row(Link { when, then, count, preferred, origin: Origin::Taught, ..Link::default() }, id)?;
+        self.save()?;
+        Ok(x)
+    }
+
+    fn clear_preference(&mut self, when: &str) {
+        self.items.retain_mut(|x| {
+            if x.when != when { return true; }
+            x.preferred = false;
+            x.origin != Origin::Pin
+        });
+    }
+
+    pub fn prefer(&mut self, when: &str, then: Option<&str>) -> Result<(), Problem> {
+        self.writable()?;
+        if let Some(then) = then {
+            let (when, then, count) = validate(&json!(when), &json!(then), &json!(1))?;
+            let mut row = self.items.iter().find(|x| x.when == when && x.then == then).cloned()
+                .unwrap_or(Link { when, then, count, origin: Origin::Pin, ..Link::default() });
+            row.preferred = true;
+            self.put_row(row, None)?;
+        } else {
+            self.clear_preference(when.trim());
+        }
+        self.save()
+    }
+
+    pub fn merge(&mut self, rows: &[Link]) -> Result<(), Problem> {
+        self.writable()?;
+        for row in rows {
+            self.put_row(row.clone(), None)?;
         }
         self.save()
     }
@@ -459,7 +509,7 @@ impl Links {
         let hit = |x: &Link| x.when == when && (then.is_empty() || x.then == then);
         self.items.retain(|x| !hit(x));
         self.removed.retain(|x| !hit(x));
-        self.removed.push(Link { id: 0, when, then, count: 0, ts: util::now() });
+        self.removed.push(Link { id: 0, when, then, count: 0, ts: util::now(), ..Link::default() });
         self.save()
     }
 
@@ -639,6 +689,23 @@ mod tests {
         std::fs::write(&p, r#"[{"when": "a", "then": "b"}, {"when": "c", "then": "d"}]"#).unwrap();
         b.refresh();
         assert!(b.error.is_none() && b.items[1].id == 2 && b.items[0].count == DEFAULT_COUNT);
+    }
+
+    #[test]
+    fn preferences_are_exclusive_and_reversible() {
+        let d = crate::testing::Dir::new();
+        let path = d.home().links();
+        let mut links = Links::open(&path);
+        let taught = links.teach("git add ...", "git diff", None).unwrap();
+        links.prefer("git add ...", Some("git diff")).unwrap();
+        assert!(Links::open(&path).items[0].preferred);
+        links.prefer("git add ...", Some("git status")).unwrap();
+        assert_eq!(links.items.iter().filter(|x| x.preferred).count(), 1);
+        links.prefer("git add ...", None).unwrap();
+        assert_eq!(links.items.len(), 1);
+        assert_eq!(links.items[0].id, taught.id);
+        assert_eq!(links.items[0].origin, Origin::Taught);
+        assert!(!links.items[0].preferred);
     }
 
     #[test]
