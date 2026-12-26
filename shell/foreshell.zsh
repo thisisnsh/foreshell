@@ -26,7 +26,7 @@ typeset -g _FORESHELL_LOADED=1
 
 typeset -g _fs_fd= _fs_watching= _fs_sugg= _fs_cmd= _fs_cwd= _fs_t0= _fs_last_buf=
 typeset -g _fs_sid="$$-$EPOCHSECONDS-$RANDOM"
-typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_lit=-1 _fs_burning=0 _fs_rest=0 _fs_shown=0 _fs_wait=0
+typeset -gi _fs_req=0 _fs_spawned=0 _fs_sel=0 _fs_mark=0 _fs_mark_end=0 _fs_hide=0 _fs_off=0 _fs_flick=0 _fs_lit=-1 _fs_burning=0 _fs_rest=0 _fs_shown=0 _fs_wait=0 _fs_more=0
 typeset -g _fs_mode= _fs_first= _fs_flicked=
 typeset -g _fs_key=left _fs_flicker=off _fs_keymap=emacs _fs_held= _fs_was=
 typeset -ga _fs_opts _fs_heat _fs_flame
@@ -128,6 +128,9 @@ _fs_render() {
       done
       if (( $#rows > 1 || (_fs_sel && $#rows) )); then
         open=1
+        local -i ROWS=5 total=$#rows top=1             # it scrolls to keep the chosen one in view
+        (( _fs_sel > ROWS )) && top=$(( _fs_sel - ROWS + 1 ))
+        rows=( "${(@)rows[top,top+ROWS-1]}" )
         for o in "${rows[@]}"; do
           line=${${o//$'\n'/ }[1,w]}
           if [[ $o == "$_fs_sugg" ]]; then
@@ -138,6 +141,7 @@ _fs_render() {
             POSTDISPLAY+=$'\n'"    $line"
           fi
         done
+        (( _fs_sel && total > top + ROWS - 1 )) && POSTDISPLAY+=$'\n'"    ↓ $(( total - top - ROWS + 1 )) more"
       fi
     fi
   fi
@@ -258,8 +262,13 @@ _fs_apply() {
   f=( "$@" )
   f=( "${(@)f//$_fs_RS/$_fs_NL}" )                 # a quoted part can have several lines
   _fs_valid && [[ $f[3] != "$BUFFER"* ]] && return 0   # someone is typing along what's there
-  _fs_sugg=$f[3] _fs_mode=$f[4]
   _fs_opts=( "${(@)f[5,-1]}" )
+  if (( _fs_more )) && _fs_valid; then             # only the list was asked for
+    _fs_opts=( "$_fs_sugg" "${(@)_fs_opts:#${(b)_fs_sugg}}" )
+  else
+    _fs_sugg=$f[3]
+  fi
+  _fs_more=0 _fs_mode=$f[4]
   _fs_render
   zle -R
   return 0
@@ -342,7 +351,15 @@ _fs_pre_redraw() {
     _fs_last_buf=$BUFFER
     _fs_sel=0 _fs_hide=0
     [[ -z $BUFFER ]] && _fs_off=0 _fs_sugg=         # cleared: start afresh
-    _fs_valid || { _fs_sugg= _fs_flicked= _fs_opts=(); _fs_request }   # typing along the ghost text keeps it
+    _fs_more=0
+    if ! _fs_valid; then
+      _fs_sugg= _fs_flicked= _fs_opts=()
+      _fs_request
+    elif (( typed < 0 || $#_fs_opts >= 20 )); then # typing along the ghost text keeps it, but
+      local -i before=$_fs_req                     # others may fit now that weren't in the list
+      _fs_request
+      _fs_more=$(( _fs_req != before ))
+    fi
   fi
   (( _fs_shown || $#_fs_sugg || _fs_sel || $#_fs_held )) && _fs_render
   return 0
@@ -368,6 +385,7 @@ _fs_accept_with() {
   if _fs_valid; then
     _fs_accepted $#BUFFER "$_fs_sugg"
     BUFFER=$_fs_sugg CURSOR=${#_fs_sugg} _fs_last_buf=$_fs_sugg _fs_sugg= _fs_opts=() _fs_sel=0
+    [[ $BUFFER == */ ]] && _fs_request               # a folder: go on with what's in it
     _fs_render
   else
     zle $1
@@ -384,6 +402,7 @@ foreshell-accept-word() {
     [[ $rest =~ '^[[:space:]]*[^[:space:]/]*/?' ]] && rest=$MATCH
     _fs_accepted $#BUFFER "$BUFFER$rest"
     BUFFER+=$rest CURSOR=$#BUFFER _fs_last_buf=$BUFFER
+    [[ $BUFFER == */ ]] && ! _fs_valid && _fs_request
     _fs_render
   else
     zle .forward-word

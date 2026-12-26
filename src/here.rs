@@ -1,5 +1,6 @@
 //! Does a command make sense in this folder? `npm run` needs the script in package.json, and `cd`
-//! and a few others need the folder or file to be there.
+//! and a few others need the folder or file to be there. And what is there that fits what's typed.
+use crate::names::{self, List, Lists};
 use crate::shellparse as sp;
 use crate::util;
 use serde_json::Value;
@@ -15,6 +16,7 @@ const FRESH: Duration = Duration::from_secs(2);
 pub struct Here {
     known: HashMap<String, HashMap<String, bool>>, // folder, command
     scripts: HashMap<String, Option<HashSet<String>>>,
+    names: Lists,
     at: Option<Instant>,
     pending: Option<Checks>,
 }
@@ -24,6 +26,7 @@ pub struct Here {
 pub struct Checks {
     scripts: bool,
     paths: HashSet<(String, bool)>,
+    names: HashSet<List>,
 }
 
 impl Checks {
@@ -34,6 +37,7 @@ impl Checks {
         for (path, directory) in self.paths {
             known.insert(format!("{directory}:{path}"), exists(folder, &path, directory));
         }
+        here.names = self.names.into_iter().map(|l| (l.clone(), l.read())).collect();
         here
     }
 }
@@ -120,7 +124,7 @@ impl Here {
     }
 
     pub fn needs_checks(&self) -> bool {
-        self.pending.as_ref().is_some_and(|c| c.scripts || !c.paths.is_empty())
+        self.pending.as_ref().is_some_and(|c| c.scripts || !c.paths.is_empty() || !c.names.is_empty())
     }
 
     pub fn take_checks(&mut self) -> Option<Checks> {
@@ -131,6 +135,7 @@ impl Here {
     pub fn merge(&mut self, checked: Here) {
         self.refresh();
         self.scripts.extend(checked.scripts);
+        self.names.extend(checked.names);
         for (folder, paths) in checked.known {
             self.known.entry(folder).or_default().extend(paths);
         }
@@ -146,13 +151,41 @@ impl Here {
         self.scripts.entry(folder.to_owned()).or_insert_with(|| scripts(folder)).as_ref()
     }
 
-    /// Only suggest literal script names that form a single shell word.
+    /// A list of what's there. None if it's to be read first.
+    fn names(&mut self, list: &List) -> Option<&Vec<names::Name>> {
+        if let Some(todo) = &mut self.pending {
+            if !self.names.contains_key(list) {
+                todo.names.insert(list.clone());
+                return None;
+            }
+        }
+        Some(self.names.entry(list.clone()).or_insert_with(|| list.read()))
+    }
+
+    /// Everything here that what's typed could go on with, the best first.
     pub fn completions(&mut self, folder: &str, typed: &str) -> Vec<String> {
+        if !folder.starts_with('/') {
+            return vec![];
+        }
+        self.refresh();
+        let mut all = self.script_names(folder, typed);
+        all.sort();
+        all.extend(names::completions(typed, folder, |l| self.names(l).cloned()));
+        all
+    }
+
+    /// `make test` is common, but not every Makefile has it.
+    pub fn makes(&mut self, folder: &str, cmd: &str) -> bool {
+        self.refresh();
+        self.names(&List::Make(folder.into())).map_or(true, |t| names::has_target(t, cmd))
+    }
+
+    /// Only suggest literal script names that form a single shell word.
+    fn script_names(&mut self, folder: &str, typed: &str) -> Vec<String> {
         let Some((tool, rest)) = typed.split_once(' ') else { return vec![] };
         if !matches!(tool, "npm" | "pnpm" | "yarn" | "bun") || !rest.starts_with("run ") {
             return vec![];
         }
-        self.refresh();
         self.read_scripts(folder)
             .into_iter().flatten().filter(|s| !s.starts_with('-') && !s.is_empty() && util::quote(s) == **s)
             .map(|s| format!("{tool} run {s}")).filter(|c| c.starts_with(typed) && c != typed).collect()

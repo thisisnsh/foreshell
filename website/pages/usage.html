@@ -9,6 +9,18 @@
 <p>In zsh, <kbd>←</kbd> dismisses the suggestions until you clear the line or run something, and <kbd>→</kbd> or <kbd>↓</kbd> brings them back sooner. To use <kbd>Esc</kbd> instead, run <code>foreshell settings dismiss esc</code>.</p>
 <p>In zsh, <kbd>⌥→</kbd> or <kbd>Alt-F</kbd> accepts one word at a time. Nothing is suggested on an empty line, except in bash 3.2, which can't tell foreshell what you're typing.</p>
 <p>The arrows only do this on the line you're typing. When you browse your history, they work as before.</p></section>
+<section id="usage-there"><h2>What's already there</h2>
+<p>foreshell also offers names that exist, even if you've never used them. What you did use comes first.</p>
+<table class="stack"><thead><tr><th>Type</th><th>To get</th></tr></thead><tbody>
+<tr><td class="m">cd</td><td>Folders, the ones that changed last first</td></tr>
+<tr><td class="m">cat, vim, cp …</td><td>Files and folders. After any other command, type a path with a <code>/</code>.</td></tr>
+<tr><td class="m">make</td><td>The targets in the Makefile. foreshell reads the file and never runs <code>make</code> for this.</td></tr>
+<tr><td class="m">npm run</td><td>The scripts in <code>package.json</code>. Also for pnpm, yarn and bun.</td></tr>
+<tr><td class="m">ssh, scp …</td><td>The hosts in <code>~/.ssh/config</code></td></tr>
+<tr><td class="m">git switch, merge …</td><td>Branches</td></tr>
+<tr><td class="m">git push, pull, fetch</td><td>Remotes, then branches</td></tr>
+<tr><td class="m">git add, git diff</td><td>Changed files, and new ones for <code>git add</code></td></tr></tbody></table>
+<p>In zsh, <kbd>↓</kbd> lists up to 20 and scrolls. When you accept a folder with a <code>/</code> at the end, it goes on with what's in it. In bash 4 or newer, type the start and press <kbd>→</kbd>. bash 3.2 can't show these.</p></section>
 <section id="usage-menus"><h2>Settings, suggestions and stats</h2>
 <div class="code"><pre>foreshell settings
 foreshell suggestions
@@ -33,7 +45,7 @@ foreshell suggestions remove 'git add ...' 'git push'</pre><button type="button"
 <p>To delete one, press <kbd>Backspace</kbd> on it in the menu. It only comes back if you run it there twice again. <i>Remove all of these</i> clears everything after a command.</p></section>
 <section id="usage-pick"><h2>How it picks one</h2>
 <p>foreshell combines recent habits with what usually comes after your last few commands. A pattern seen only once has little influence. Your current tab, folder, package and repository matter, along with whether the last command succeeded.</p>
-<p>Choosing another option or dismissing a suggestion helps next time. When several choices share a beginning, you might see just that part, like <code>npm run</code>. Local scripts and Git branches can appear even on their first use.</p></section>
+<p>Choosing another option or dismissing a suggestion helps next time. When several choices share a beginning, you might see just that part, like <code>npm run</code>.</p></section>
 <section id="usage-move"><h2>Export and import suggestions</h2>
 <div class="code"><pre>foreshell suggestions export my-suggestions.json
 foreshell suggestions import my-suggestions.json</pre><button type="button">Copy</button></div>

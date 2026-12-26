@@ -13,7 +13,6 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Default)]
 pub struct Staged {
     pub signals: crate::tree::Signals,
-    pub branches: Vec<String>,
     files: Vec<(char, String)>,
     id: String,
 }
@@ -53,15 +52,10 @@ pub fn staged(cwd: &str) -> Staged {
             }
         }
     }
-    let branches = if raw.is_some() {
-        git(cwd, &["for-each-ref", "--sort=-committerdate", "--count=64", "--format=%(HEAD)%(refname:short)", "refs/heads/"], 100)
-            .unwrap_or_default().lines().filter_map(|l| l.strip_prefix(' '))
-            .filter(|s| !s.starts_with('-') && !s.is_empty()).map(util::quote).collect()
-    } else { vec![] };
     let id = raw.unwrap_or_default();
     // :100644 100644 1234abc 5678def M<tab>path
     let file = |l: &str| l.split_once('\t').and_then(|(how, path)| Some((how.rsplit(' ').next()?.chars().next()?, path.to_owned())));
-    let now = Staged { signals, branches, files: id.lines().filter_map(file).collect(), id };
+    let now = Staged { signals, files: id.lines().filter_map(file).collect(), id };
     let mut cache = util::lock(&CACHE);
     if cache.len() > 200 {
         cache.clear();

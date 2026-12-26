@@ -38,6 +38,7 @@ Then run `foreshell`. If the command isn't found, use `~/.foreshell/bin/foreshel
 - zsh: → accepts the suggestion, ↓ shows more options, ← dismisses the suggestions until the line is cleared or run, and → brings them back.
 - bash 4 or newer: → accepts, → again shows the next option, and after the last one what you typed.
 - bash 3.2, the one in macOS: a dim line above the prompt shows the likeliest next command, and Ctrl-] accepts it.
+- It also completes names that exist, even if the user never used them: files, folders, git branches, remotes and changed files, make targets, `package.json` scripts and the hosts in `~/.ssh/config`. It only reads them. Not in bash 3.2.
 - Nothing is suggested on an empty line, except in bash 3.2.
 - `foreshell settings` lists the settings. `foreshell settings NAME VALUE` changes one.
 - `foreshell update` installs the latest release. `foreshell update 0.2.0` selects a specific version. These commands require 0.4.0 or newer. On older versions use the installer or Homebrew.

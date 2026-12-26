@@ -102,6 +102,8 @@ pub enum Step {
     Outcome,
     Project,
     Feedback,
+    /// A name that's there, like a file or a branch
+    Here,
     /// Once, or never: common commands
     Rest,
 }
@@ -117,6 +119,7 @@ impl Step {
             Step::Outcome => "how the last command ended",
             Step::Project => "what you use in this project",
             Step::Feedback => "your corrections",
+            Step::Here => "it's there",
             Step::Rest => "fits what you typed",
         }
     }
@@ -519,19 +522,14 @@ impl Tree {
         out
     }
 
-    #[cfg(test)]
     pub fn predict(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals) -> Vec<Found> {
-        self.with_branches(before, folder, typed, signals, &[])
-    }
-
-    pub fn with_branches(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals, branches: &[String]) -> Vec<Found> {
         let cwd = folder.unwrap_or("");
         if let Some(w) = self.warm.get(typed) {
             if w.signals == signals && w.folder == cwd && w.before == before && w.ai == self.ai && w.at.elapsed().as_millis() < 1500 {
                 return w.found.clone();
             }
         }
-        let found = self.score(before, folder, typed, signals, branches);
+        let found = self.score(before, folder, typed, signals);
         if self.here.as_ref().is_some_and(Here::needs_checks) { return vec![]; }
         if self.here.is_some() && typed.len() == 1 {
             if self.warm.len() >= 8 { self.warm.clear(); }
@@ -543,7 +541,7 @@ impl Tree {
         found
     }
 
-    fn score(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals, branches: &[String]) -> Vec<Found> {
+    fn score(&mut self, before: &[&str], folder: Option<&str>, typed: &str, signals: Signals) -> Vec<Found> {
         struct Item {
             cmd: String,
             id: Option<u32>,
@@ -590,17 +588,16 @@ impl Tree {
             have.insert(cmd.to_owned());
             items.push(Item { cmd: cmd.to_owned(), id: Some(*id), runs: self.runs[*id as usize - 1], common: None, score: 0.0, step: Step::Rest, count: [0.0; 6] });
         }
-        let mut scripts = match (&mut self.here, folder) {
-            (Some(h), Some(f)) => h.completions(f, typed),
-            _ => vec![],
-        };
-        // Resolve the argument only after the action is known. Local branches
-        // and package scripts can be entirely new to the history.
-        scripts.sort();
-        if let Some(action) = ["git switch ", "git checkout ", "git merge "].into_iter().find(|a| typed.starts_with(a)) {
-            scripts.extend(branches.iter().map(|name| format!("{action}{name}")));
+        // Names that are there can be entirely new to the history: files, branches, scripts.
+        // `cd web/` and `cd web` are the same, and the way it's in the history stays.
+        let mut there: HashMap<String, usize> = HashMap::new();
+        if let (Some(h), Some(f)) = (&mut self.here, folder) {
+            for (i, cmd) in h.completions(f, typed).into_iter().enumerate() {
+                let other = cmd.strip_suffix('/').map_or_else(|| format!("{cmd}/"), str::to_owned);
+                there.insert(if have.contains(&other) && !have.contains(&cmd) { other } else { cmd }, i);
+            }
         }
-        for cmd in follows.keys().chain(ch.set.keys()).chain(&scripts).filter(|c| fits(c)) {
+        for cmd in follows.keys().chain(ch.set.keys()).chain(there.keys()).filter(|c| fits(c)) {
             if have.insert(cmd.clone()) {
                 items.push(Item { cmd: cmd.clone(), id: None, runs: 0, common: None, score: 0.0, step: Step::Rest, count: [0.0; 6] });
             }
@@ -623,6 +620,12 @@ impl Tree {
         let mut starts: BTreeMap<String, u32> = BTreeMap::new();
         if let (Some(h), Some(folder)) = (&mut self.here, folder) {
             items.retain(|x| {
+                if there.contains_key(&x.cmd) {
+                    return true;
+                }
+                if x.runs == 0 && x.common.is_some() && x.cmd.starts_with("make ") && !h.makes(folder, &x.cmd) {
+                    return false;
+                }
                 if h.works(&x.cmd, folder) {
                     return true;
                 }
@@ -669,16 +672,20 @@ impl Tree {
             x.count[5] = if outcome.is_some() && !ch.taught.contains(&x.cmd) { ch.count(&x.cmd, get(outcome)) } else { get(outcome) };
             // Even a single recent command can break a tie. Use a weak prior for
             // unseen common commands in their published order.
-            let argument = scripts.iter().position(|c| c == &x.cmd).map_or(0.0, |i| 0.2 / (1.0 + i as f64));
-            let common = x.common.map_or(argument, |i| 0.25 / (1.0 + i as f64 * 0.015));
+            // Names that are there come in the order they have, after those used before.
+            let place = there.get(&x.cmd);
+            let name = place.map_or(0.0, |i| 0.16 / (1.0 + *i as f64)); // after the common ones: `code .`
+            let common = x.common.map_or(0.0, |i| 0.25 / (1.0 + i as f64 * 0.015)).max(name);
             let session: f64 = before.iter().rev().enumerate().filter(|(_, c)| **c == x.cmd)
                 .map(|(i, _)| 1.0 / (i + 1) as f64).sum();
             x.count[4] = match x.runs {
                 0 => common.max(0.001),
+                1 if place.is_some() => 0.3 + lately * 0.02,
                 1 => common.max(lately * 0.02),
                 _ => lately + local + if here >= TWICE { 10.0 * here } else { 0.0 } + session * 2.0,
             };
             if local > lately { x.step = Step::Project; }
+            if place.is_some() && x.runs < 2 { x.step = Step::Here; }
         }
 
         // Blend normalized estimates, starting with recent usage. The contribution of
@@ -729,7 +736,7 @@ impl Tree {
                 if failed && matches!(previous.as_str(), "mkdir" | "git clone") && x.cmd.starts_with("cd ") { p *= 0.1; }
                 if x.id.is_some_and(|id| self.risky[id as usize - 1]) && typed.len() < 3 { p *= 0.1; }
             }
-            if x.runs == 1 && x.count[3] < 1.4 && !ch.set.contains_key(&x.cmd) { p *= 0.1; }
+            if x.runs == 1 && !there.contains_key(&x.cmd) && x.count[3] < 1.4 && !ch.set.contains_key(&x.cmd) { p *= 0.1; }
             x.score = p;
         }
         let total = items.iter().map(|x| x.score).sum::<f64>().max(1e-12);
@@ -749,7 +756,7 @@ impl Tree {
         let mut out: Vec<Found> = items.iter().map(shown).collect();
 
         // 5. What ran once says little: only its start, if that's used more, or a common one
-        let once = items.first().filter(|x| x.runs == 1 && x.common.is_none() && !ch.set.contains_key(&x.cmd) && x.count[3] < TWICE && x.count[2] < TWICE).map(|x| x.cmd.clone());
+        let once = items.first().filter(|x| x.runs == 1 && x.common.is_none() && !there.contains_key(&x.cmd) && !ch.set.contains_key(&x.cmd) && x.count[3] < TWICE && x.count[2] < TWICE).map(|x| x.cmd.clone());
         if let Some(cmd) = once {
             let used = |start: &str| {
                 let same = |c: &str| c.strip_prefix(start).is_some_and(|r| r.is_empty() || r.starts_with(' '));
@@ -1167,7 +1174,33 @@ mod tests {
         t.here = Some(Here::default());
         assert_eq!(top(&mut t, cwd, &[], "npm run q"), "npm run quick-check");
         assert_eq!(top(&mut t, cwd, &[], "npm run e"), "");
-        assert_eq!(t.with_branches(&[], Some(cwd), "git switch f", Signals::default(), &["feature/test".into()])[0].cmd, "git switch feature/test");
+        // Used once is better than never.
+        std::fs::write(d.path().join("package.json"), r#"{"scripts":{"alpha":"x","beta":"x","gamma":"x"}}"#).unwrap();
+        run(&mut t, cwd, &["npm run beta", "ls"]);
+        assert_eq!(t.rank(&["ls"], Some(cwd), "npm run ").iter().map(|f| f.cmd.as_str()).collect::<Vec<_>>(), ["npm run beta", "npm run alpha", "npm run gamma"]);
+    }
+
+    #[test]
+    fn names_that_are_there() {
+        let d = crate::testing::Dir::new();
+        let w = d.path().to_str().unwrap();
+        for f in ["web", "worker", "docs"] { std::fs::create_dir(d.path().join(f)).unwrap(); }
+        std::fs::write(d.path().join("notes.txt"), "").unwrap();
+        let mut t = Tree { here: Some(Here::default()), ..Tree::default() };
+        assert_eq!(first(&mut t, w, &[], "cd we"), ("cd web".into(), Step::Here));
+        assert_eq!(top(&mut t, w, &[], "cat n"), "cat notes.txt");
+        assert!(top(&mut t, w, &[], "rm n").is_empty()); // not something to suggest by itself
+        // The common ones are only for a Makefile that has them.
+        assert_eq!(top(&mut t, w, &[], "make "), "");
+        std::fs::write(d.path().join("Makefile"), "deploy:\nbuild:\n").unwrap();
+        run(&mut t, w, &["cd docs/", "ls"]);
+        let all = |t: &mut Tree, typed: &str| t.rank(&["ls"], Some(w), typed).into_iter().map(|f| f.cmd).collect::<Vec<_>>();
+        assert_eq!(all(&mut t, "make "), ["make deploy", "make build"]);
+        // One you went to comes first, and once.
+        let cd = all(&mut t, "cd ");
+        assert!(cd[0] == "cd docs/" && !cd.contains(&"cd docs".into()) && cd.contains(&"cd web".into()), "{cd:?}");
+        again(&mut t, 3, w, &["cd worker", "ls"]);
+        assert_eq!(all(&mut t, "cd ")[0], "cd worker");
     }
 
     #[test]

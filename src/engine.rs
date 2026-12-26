@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 pub const US: char = '\x1f';
 pub const RS: char = '\x1e';
 const BACK: usize = 3; // commands that decide what's next
-const OPTIONS: usize = 5; // to choose from
+const OPTIONS: usize = 5; // to choose from, at a time
+const SCROLL: usize = 20; // in zsh, where the list can scroll
 const AGAIN: Duration = Duration::from_secs(60); // before the AI is asked something it had no answer to
 
 #[derive(Default)]
@@ -185,8 +186,7 @@ impl crate::eval::Guess for Replay {
 fn git_for(cwd: &str, buffer: &str) -> Option<msggen::Staged> {
     if cwd.is_empty() || !("git ".starts_with(buffer) || buffer.starts_with("git ")) { return None; }
     msggen::cached(cwd).or_else(|| {
-        ["git commit", "git switch ", "git checkout ", "git merge "].iter()
-            .any(|s| s.starts_with(buffer) || buffer.starts_with(s)).then(|| msggen::staged(cwd))
+        ("git commit".starts_with(buffer) || buffer.starts_with("git commit")).then(|| msggen::staged(cwd))
     })
 }
 
@@ -231,16 +231,16 @@ impl State {
         let mut staged: Option<Option<String>> = None;
         let mut signals = ctx.git.as_ref().map(|s| s.signals).unwrap_or_default();
         signals.exit = ctx.exit;
-        let branches = ctx.git.as_ref().map_or(&[][..], |s| s.branches.as_slice());
-        let found = self.tree.with_branches(&refs(&ctx.before), cwd, buf, signals, branches);
+        let found = self.tree.predict(&refs(&ctx.before), cwd, buf, signals);
         let yours = found.first().and_then(|f| f.yours);
         let (mut cands, mut ask): (Vec<Cand>, Option<Ask>) = (vec![], None);
         let fits = |c: &str| c.starts_with(buf) && c != buf && is_usable(c);
         for f in found {
             let source = match f.step {
                 _ if f.yours.is_some() => "yours",
+                Step::Here if f.runs == 0 => "here",
                 Step::Rest if f.runs == 0 => "common",
-                Step::Rest | Step::Recent => "history",
+                Step::Rest | Step::Recent | Step::Here => "history",
                 _ => "next",
             };
             let mut texts: Vec<(String, &'static str)> = vec![];
@@ -295,18 +295,18 @@ impl State {
         if st.first.is_none() && !buffer.is_empty() {
             st.first = top.map(str::to_owned);
         }
-        st.visible = cands.iter().take(OPTIONS).map(|c| c.cmd.clone()).collect();
-        for c in cands.iter().take(OPTIONS).rev() {
+        st.visible = cands.iter().take(SCROLL).map(|c| c.cmd.clone()).collect();
+        for c in cands.iter().take(SCROLL).rev() {
             st.sources.retain(|s| s.0 != c.cmd);
             st.sources.push((c.cmd.clone(), c.source));
         }
     }
 }
 
-fn reply_fields(cfg: &Cfg, rid: &str, d: &Decision, top: Option<&str>) -> Vec<String> {
+fn reply_fields(cfg: &Cfg, rid: &str, d: &Decision, top: Option<&str>, options: usize) -> Vec<String> {
     let list = if cfg.always && d.show { "list" } else { "" };
     let mut f = vec!["S".into(), rid.into(), top.unwrap_or("").into(), list.into()];
-    f.extend(d.cands.iter().take(OPTIONS).map(|c| c.cmd.clone()));
+    f.extend(d.cands.iter().take(options).map(|c| c.cmd.clone()));
     f
 }
 
@@ -549,7 +549,7 @@ impl Engine {
         if buffer.is_empty() && kind == "p" {
             top = d.cands.first().map(|c| c.cmd.clone()); // bash 3.2 can't see what's typed, so this is all it gets
         }
-        to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref()));
+        to.send(&reply_fields(&self.cfg, rid, &d, top.as_deref(), if kind == "P" { SCROLL } else { OPTIONS }));
         if d.ask.is_some() && !buffer.is_empty() {
             self.write(Job { to: (kind == "P").then(|| (to.clone(), rid.into())), sid: sid.into(), ctx });
         }
@@ -687,7 +687,7 @@ impl Worker {
             if let (Some((shell, rid)), true) = (&job.to, round > 0 || d.ask.is_none()) {
                 let top = d.top();
                 st.offered(&job.sid, &job.ctx.buffer, top.as_deref(), &d.cands);
-                shell.send(&reply_fields(&eng.cfg, rid, &d, top.as_deref()));
+                shell.send(&reply_fields(&eng.cfg, rid, &d, top.as_deref(), SCROLL));
             }
             drop(st);
             let Some(ask) = d.ask else { return Ok(()) };
@@ -873,7 +873,7 @@ mod tests {
             let e = engine(&d, over);
             run(&e, "s", "/w", &["make"]);
             let p = e.predict("s", "1", "/w", buffer).0;
-            reply_fields(&e.cfg, "1", &p, p.top().as_deref())
+            reply_fields(&e.cfg, "1", &p, p.top().as_deref(), OPTIONS)
         };
         let always = json!({"suggestions.list": "always"});
         let r = reply(always.clone(), "e");

@@ -19,6 +19,8 @@ Website: [foreshell.dev](https://foreshell.dev)
   command you run, in every tab. What you do in a folder counts more there.
 * **Has more than one idea.** Not the one you wanted? Press `↓` to see the other options, or
   `←` to dismiss them all. In bash, press `→` again.
+* **Knows what's there.** It completes files, folders, git branches, make targets, scripts and SSH hosts, even
+  ones you've never used. Press `↓` to go through them.
 * **Takes your corrections.** Teach it a follow-up, pick a favorite, or remove a suggestion.
 * **Writes your commit messages.** Apple's AI or yours reads what you staged and says what changed. AI never
   picks commands, and it's optional.
@@ -136,6 +138,24 @@ shows the next command before you type.
 
 `foreshell settings` and `foreshell suggestions` open menus in the terminal, with `Tab` between them. In
 suggestions, type to find a command and press Enter to change what follows it. The keys are shown at the bottom. `foreshell stats` shows how many keystrokes you've saved, and what to teach it.
+
+### What's already there
+
+These are offered even if you've never used them. What you did use comes first.
+
+| Type | To get |
+|---|---|
+| `cd ` | Folders, the ones that changed last first |
+| `cat `, `vim `, `cp ` and others | Files and folders. After any other command, type a path with a `/` |
+| `make ` | The targets in the Makefile. foreshell reads the file and never runs `make` for this |
+| `npm run `, `pnpm run `, `yarn run `, `bun run ` | The scripts in `package.json` |
+| `ssh `, `scp `, `sftp `, `rsync ` | The hosts in `~/.ssh/config` |
+| `git switch `, `git merge `, `git rebase ` and others | Branches |
+| `git push `, `git pull `, `git fetch ` | Remotes, then branches |
+| `git add `, `git diff ` | Changed files, and new ones for `git add` |
+
+In zsh, `↓` lists up to 20 and scrolls. When you accept a folder with a `/` at the end, it goes on with what's in it.
+In bash 4 or newer, press `→` after typing the start. bash 3.2 can't show these.
 
 ### Suggestions
 
@@ -272,6 +292,8 @@ variable that you name with `--key-env`.
 * **Never stored:** commands that start with a space, loops and scripts typed over several lines, and commands
   that look like they contain a password, token or key. No filter catches everything, so start a
   private command with a space.
+* **Read while you type, never stored:** the names of files, git branches, remotes and changed files, the targets in
+  a Makefile, the scripts in `package.json`, and the host names in `~/.ssh/config`.
 * **Your shell history** is read when you install, unless you add `--no-import`. `all-tabs` also picks up new
   commands from that file.
 * **Delete:** `foreshell forget "text"` deletes matching commands, and `foreshell uninstall --purge`
@@ -317,6 +339,8 @@ than imported history, where commands from different tabs can be mixed together.
 * *Names carry over.* After `mkdir api` and `cd api`, making `web` suggests `cd web`. `git add F` is followed by
   `git commit -m "<message>"`, written from what's staged, in your own style.
 * *Once could be chance.* If the arguments are uncertain, foreshell can offer just the common part, like `npm run`.
+* *What's there but new to you.* Files, branches, targets and hosts are read when you type a command that takes
+  them (`src/names.rs`). They're escaped, so a strange file name can't run anything.
 * *Only what works here.* `cd`, `cat`, `npm run` and a few others are left out when the folder, file or script
   isn't there.
 * *It forgets.* Old uses fade, and branches you don't come back to are dropped.
@@ -347,7 +371,7 @@ python3 -m venv .venv && .venv/bin/pip install pyte      # end-to-end tests: a r
 Set `FORESHELL_HOME=/tmp/fs` to run a copy with its own data.
 
 In `src/`: `shellparse.rs` (lexer, names that carry over), `tree.rs` (counts, and the steps that pick), `here.rs` (what
-works in this folder), `links.rs` (what you set), `starters.rs` (common commands), `eval.rs` (measuring),
+works in this folder), `names.rs` (files, branches, targets and hosts to complete), `links.rs` (what you set), `starters.rs` (common commands), `eval.rs` (measuring),
 `engine.rs` (what to offer), `daemon.rs` (socket server), `providers.rs` (AI models), `msggen.rs` (commit messages), `store.rs` (history), `know.rs` (reading history, export and import),
 `stats.rs`, `menu.rs` (settings and suggestions in the terminal), `setup.rs` and `check.rs` (installing), `main.rs` (command
 line). The plugins are in `shell/`, and `apple/helper.swift` connects to Apple's model.

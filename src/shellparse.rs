@@ -177,6 +177,11 @@ pub fn commands(raw: &str) -> Vec<String> {
     if quote.is_some() || !cur.trim().is_empty() || out.iter().any(block) { vec![] } else { out }
 }
 
+/// The words of a command from its program on: without `sudo` and `A=b`.
+pub fn without_prefix(toks: &[Tok]) -> &[Tok] {
+    &toks[toks.iter().take_while(|t| is_assignment(&t.value) || PREFIX_WORDS.contains(&t.value.as_str())).count()..]
+}
+
 /// The command's verb: the program, plus the sub-command for tools that have them.
 pub fn head(s: &str) -> String {
     let toks = lex(s);

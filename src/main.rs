@@ -9,6 +9,7 @@ mod know;
 mod links;
 mod menu;
 mod msggen;
+mod names;
 mod providers;
 mod settings;
 mod setup;
@@ -389,6 +390,7 @@ fn predict(home: &Home, q: Value) -> Done {
             Some("ai") => "written by the AI".into(),
             Some("common") => "a common command".into(),
             Some("program") => "installed here".into(),
+            Some("here") => "it's there".into(),
             _ => text(&x["why"]) + &share,
         };
         say!("{}. {}  {}", i + 1, c("1", &text(&x["cmd"])), c("2", &format!("[{why}]")));
