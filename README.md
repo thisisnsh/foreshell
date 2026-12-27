@@ -19,8 +19,6 @@ with zsh and bash, in the terminal you already use.
 
 ---
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
-
 ## Install
 
 ```sh
@@ -36,8 +34,6 @@ brew install thisisnsh/tap/foreshell && foreshell install
 Open a new tab and start typing. Run `foreshell` any time to check the setup and see your keys.
 
 ---
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## It knows what comes next
 
@@ -84,8 +80,6 @@ And it completes what's around you, even if you never typed it before:
 
 ---
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
-
 ## How it understands you
 
 There is no foreshell server. All the intelligence is local, on your device.
@@ -113,8 +107,6 @@ foreshell never 'rm -rf ...'
 [Teaching and patterns](docs/suggestions.md)
 
 ---
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## GenAI, on device or in the cloud
 
@@ -148,8 +140,6 @@ foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense, und
 
 ---
 
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
-
 ## Let your agent teach you
 
 Paste this into Claude Code, Codex, Cursor or another agent. It explains the keys, the patterns and the settings,
@@ -163,8 +153,6 @@ history or change anything unless I ask.
 ```
 
 ---
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## Commands
 
@@ -184,8 +172,6 @@ history or change anything unless I ask.
 [settings](docs/settings.md) · [versions and uninstall](docs/install.md) · [how it works](docs/how-it-works.md)
 
 ---
-
-<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## Contributing
 
