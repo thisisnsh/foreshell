@@ -17,7 +17,7 @@ It starts working before you even type.</p>
 **Free, fast and built from machine learning first principles to run on your device.** It works on macOS and Linux,
 with zsh and bash, in the terminal you already use.
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
@@ -35,7 +35,7 @@ brew install thisisnsh/tap/foreshell && foreshell install
 
 Open a new tab and start typing. Run `foreshell` any time to check the setup and see your keys.
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
@@ -61,26 +61,28 @@ Open a new tab and start typing. Run `foreshell` any time to check the setup and
 
 It carries names from one command into the next, even the first time you use them:
 
-| You just ran | You type | foreshell offers |
-|---|---|---|
-| `git clone git@github.com:you/shop.git` | `c` | `cd shop` |
-| `docker compose build` | `d` | `docker compose up -d` |
-| `npm install` | `n` | `npm run dev` |
-| `kubectl rollout restart deploy/api` | `k` | `kubectl rollout status deploy/api` |
+<table>
+<tr><th align="left" width="420">You just ran</th><th align="left" width="120">You type</th><th align="left" width="460">foreshell offers</th></tr>
+<tr><td><code>git clone git@github.com:you/shop.git</code></td><td><code>c</code></td><td><code>cd shop</code></td></tr>
+<tr><td><code>docker compose build</code></td><td><code>d</code></td><td><code>docker compose up -d</code></td></tr>
+<tr><td><code>npm install</code></td><td><code>n</code></td><td><code>npm run dev</code></td></tr>
+<tr><td><code>kubectl rollout restart deploy/api</code></td><td><code>k</code></td><td><code>kubectl rollout status deploy/api</code></td></tr>
+</table>
 
 And it completes what's around you, even if you never typed it before:
 
-| You type | foreshell offers |
-|---|---|
-| `cd `, `vim `, `cp ` | Folders and files |
-| `git switch `, `git push `, `git add ` | Branches, remotes and changed files |
-| `npm run `, `make ` | The scripts and targets in this project |
-| `ssh `, `scp ` | The hosts you've set up |
-| `claude --resume `, `codex resume ` | Your recent sessions in this folder |
+<table>
+<tr><th align="left" width="400">You type</th><th align="left" width="600">foreshell offers</th></tr>
+<tr><td><code>cd </code>, <code>vim </code>, <code>cp </code></td><td>Folders and files</td></tr>
+<tr><td><code>git switch </code>, <code>git push </code>, <code>git add </code></td><td>Branches, remotes and changed files</td></tr>
+<tr><td><code>npm run </code>, <code>make </code></td><td>The scripts and targets in this project</td></tr>
+<tr><td><code>ssh </code>, <code>scp </code></td><td>The hosts you've set up</td></tr>
+<tr><td><code>claude --resume </code>, <code>codex resume </code></td><td>Your recent sessions in this folder</td></tr>
+</table>
 
 [Everything it completes](docs/usage.md#what-it-completes)
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
@@ -110,7 +112,7 @@ foreshell never 'rm -rf ...'
 
 [Teaching and patterns](docs/suggestions.md)
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
@@ -123,10 +125,11 @@ foreshell never 'rm -rf ...'
 GenAI is an optional extra that writes things for you. On a Mac with Apple Intelligence it works from the start, and
 you can turn it off with `foreshell settings ai off`. You choose where it runs:
 
-| Where | What you can use |
-|---|---|
-| **On device** | Apple's model on your Mac, Ollama, LM Studio, or your own command |
-| **In the cloud** | Any server you trust that speaks the OpenAI API. foreshell asks you before it sends anything |
+<table>
+<tr><th align="left" width="400">Where</th><th align="left" width="600">What you can use</th></tr>
+<tr><td><b>On device</b></td><td>Apple's model on your Mac, Ollama, LM Studio, or your own command</td></tr>
+<tr><td><b>In the cloud</b></td><td>Any server you trust that speaks the OpenAI API. foreshell asks you before it sends anything</td></tr>
+</table>
 
 ```sh
 foreshell settings ai ollama qwen2.5-coder:1.5b
@@ -143,7 +146,7 @@ foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense, und
 
 [Choose a model](docs/settings.md#ai-commit-messages)
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
@@ -159,27 +162,28 @@ suggestions with foreshell never, and commit messages in my style. Give me examp
 history or change anything unless I ask.
 ```
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `foreshell` | Check the setup and see your keys |
-| `foreshell suggestions` | See and change what it suggests |
-| `foreshell teach` | Teach it what comes after a command |
-| `foreshell never 'rm -rf ...'` | Never suggest this |
-| `foreshell settings` | Change anything, including the AI |
-| `foreshell stats` | See how much typing you've saved |
-| `foreshell update` | Get the latest release |
-| `foreshell uninstall` | Remove it from your shell |
+<table>
+<tr><th align="left" width="400">Command</th><th align="left" width="600">What it does</th></tr>
+<tr><td><code>foreshell</code></td><td>Check the setup and see your keys</td></tr>
+<tr><td><code>foreshell suggestions</code></td><td>See and change what it suggests</td></tr>
+<tr><td><code>foreshell teach</code></td><td>Teach it what comes after a command</td></tr>
+<tr><td><code>foreshell never 'rm -rf ...'</code></td><td>Never suggest this</td></tr>
+<tr><td><code>foreshell settings</code></td><td>Change anything, including the AI</td></tr>
+<tr><td><code>foreshell stats</code></td><td>See how much typing you've saved</td></tr>
+<tr><td><code>foreshell update</code></td><td>Get the latest release</td></tr>
+<tr><td><code>foreshell uninstall</code></td><td>Remove it from your shell</td></tr>
+</table>
 
 **Learn more:** [keys and all commands](docs/usage.md) · [suggestions](docs/suggestions.md) ·
 [settings](docs/settings.md) · [versions and uninstall](docs/install.md) · [how it works](docs/how-it-works.md)
 
-<br>
+---
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
