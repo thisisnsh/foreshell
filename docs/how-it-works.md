@@ -10,6 +10,10 @@
 
 Code: [`src/core/tree.rs`](../src/core/tree.rs)
 
+This is machine learning from first principles: a small language model whose words are whole commands. It learns
+the odds of the next command from the ones before it, a little more with each one you run. It's written from
+scratch in Rust with no machine learning library, so it needs no GPU, no model to download and no server.
+
 The tree combines what follows your last one, two or three commands with what follows a similar
 command, recent habits and common follow-ups. A sequence seen only once has little influence.
 Newer observations count more. Commands from live tabs provide more reliable sequence information

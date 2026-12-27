@@ -1,22 +1,22 @@
 <!-- title: foreshell and your privacy -->
-<!-- description: What foreshell stores, what it never stores, when anything leaves your computer, and how to delete it. -->
+<!-- description: What foreshell stores, what it never stores, when anything leaves your device, and how to delete it. -->
 <!-- head: Privacy | foreshell reads your commands to do its job. Here is what it keeps, where, and how to delete it. -->
 <section id="privacy-short"><h2>The short version</h2>
-<ul><li>What it learns is stored on your computer, in <code>~/.foreshell</code>.</li><li>There is no account, no tracking and no foreshell server.</li><li>foreshell keeps your command history local. Code you've staged with git leaves your computer only if you choose an AI model that runs somewhere else.</li></ul></section>
+<ul><li>What it learns is stored on your device, in <code>~/.foreshell</code>.</li><li>There is no account, no tracking and no foreshell server.</li><li>foreshell keeps your command history local. Code you've staged with git leaves your device only if you choose an AI model that runs somewhere else.</li></ul></section>
 <section id="privacy-stored"><h2>What it stores</h2>
 <p>For each command: the text, the folder it ran in, when it ran, how long it took and whether it failed. It doesn't store what commands print.</p>
 <p>It reads your shell history when you install it, to know what you usually run. To leave it alone, use <code>foreshell install --no-import</code>. New commands are picked up from that file, so that it also learns from tabs without foreshell. To turn that off, run <code>foreshell settings all-tabs off</code>.</p>
 <p>While you type, it reads names to complete: files, git branches, remotes and changed files, the targets in a Makefile, the scripts in <code>package.json</code>, and the host names in <code>~/.ssh/config</code>. It doesn't store them. A command you run with one is stored like any other.</p>
-<p>It also keeps your settings and the suggestions you set, how often its suggestions helped, and which ones you dismissed. Other users of your computer can't open the folder.</p></section>
+<p>It also keeps your settings and the suggestions you set, how often its suggestions helped, and which ones you dismissed. Other users of your device can't open the folder.</p></section>
 <section id="privacy-never"><h2>What it never stores</h2>
 <ul><li>Commands that start with a space</li><li>Loops and scripts typed over several lines</li><li>Commands that look like they contain a password, token or key, such as <code>--password</code>, <code>API_TOKEN=</code>, AWS keys, or a login inside a web address</li></ul>
 <p>No filter catches everything. If a command contains something private, start it with a space.</p></section>
-<section id="privacy-leaves"><h2>What can leave your computer</h2>
+<section id="privacy-leaves"><h2>What can leave your device</h2>
 <table class="stack"><thead><tr><th>If you use</th><th>What is sent</th></tr></thead><tbody>
-<tr><td>No AI model</td><td>Nothing</td></tr><tr><td>Apple's on-device model, or a model on your computer</td><td>Nothing</td></tr>
+<tr><td>No AI model</td><td>Nothing</td></tr><tr><td>Apple's on-device model, or a model on your device</td><td>Nothing</td></tr>
 <tr><td>An AI server somewhere else</td><td>Changes you've staged with git, and the names of those files, when a commit could be next. foreshell asks you before it starts.</td></tr></tbody></table>
 <p>The AI only writes commit messages, so staged changes are all it ever sees. Files like <code>.env</code> and lines that look like they contain a password, token or key are left out.</p>
-<p>A separate coding agent has its own privacy settings. The <a href="llms.txt">training steps</a> ask it to filter history locally. Only use an agent you trust with local files.</p>
+<p>If you ask a coding agent about foreshell, that agent has its own privacy settings. Only use one you trust with local files.</p>
 <p><a href="help.html#help-bug">foreshell report</a> opens a GitHub link containing the foreshell version, OS, architecture and any title you supply. It leaves out your history, settings and logs. You decide whether to submit the issue.</p></section>
 <section id="privacy-delete"><h2>Delete it</h2>
 <div class="code"><pre># every recorded command that contains this text

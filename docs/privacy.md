@@ -1,6 +1,6 @@
 # Privacy
 
-* What foreshell learns is stored on your computer, in `~/.foreshell`, which other users can't open.
+* What foreshell learns is stored on your device, in `~/.foreshell`, which other users can't open.
 * There is no account, no tracking and no foreshell server.
 * Your command history stays local. A separate coding agent has its own privacy settings.
 
@@ -18,7 +18,7 @@ in a Makefile, the scripts in `package.json`, and the host names in `~/.ssh/conf
 up new commands from that file.
 
 **The AI** only sees changes you've staged with git, and the names of those files. With Apple's model, or a model
-on your computer, they stay there. If you choose a server somewhere else, it receives them when a commit could be
+on your device, they stay there. If you choose a server somewhere else, it receives them when a commit could be
 next. Files like `.env` and lines that look like they contain a password, token or key are left out.
 
 **Live lookups** for Docker, GitHub, Kubernetes and Terraform are [off by default](settings.md#live-lookups). When

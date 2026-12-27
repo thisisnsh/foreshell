@@ -1,6 +1,9 @@
 <!-- title: Use foreshell -->
 <!-- description: Keys, settings, suggestions, AI models and commands for foreshell. -->
 <!-- head: Usage | Type as you always do. When the grey text is what you want, press&nbsp;→. -->
+<section id="usage-learn"><h2>Let your agent teach you</h2>
+<p>Paste this into Claude Code, Codex, Cursor or another agent. It explains the keys, the patterns and the settings, one step at a time.</p>
+<div class="code"><pre class="wrap">{{learn}}</pre><button type="button">Copy</button></div></section>
 <section id="usage-keys"><h2>Keys</h2>
 <table class="stack"><thead><tr><th>Shell</th><th>You see</th><th>Accept</th><th>More options</th></tr></thead><tbody>
 <tr><td>zsh</td><td>Grey text after the cursor as you type</td><td><kbd>→</kbd> <kbd>End</kbd> <kbd>Ctrl-F</kbd></td><td><kbd>↓</kbd> <kbd>↑</kbd></td></tr>
@@ -17,7 +20,7 @@
 <tr><td class="m">make</td><td>The targets in the Makefile. foreshell reads the file and never runs <code>make</code> for this.</td></tr>
 <tr><td class="m">npm run</td><td>The scripts in <code>package.json</code>. Also for pnpm, yarn and bun.</td></tr>
 <tr><td class="m">ssh, scp …</td><td>The hosts in <code>~/.ssh/config</code></td></tr>
-<tr><td class="m">claude --resume, codex resume, codex fork</td><td>Recent session IDs for this folder. <a href="https://github.com/thisisnsh/foreshell/blob/main/docs/usage.md#resume-the-session-from-this-tab">Optional hooks</a> put the current tab's session first.</td></tr>
+<tr><td class="m">claude --resume, codex resume, codex fork</td><td>Recent session IDs for this folder. <a href="https://github.com/thisisnsh/foreshell#resume-the-session-from-this-tab">Optional hooks</a> put the current tab's session first.</td></tr>
 <tr><td class="m">aws --profile, brew info, tmux attach -t</td><td>Configured profiles, installed packages and local sessions</td></tr>
 <tr><td class="m">git switch, merge …</td><td>Branches</td></tr>
 <tr><td class="m">git push, pull, fetch</td><td>Remotes, then branches</td></tr>
@@ -32,7 +35,7 @@ foreshell stats</pre><button type="button">Copy</button></div>
 <section id="usage-suggestions"><h2>Suggestions</h2>
 <p>A suggestion says “after this command, offer that one”. foreshell learns them by itself, starting from common ones and your shell history, and you can add your own.</p>
 <p>If you often create a file and then read it, foreshell can learn <code>touch {file}</code> → <code>cat {file}</code>. After <code>touch notes</code>, it can offer <code>cat notes</code> even if you've never used that name. The name can carry over past a quick <code>ls</code> or <code>pwd</code> in the same tab. It keeps meaningful choices like <code>make test</code> and <code>npm run build</code> distinct. This works with AI off.</p>
-<p>Foreshell can also learn <code>touch {file}</code> → <code>rm {file}</code> and <code>mkdir {dir}</code> → <code>rmdir {dir}</code>. Review suggestions before accepting them, including commands that can delete or overwrite files.</p>
+<p>foreshell can also learn <code>touch {file}</code> → <code>rm {file}</code> and <code>mkdir {dir}</code> → <code>rmdir {dir}</code>. Review suggestions before accepting them, including commands that can delete or overwrite files.</p>
 <p>To hide suggestions and keep your history, use <code>foreshell never</code>. The list starts empty. An exact command hides just that command. A separate <code>...</code> matches zero or more words, so <code>foreshell never 'rm ...'</code> hides <code>rm</code> and its arguments while leaving <code>rmdir</code> visible. Run <code>foreshell never list</code> to see the numbers and <code>foreshell never remove 1</code> to restore the first entry.</p>
 <div class="code"><pre>foreshell suggestions
 foreshell teach
@@ -51,11 +54,7 @@ foreshell suggestions remove 'git add ...' 'git status'</pre><button type="butto
 <p>To delete one, press <kbd>Backspace</kbd> on it in the menu. It only comes back if you run it there twice again. <i>Remove all of these</i> clears everything after a command.</p></section>
 <section id="usage-pick"><h2>How it picks one</h2>
 <p>foreshell combines recent habits with what usually comes after your last few commands. A pattern seen only once has little influence. Your current tab, folder, package and repository matter, along with whether the last command succeeded.</p>
-<p>Choosing another option or dismissing a suggestion helps next time. When several choices share a beginning, you might see just that part, like <code>npm run</code>.</p></section>
-<section id="usage-retrain"><h2>Retrain with an agent</h2>
-<p>When your habits change, check <code>foreshell stats</code> for commands you still type by hand. You can ask a coding agent you trust with local files to look for gaps and teach new patterns.</p>
-<div class="code"><pre class="wrap">Follow the training steps at https://foreshell.dev/llms.txt on my existing install. Look for recent patterns I still type by hand. Work locally and never run or share my history. Keep my preferences and removals. Use foreshell teach with templates only for new gaps. Compare the same foreshell predict checks before and after, report any regressions and remind me how to use foreshell report.</pre><button type="button">Copy</button></div>
-<p>The comparison counts how often the expected command came first on the examples tested. Check <code>foreshell stats</code> after a few days to see how much typing you've actually saved.</p>
+<p>Choosing another option or dismissing a suggestion helps next time. When several choices share a beginning, you might see just that part, like <code>npm run</code>.</p>
 <p>With at least 50 recorded commands, <code>foreshell eval</code> replays your history and scores the newest 20% by default. Add <code>--with-taught</code> to include your current rules throughout the replay. That can overstate gains if you learned the rules from those same commands.</p></section>
 <section id="usage-move"><h2>Export and import suggestions</h2>
 <div class="code"><pre>foreshell suggestions export my-suggestions.json
@@ -87,7 +86,7 @@ foreshell settings ai server http://localhost:1234/v1 --model NAME
 # back to Apple's, or no AI at all
 foreshell settings ai apple
 foreshell settings ai off</pre><button type="button">Copy</button></div>
-<p>A model is saved only if it answers a test question. If you choose a server that isn't on your computer, foreshell tells you what it will receive and asks first.</p></section>
+<p>A model is saved only if it answers a test question. If you choose a server that isn't on your device, foreshell tells you what it will receive and asks first.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
 <tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell teach</td><td>Teach a follow-up</td></tr><tr><td class="m">foreshell update [VERSION]</td><td>Install the latest or a specific version</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr>

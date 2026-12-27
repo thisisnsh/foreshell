@@ -23,7 +23,7 @@ typing, so it shows the next command before you type.
 
 ## What it completes
 
-foreshell can suggest names you've never used. It combines what's on your computer with your history and any
+foreshell can suggest names you've never used. It combines what's on your device with your history and any
 rules you've taught it.
 
 | Type | To get |
@@ -37,7 +37,7 @@ rules you've taught it.
 | `git push `, `git pull `, `git fetch ` | Remotes, then branches |
 | `git add `, `git diff ` | Changed files, and new ones for `git add` |
 | `mv `, `cp `, `ln ` | Existing sources and destinations, including files that could be overwritten. Multiple sources require a directory |
-| `claude --resume `, `claude -r ` | Claude sessions in this project, most recently modified first |
+| `claude --resume `, `claude -r ` | Claude sessions in this project, most recently modified first. [Put this tab's session first](../README.md#resume-the-session-from-this-tab) |
 | `codex resume `, `codex fork ` | Recent interactive sessions in this directory and `--last`. Use `--all ` to include other directories |
 | `cargo run --bin `, `--example `, `-p ` | Binaries, examples and workspace packages from offline Cargo metadata |
 | `brew info `, `aws --profile `, `tmux attach -t ` | Installed packages, configured profiles and tmux sessions |
@@ -47,31 +47,6 @@ In zsh, `↓` lists up to 20 and scrolls. When you accept a folder with a `/` at
 in it. In bash 4 or newer, press `→` after typing the start. bash 3.2 can't show these.
 
 Docker, GitHub, Kubernetes and Terraform names are [off by default](settings.md#live-lookups).
-
-## Resume the session from this tab
-
-After `claude --resume ` or `codex resume `, foreshell can put the last session from the current tab first.
-Add a [Claude SessionStart hook](https://code.claude.com/docs/en/hooks) in `~/.claude/settings.json`
-or a [Codex SessionStart hook](https://developers.openai.com/codex/hooks/) in `~/.codex/hooks.json`.
-Merge this example into existing hooks. Use `foreshell session-hook codex` for Codex.
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {"hooks": [{"type": "command", "command": "foreshell session-hook claude"}]}
-    ]
-  }
-}
-```
-
-The shell plugins export `FORESHELL_TAB`, and the hook passes the session ID and working directory to the local
-background process. Tab preferences last until it restarts.
-
-Without the hook, foreshell still finds sessions by folder. It uses Claude project filenames and modification
-times, or a read-only query of Codex's local threads database. These formats can change across versions. The
-results are kept in memory. Commands you run go through the usual history filters. Flags you used before,
-including permission bypass flags, can appear in suggestions.
 
 ## Commands
 

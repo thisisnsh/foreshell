@@ -5,7 +5,7 @@ from pathlib import Path
 
 HERE = Path(__file__).parent
 PAGES = ["index", "install", "usage", "privacy", "help"]
-# Pages for people who search for something. They are in the footer and the sitemap, not in the menu.
+# Pages for people who search for something. They are on the guides page and in the sitemap, not in the menu.
 GUIDES = {
     "best-terminal-autocomplete": "Terminal autocomplete tools",
     "fig-alternative": "Fig alternatives",
@@ -18,15 +18,15 @@ GUIDES = {
     "zsh-autosuggestions-not-working": "Fix zsh-autosuggestions",
     "benchmark": "Benchmark",
 }
-HUB = "best-terminal-autocomplete"
-NEXT = {"install": "Next: install foreshell", HUB: "Next: compare the tools", "usage": "Next: learn the keys", "privacy": "Next: what it stores", "help": "Next: fix a problem", "index": "Back to the start"}
+ALL = [*PAGES, "guides", *GUIDES]
+NEXT = {"install": "Next: install foreshell", "usage": "Next: learn the keys", "privacy": "Next: your privacy", "help": "Next: fix a problem", "index": "Back to the start", "guides": "Next: more guides"}
 GITHUB = "https://github.com/thisisnsh/foreshell"
 INSTALL = "curl -fsSL https://foreshell.dev/install.sh | sh"
 BREW = "brew install thisisnsh/tap/foreshell && foreshell install"
-AGENT = ("Read https://foreshell.dev/llms.txt. Show me what will change, then install and check foreshell. "
-         "Follow the training steps to find repeated patterns in my history locally. Never run or share "
-         "my history. Use foreshell teach with templates for missed patterns. Compare the same foreshell predict checks "
-         "before and after. Show me the results, keys, basic commands and how to report a bug.")
+LEARN = ("Read https://foreshell.dev/llms.txt and teach me how to use foreshell. Ask which shell and tools I use, "
+         "then go one short step at a time: the keys, what it completes, teaching it patterns with foreshell teach, "
+         "hiding suggestions with foreshell never, and commit messages in my style. Give me examples I can paste. "
+         "Don't read my history or change anything unless I ask.")
 
 # 16x16 pixel picture: '#' solid, '+' ghost
 ART = {
@@ -112,13 +112,14 @@ def load(name):
     src = (HERE / "pages" / f"{name}.html").read_text()
     meta = dict(re.findall(r"<!-- (\w+): (.*?) -->\n", src))
     body = re.sub(r"<!-- \w+: .*? -->\n", "", src).replace("{{install}}", INSTALL).replace("{{brew}}", BREW)
-    body = body.replace("{{agent}}", html.escape(AGENT))
-    body = body.replace("{{guides}}", "<ul>" + "".join(f'<li><a href="{g}.html">{t}</a></li>' for g, t in GUIDES.items() if g != name) + "</ul>")
+    body = body.replace("{{learn}}", html.escape(LEARN, quote=False))
+    # {{guides}} lists all the others, {{guides a b}} just those
+    body = re.sub(r"{{guides(.*?)}}", lambda m: "<ul>" + "".join(f'<li><a href="{g}.html">{GUIDES[g]}</a></li>' for g in m[1].split() or GUIDES if g != name) + "</ul>", body)
     if "head" in meta:
         h, p = (s.strip() for s in meta["head"].split(" | "))
         toc = "".join(f'<a href="#{i}">{t}</a>' for i, t in re.findall(r'<section id="([\w-]+)"><h2>(.*?)</h2>', body))
         kind = " guide" if name in GUIDES else ""
-        after = PAGES[(PAGES.index(name) + 1) % len(PAGES)] if name in PAGES else "install" if name == HUB else HUB
+        after = PAGES[(PAGES.index(name) + 1) % len(PAGES)] if name in PAGES else "install" if name == "guides" else "guides"
         more = f'<a class="next" href="{after}.html">{NEXT[after]}<span aria-hidden="true">→</span></a>'
         body = (f'<div class="page{kind} black"><div class="in"><div><h1>{h}</h1><p>{p}</p></div><canvas class="shell" aria-hidden="true"></canvas></div></div>'
                 f'<div class="fade"></div><div class="doc white"><div class="in"><div class="toc" role="navigation" aria-label="On this page">{toc}</div><div class="body">{body}{more}</div></div></div><div class="fade up"></div>')
@@ -131,9 +132,7 @@ def header(cur):
     return f'<a class="skip" href="#main">Skip to content</a><header class="black"><div class="in"><a class="logo" href="index.html">{art("logo")}foreshell</a><nav aria-label="Main">{nav}</nav></div></header>'
 
 
-LINKS = "".join(f'<a href="{g}.html">{t}</a>' for g, t in GUIDES.items())
-FOOT = (f'<footer class="black"><div class="in"><div class="links"><p>Open source, GPL-3.0 license</p><a href="{GITHUB}">Source code</a><a href="{GITHUB}/issues">Report a problem</a><a href="llms.txt">llms.txt</a><a href="privacy.html">Privacy</a></div>'
-        f'<nav class="links" aria-label="Guides"><p>Guides</p>{LINKS}</nav>'
+FOOT = (f'<footer class="black"><div class="in"><div class="links"><p>Open source, GPL-3.0 license</p><a href="{GITHUB}">Source code</a><a href="{GITHUB}/issues">Report a problem</a><a href="guides.html">Guides</a><a href="llms.txt">llms.txt</a><a href="privacy.html">Privacy</a></div>'
         '<div class="word" aria-hidden="true">fore<i class="cur">s</i><span class="g">hell</span></div></div></footer>')
 CSS, JS = (HERE / "style.css").read_text(), (HERE / "site.js").read_text()
 
@@ -155,9 +154,9 @@ def build(out):
     shutil.copy(HERE.parent / "install.sh", out)
     shutil.copy(HERE / "benchmark.py", out)
     (out / "sitemap.xml").write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
-                                     + "".join(f"  <url><loc>{address(n)}</loc></url>\n" for n in [*PAGES, *GUIDES]) + "</urlset>\n")
+                                     + "".join(f"  <url><loc>{address(n)}</loc></url>\n" for n in ALL) + "</urlset>\n")
     (out / "robots.txt").write_text("User-agent: *\nAllow: /\n\nSitemap: https://foreshell.dev/sitemap.xml\n")
-    for n in [*PAGES, *GUIDES]:
+    for n in ALL:
         meta, body = load(n)
         e = lambda k: html.escape(meta[k])
         url = address(n)
@@ -168,7 +167,7 @@ def review(out):
     css = re.sub(r"url\(((?:fonts|img)/[\w./-]+)\)", lambda m: "url(data:%s;base64,%s)" % (
         "font/woff2" if "fonts" in m[1] else "image/png", base64.b64encode(IMG[m[1]] if m[1] in IMG else (HERE / m[1]).read_bytes()).decode()), CSS)
     fix = lambda s: re.sub(r'href="llms.txt"', 'href="https://foreshell.dev/llms.txt"', re.sub(r'href="([\w-]+)\.html(?:#([\w-]+))?"', lambda m: f'href="#{m[2] or m[1]}"', s))
-    mains = "".join(f'<main data-page="{n}">\n{fix(load(n)[1])}</main>' for n in [*PAGES, *GUIDES])
+    mains = "".join(f'<main data-page="{n}">\n{fix(load(n)[1])}</main>' for n in ALL)
     route = """
 { const pages = [...document.querySelectorAll('main[data-page]')];
   const go = () => { const id = location.hash.slice(1), t = pages.find(m => m.dataset.page === id) || document.getElementById(id) || pages[0], p = t.closest('main') || pages[0];
@@ -176,7 +175,7 @@ def review(out):
     document.querySelectorAll('header nav a').forEach(a => a.toggleAttribute('aria-current', a.getAttribute('href') === '#' + p.dataset.page));
     t === p ? scrollTo(0, 0) : t.scrollIntoView(); };
   addEventListener('hashchange', go); go(); }"""
-    out.write_text('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>foreshell website</title><meta name="claude:search" content="Draft of the foreshell.dev website for review: home, install, usage, privacy and help pages for a terminal tool that predicts your next command. Black and white with a pixel nautilus shell and a demo terminal you can play with. Also called landing page, docs site or mockup."><meta name="viewport" content="width=device-width,initial-scale=1">'
+    out.write_text('<!DOCTYPE html>\n<html lang="en"><head><meta charset="utf-8"><title>foreshell website</title><meta name="claude:search" content="Draft of the foreshell.dev website for review: home, install, usage, privacy and help pages for a terminal tool that predicts your next command. Black and white with a pixel nautilus shell. Also called landing page, docs site or mockup."><meta name="viewport" content="width=device-width,initial-scale=1">'
                    f'<style>{css}</style></head>\n<body>{fix(header(""))}{mains}{fix(FOOT)}<script>{JS}{route}</script></body></html>\n')
 
 

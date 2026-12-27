@@ -2,7 +2,7 @@
 <!-- description: How to install, try, update and remove foreshell on macOS and Linux. -->
 <!-- head: Install | One command on macOS or Linux. You can try it in a sandbox first, and undo everything later. -->
 <section id="install-run"><h2>Install</h2>
-<div class="code"><pre>{{install}}</pre><button type="button">Copy</button></div>
+<div class="code"><pre class="wrap">{{install}}</pre><button type="button">Copy</button></div>
 <p>When it finishes, open a new tab and start typing. The end of the output should look something like this:</p>
 <div class="code"><pre class="out">foreshell is ready
 
@@ -12,16 +12,12 @@
 ✓  AI           Apple's model, on this Mac</pre></div>
 <p>AI can be off and everything else still works. If a line shows ✗, the step that fixes it is printed next to it.</p></section>
 <section id="install-brew"><h2>With Homebrew</h2>
-<div class="code"><pre>{{brew}}</pre><button type="button">Copy</button></div>
+<div class="code"><pre class="wrap">{{brew}}</pre><button type="button">Copy</button></div>
 <p>The last command sets up your shell.</p></section>
 <section id="install-needs"><h2>What you need</h2>
 <ul><li>macOS or Linux</li><li>zsh 5.3 or newer, or bash 3.2 or newer</li></ul>
 <p>Nothing else. foreshell is a single program.</p>
 <p>It works in any terminal app, including Terminal, iTerm2, Ghostty, Alacritty, kitty and the one in VS Code. To use it over SSH, install it on the machine you connect to.</p></section>
-<section id="install-agent"><h2>Install and train with an agent</h2>
-<p>foreshell learns on its own. A coding agent can look for patterns it still misses and teach a few extra suggestions. Paste this into Claude Code, Codex, Cursor or another agent you trust with local files.</p>
-<div class="code"><pre class="wrap">{{agent}}</pre><button type="button">Copy</button></div>
-<p>The <a href="llms.txt">training steps</a> ask the agent to filter history locally and count how often the right command comes first on the same examples before and after. Already installed? <a href="usage.html#usage-retrain">Use the retraining prompt</a>.</p></section>
 <section id="install-changes"><h2>What the installer does</h2>
 <ol><li>Puts the program in <code>~/.foreshell/bin</code>, with a link to it in <code>~/.local/bin</code>. Homebrew keeps it in its own folder instead.</li><li>Adds a short, marked block to <code>~/.zshrc</code>, or to your bash startup files.</li><li>Starts a small background process that answers your shell.</li></ol>
 <p>It also reads your shell history, to know what you usually run. To leave the history alone, install with Homebrew and run <code>foreshell install --no-import</code>.</p>

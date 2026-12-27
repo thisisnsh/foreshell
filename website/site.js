@@ -43,6 +43,10 @@ requestAnimationFrame(live);
 
 // ---- the headline is a suggestion too: → takes it
 const hero = $('.hero h1');
+if (hero) document.addEventListener('keydown', e => {
+  if (e.key !== 'ArrowRight' || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || document.activeElement !== document.body || !seen(hero) || hero.classList.contains('took')) return;
+  e.preventDefault(); hero.classList.add('took');
+});
 
 // ---- under it, one letter after another command: what ran, what is typed, what foreshell adds
 const up = $('.next-up');
@@ -60,74 +64,11 @@ if (up) {
   }, 60);
 }
 
-// ---- the demo: what foreshell suggests after each of these commands, and why
-const demo = $('.demo');
-if (demo) {
-  const STEPS = [
-    { typed: 'c', opts: [['cd shop', 99]], why: 'You just cloned it, so it fills in the folder name.' },
-    { typed: 'vim l', opts: [['vim login.js', 99]], why: 'You never typed this name. The file is in the folder.' },
-    { typed: 'git a', opts: [['git add .', 85]], why: 'It finishes what you started typing.' },
-    { typed: 'g', opts: [['git commit -m "Fixed the login redirect"', 80], ['git status', 20]], why: 'AI read the change you staged and wrote the message.', out: '[main] Fixed the login redirect' },
-    { typed: 'g', opts: [['git push', 60], ['git status', 40]], why: 'Pushing often follows a commit, but not always, so it is less sure.' },
-    { typed: 'npm in', opts: [['npm install', 85]], why: 'It finishes what you started typing.' },
-    { typed: 'n', opts: [['npm run dev', 99]], why: 'The packages are in place, so the app can start.' },
-  ];
-  const screen = $('.screen', demo), list = $('.mind ol', demo), why = $('.why', demo), [bA, bM, bR] = all('button', demo);
-  let i, pick, full, log, auto = !still.matches, wait = 0;
-  const el = (tag, cls, ...kids) => { const e = document.createElement(tag); e.className = cls; e.append(...kids); return e; };
-  const where = n => n < 1 ? '~ $ ' : '~/shop $ ', over = () => i >= STEPS.length;
-  function show() {
-    const now = el('div', '', where(i)), step = STEPS[i];
-    if (over()) now.append(el('i', 'cur', ' '));
-    else {
-      const typed = step.typed || '', cmd = step.opts[pick][0];
-      full ? now.append(cmd, el('i', 'cur', ' ')) : now.append(typed, el('i', 'cur', cmd[typed.length]), el('span', 'g', cmd.slice(typed.length + 1)));
-    }
-    screen.replaceChildren(...log.map(([t, c]) => el('div', c, t)), now);
-    while (screen.scrollHeight > screen.clientHeight && screen.children.length > 1) screen.firstChild.remove();
-    list.replaceChildren(...(over() ? [] : step.opts.map(([c, n], k) => {
-      const bar = el('span', 'bar'); bar.style.width = n + '%'; bar.style.width = `round(down, ${n}%, 12px)`;
-      return el('li', k === pick ? 'on' : '', c, bar);
-    })));
-    why.textContent = over() ? 'That was a whole session, and you barely had to type.' : pick ? 'Not its first choice. If you run it, foreshell learns from that.' : step.why;
-    bA.disabled = over() || full; bM.disabled = over() || full || step.opts.length < 2; bR.disabled = !over() && !full;
-    bA.classList.toggle('on', !bA.disabled); bR.classList.toggle('on', !bR.disabled);
-    bR.lastChild.textContent = over() ? 'Start over' : 'Run';
-  }
-  const start = (from = 0) => {
-    i = pick = 0; full = false; log = [['~ $ git clone git@github.com:you/shop.git', '']];
-    while (i < from) { log.push([where(i) + STEPS[i].opts[0][0], '']); if (STEPS[i].out) log.push([STEPS[i].out, 'g']); i++; }
-    show();
-  };
-  const accept = () => { if (!over() && !full) { full = true; show(); } };
-  const more = () => { if (!over() && !full && STEPS[i].opts.length > 1) { pick = (pick + 1) % STEPS[i].opts.length; show(); } };
-  const run = () => {
-    if (over()) return start();
-    if (!full) return;
-    log.push([where(i) + STEPS[i].opts[pick][0], '']);
-    if (!pick) { if (STEPS[i].out) log.push([STEPS[i].out, 'g']); i++; }   // after another option, this step is still to do
-    pick = 0; full = false; show();
-  };
-  const mine = f => () => { auto = false; f(); };
-  bA.onclick = mine(accept); bM.onclick = mine(more); bR.onclick = mine(run);
-  document.addEventListener('keydown', e => {
-    const f = document.activeElement, inside = demo.contains(f);
-    if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || !(inside || f === document.body)) return;
-    if (!inside && e.key === 'ArrowRight' && seen(hero) && !hero.classList.contains('took')) { hero.classList.add('took'); return; }
-    if (!inside && !seen(demo)) return;
-    const act = { ArrowRight: accept, ArrowDown: inside && more, Enter: f.tagName !== 'BUTTON' && run }[e.key];
-    if (act) { e.preventDefault(); mine(act)(); }
-  });
-  start(3);  // open in the middle of a session
-  // plays by itself once, while you can see it, until you take over
-  setInterval(() => { if (auto && !over() && seen(demo) && ++wait > 1) full ? (run(), wait = 0) : accept(); }, 1100);
-}
-
 // ---- copy buttons, table labels on phones, where you are on the page
 const copy = async (b, node) => {
   const was = b.textContent;
   try { await navigator.clipboard.writeText(node.textContent.trim()); b.textContent = 'Copied'; }
-  catch { getSelection().selectAllChildren(node); b.textContent = 'Selected'; }
+  catch { node.hidden = false; getSelection().selectAllChildren(node); b.textContent = 'Selected'; }
   setTimeout(() => b.textContent = was, 1600);
 };
 for (const b of all('.code button')) b.onclick = () => copy(b, $('pre', b.parentNode));

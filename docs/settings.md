@@ -48,7 +48,7 @@ foreshell settings ai on                                              # what you
 ```
 
 A model is saved only if it answers a test question. If you choose a server that isn't on your
-computer, foreshell tells you what it will receive and asks first. API keys stay in an environment
+device, foreshell tells you what it will receive and asks first. API keys stay in an environment
 variable that you name with `--key-env`.
 
 ## Live lookups

@@ -1,6 +1,6 @@
 # foreshell
 
-> foreshell predicts the user's next terminal command and shows it as grey text in zsh as they type, or on the line when → is pressed in bash. It learns from the commands they run, on their computer. Open source, GPL-3.0 license.
+> foreshell predicts the user's next terminal command and shows it as grey text in zsh as they type, or on the line when → is pressed in bash. It works from where they are and what they are doing, and learns on their device. Free and open source, GPL-3.0 license.
 
 ## Install
 
@@ -31,6 +31,25 @@ What it changes:
 
 Then run `foreshell`. If the command isn't found, use `~/.foreshell/bin/foreshell`. A ✗ needs fixing and the next step is printed with it. A ○ is optional, usually AI, and the rest works without it. The user must open a new tab to start using it.
 
+## Teach the user
+
+Do this when asked to explain or teach foreshell. It needs no access to their history, and nothing has to change. If foreshell isn't installed, offer the install steps above and wait for a yes.
+
+1. Ask which shell and tools they use. `foreshell` shows the setup and the keys for this shell. `foreshell --help` lists the commands of the installed version. Go one short step at a time and let them try each one.
+2. **Keys.** Start with accepting a suggestion and seeing more options. They differ by shell, see Use below.
+3. **What it does without setup.** After `mkdir api`, type `c` for `cd api`. After `docker build -t shop .`, type `d` for `docker run --rm -it shop`. `git switch ` offers branches, `npm run ` scripts and `claude --resume ` recent sessions in this folder.
+4. **Patterns.** `foreshell teach FIRST NEXT` means "after FIRST, offer NEXT". Always put both in single quotes. Pick examples from the tools they named:
+   - `{name}` is one argument, reused in NEXT: `foreshell teach 'cp {from} {to}' 'diff {from} {to}'`
+   - `{user}/{repo}` matches parts of one argument, `{files...}` one or more arguments, and `{{a}}` a literal `{a}`
+   - `...` is anything or nothing, in FIRST only: `foreshell teach 'git add ...' 'git status'`
+   - `{message}` in NEXT is a commit message made from the names of the staged files
+   - `{ai: how to write it}` in NEXT is a commit message written by the AI, only as the message of a `git commit`: `foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense}"'`
+5. **Check it.** `foreshell predict d --after 'docker build -t shop .'` shows what it would suggest and why, without running anything.
+6. **Correct it.** `foreshell never 'rm -rf ...'` hides suggestions and keeps history. `foreshell suggestions remove` deletes a follow-up. `foreshell forget TEXT` deletes recorded commands, so ask first.
+7. **Make it theirs.** `foreshell settings` for the look, the keys and the AI, `foreshell stats` for the typing saved and what to teach next, and `foreshell report` for bugs.
+
+Optional: after `claude --resume ` or `codex resume `, it can put the session from the current terminal tab first. That needs a SessionStart hook, described at https://github.com/thisisnsh/foreshell#resume-the-session-from-this-tab. Without it, sessions in the folder are offered newest first.
+
 ## Training steps
 
 Only do this when asked to train or retrain. For retraining, keep the existing install and focus on recent misses. foreshell already learns automatically. There is no need to run `train`, import history again, change settings or enable AI.
@@ -55,14 +74,14 @@ Only do this when asked to train or retrain. For retraining, keep the existing i
 - `foreshell teach 'mkdir {a}' 'cd {a}'` teaches a suggestion. With no arguments it opens a form.
 - `foreshell suggestions` shows read-only scores. Press Enter on an option to prefer it or clear the preference. Use `foreshell suggestions prefer 'git add ...' 'git diff --cached'` or `foreshell suggestions unprefer 'git add ...'` in scripts.
 - `foreshell suggestions remove 'git add ...' 'git status'` deletes one. It only comes back if the user runs it there twice again.
-- `foreshell suggestions export FILE` and `foreshell suggestions import FILE` move suggestions between computers.
+- `foreshell suggestions export FILE` and `foreshell suggestions import FILE` move suggestions between devices.
 - `foreshell report` opens a GitHub bug draft for the user to review and submit. `foreshell report --print` prints the link instead. It includes the version, OS, architecture and optional title. Leave private details out.
 - `foreshell settings ai ollama MODEL` chooses an AI model, which only writes commit messages, from the changes the user staged. `foreshell settings ai off` turns AI off.
 - `foreshell uninstall` removes it from the shell. Adding `--purge` also deletes everything it learned, so ask the user first.
 
 ## Privacy
 
-foreshell keeps command history on the computer. Changes the user staged with git leave it only if they choose an AI server that runs somewhere else. foreshell asks before it starts. Do not answer that question for the user.
+foreshell keeps command history on the device. Changes the user staged with git leave it only if they choose an AI server that runs somewhere else. foreshell asks before it starts. Do not answer that question for the user.
 
 ## Pages
 
@@ -70,4 +89,5 @@ foreshell keeps command history on the computer. Changes the user staged with gi
 - [Usage](https://foreshell.dev/usage.html): keys, suggestions, settings, AI models and commands
 - [Privacy](https://foreshell.dev/privacy.html): what is stored, what never is, and how to delete it
 - [Help](https://foreshell.dev/help.html): fixes for common problems
+- [Guides](https://foreshell.dev/guides.html): comparing tools, shell setup and AI in the terminal
 - [Source code](https://github.com/thisisnsh/foreshell)
