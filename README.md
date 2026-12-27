@@ -17,6 +17,10 @@ It starts working before you even type.</p>
 **Free, fast and built from machine learning first principles to run on your device.** It works on macOS and Linux,
 with zsh and bash, in the terminal you already use.
 
+<br>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
+
 ## Install
 
 ```sh
@@ -30,6 +34,10 @@ brew install thisisnsh/tap/foreshell && foreshell install
 ```
 
 Open a new tab and start typing. Run `foreshell` any time to check the setup and see your keys.
+
+<br>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## It knows what comes next
 
@@ -72,6 +80,10 @@ And it completes what's around you, even if you never typed it before:
 
 [Everything it completes](docs/usage.md#what-it-completes)
 
+<br>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
+
 ## How it understands you
 
 There is no foreshell server. All the intelligence is local, on your device.
@@ -98,10 +110,18 @@ foreshell never 'rm -rf ...'
 
 [Teaching and patterns](docs/suggestions.md)
 
-## AI, on device or in the cloud
+<br>
 
-foreshell can use AI to write things for you. It's optional, and suggestions work without it. On a Mac with Apple
-Intelligence it works from the start. You choose where it runs:
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
+
+## GenAI, on device or in the cloud
+
+> [!NOTE]
+> foreshell doesn't need GenAI to work. We built its algorithm from machine learning first principles, so every
+> suggestion is worked out on your device, for free. [How it works](docs/how-it-works.md)
+
+GenAI is an optional extra that writes things for you. On a Mac with Apple Intelligence it works from the start, and
+you can turn it off with `foreshell settings ai off`. You choose where it runs:
 
 | Where | What you can use |
 |---|---|
@@ -123,6 +143,10 @@ foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense, und
 
 [Choose a model](docs/settings.md#ai-commit-messages)
 
+<br>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
+
 ## Let your agent teach you
 
 Paste this into Claude Code, Codex, Cursor or another agent. It explains the keys, the patterns and the settings,
@@ -134,6 +158,10 @@ go one short step at a time: the keys, what it completes, teaching it patterns w
 suggestions with foreshell never, and commit messages in my style. Give me examples I can paste. Don't read my
 history or change anything unless I ask.
 ```
+
+<br>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## Commands
 
@@ -150,6 +178,10 @@ history or change anything unless I ask.
 
 **Learn more:** [keys and all commands](docs/usage.md) · [suggestions](docs/suggestions.md) ·
 [settings](docs/settings.md) · [versions and uninstall](docs/install.md) · [how it works](docs/how-it-works.md)
+
+<br>
+
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/fade-dark.png"><img src="docs/fade-light.png" width="100%" alt=""></picture>
 
 ## Contributing
 
