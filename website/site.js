@@ -48,22 +48,6 @@ if (hero) document.addEventListener('keydown', e => {
   e.preventDefault(); hero.classList.add('took');
 });
 
-// ---- under it, one letter after another command: what ran, what is typed, what foreshell adds
-const up = $('.next-up');
-if (up) {
-  const PAIRS = [['docker build -t shop .', 'docker run --rm -it shop'], ['git add .', 'git commit -m "Fixed the login redirect"'],
-    ['git clone git@github.com:you/shop.git', 'cd shop'], ['kubectl rollout restart deploy/api', 'kubectl rollout status deploy/api']];
-  const [ran, next] = up.children, put = (tag, cls, text) => { const e = document.createElement(tag); e.className = cls; e.textContent = text; return e; };
-  let n = 0, step = 30;   // starts with the first one complete
-  setInterval(() => {
-    if (still.matches || document.hidden || !seen(up)) return;
-    if (++step > 75) { step = 0; n = (n + 1) % PAIRS.length; }
-    const [a, b] = PAIRS[n], shown = Math.max(0, step - 14) * 2;   // the letter first, then the rest lights up
-    ran.textContent = '$ ' + a;
-    next.replaceChildren('$ ' + (step > 7 ? b[0] : ''), put('i', 'cur', shown ? b[1] : ' '), put('span', 'g', b.slice(2, 1 + shown)));
-  }, 60);
-}
-
 // ---- copy buttons, table labels on phones, where you are on the page
 const copy = async (b, node) => {
   const was = b.textContent;

@@ -3,8 +3,8 @@
 <h1 align="center">foreshell</h1>
 
 <p align="center"><b>Your next command, already typed.</b><br>
-foreshell works out what you need from where you are and what you are doing.<br>
-Nothing else in your terminal is this smart.</p>
+foreshell suggests your next command from where you are, what you just did and what you're likely to do next.<br>
+It starts working before you even type.</p>
 
 <p align="center">
 <a href="https://foreshell.dev">Website</a> ·
@@ -13,8 +13,6 @@ Nothing else in your terminal is this smart.</p>
 <a href="docs/privacy.md">Privacy</a> ·
 <a href="#support">Support</a>
 </p>
-
-<p align="center"><img src="docs/demo.gif" width="100%" alt="A terminal session. After git clone, typing c shows cd shop in grey. The right arrow accepts it and Enter runs it. The same happens for vim login.js, git add, a commit message and git push."></p>
 
 **Free, fast and built from machine learning first principles to run on your device.** It works on macOS and Linux,
 with zsh and bash, in the terminal you already use.
@@ -76,13 +74,15 @@ And it completes what's around you, even if you never typed it before:
 
 ## How it understands you
 
+There is no foreshell server. All the intelligence is local, on your device.
+
 * **What you just did.** The last few commands say a lot about the next one.
 * **Where you are.** Every project has its own routine, and it learns each one.
 * **What you do often.** It starts from your shell history and learns from every tab. Newer habits count for more.
 * **What you turn down.** Pick something else and it adjusts for next time.
 
 Behind it is a small model of what you run, written from scratch for this one job. It learns as you work, with no
-GPU, no model to download and no server. [How it works](docs/how-it-works.md)
+GPU and no model to download. [How it works](docs/how-it-works.md)
 
 You can also just tell it. Say you always log in to a server after copying a file there:
 
@@ -98,22 +98,10 @@ foreshell never 'rm -rf ...'
 
 [Teaching and patterns](docs/suggestions.md)
 
-## What it learns stays with you
-
-There is no foreshell server. All the intelligence is local, on the device.
-
-| | |
-|---|---|
-| **Commands you run** | Stay on your device |
-| **Passwords and keys** | Filtered out |
-| **What commands print** | Never read |
-| **Account and tracking** | None |
-| **Artificial intelligence** | Optional, on device and private, cloud ready |
-
 ## AI that writes your commit messages
 
-Suggestions don't need AI. It has one job today: run `git add`, type `g`, and the commit message is there, written
-from the changes you staged. Tell it how you like them:
+Suggestions don't need AI. It's optional, on device and private, and cloud ready. It has one job today: run
+`git add`, type `g`, and the commit message is there, written from the changes you staged. Tell it how you like them:
 
 ```sh
 foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense, under 50 characters}"'
