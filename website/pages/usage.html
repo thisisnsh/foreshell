@@ -20,7 +20,7 @@
 <tr><td class="m">make</td><td>The targets in the Makefile. foreshell reads the file and never runs <code>make</code> for this.</td></tr>
 <tr><td class="m">npm run</td><td>The scripts in <code>package.json</code>. Also for pnpm, yarn and bun.</td></tr>
 <tr><td class="m">ssh, scp …</td><td>The hosts in <code>~/.ssh/config</code></td></tr>
-<tr><td class="m">claude --resume, codex resume, codex fork</td><td>Recent session IDs for this folder. <a href="https://github.com/thisisnsh/foreshell#resume-the-session-from-this-tab">Optional hooks</a> put the current tab's session first.</td></tr>
+<tr><td class="m">claude --resume, codex resume, codex fork</td><td>Recent session IDs for this folder. <a href="#usage-sessions">An optional hook</a> puts the current tab's session first.</td></tr>
 <tr><td class="m">aws --profile, brew info, tmux attach -t</td><td>Configured profiles, installed packages and local sessions</td></tr>
 <tr><td class="m">git switch, merge …</td><td>Branches</td></tr>
 <tr><td class="m">git push, pull, fetch</td><td>Remotes, then branches</td></tr>
@@ -87,6 +87,19 @@ foreshell settings ai server http://localhost:1234/v1 --model NAME
 foreshell settings ai apple
 foreshell settings ai off</pre><button type="button">Copy</button></div>
 <p>A model is saved only if it answers a test question. If you choose a server that isn't on your device, foreshell tells you what it will receive and asks first.</p></section>
+<section id="usage-sessions"><h2>Claude and Codex in several tabs</h2>
+<p>An advanced, optional setup for when you run several Claude or Codex sessions in the same folder. It tells foreshell which tab each session is in, so <code>claude --resume</code> and <code>codex resume</code> suggest the one from the tab you're in.</p>
+<p><b>Without this,</b> foreshell suggests the most recent session in the folder, whichever tab it was in. The older ones are still under <kbd>↓</kbd> in zsh, or <kbd>→</kbd> again in bash 4 or newer.</p>
+<p>For Claude, add this <a href="https://code.claude.com/docs/en/hooks">hook</a> to <code>~/.claude/settings.json</code>, next to any you already have:</p>
+<div class="code"><pre>{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "foreshell session-hook claude"}]}
+    ]
+  }
+}</pre><button type="button">Copy</button></div>
+<p>For Codex, add the same to <code>~/.codex/hooks.json</code>, with <code>foreshell session-hook codex</code> as the command. See <a href="https://developers.openai.com/codex/hooks/">Codex hooks</a>.</p>
+<p>It works for sessions you start after adding it, and everything stays on your device. When foreshell's background process restarts, you get the most recent session again until the next one starts.</p></section>
 <section id="usage-commands"><h2>All commands</h2>
 <table class="stack"><thead><tr><th>Command</th><th></th></tr></thead><tbody>
 <tr><td class="m">foreshell</td><td>Shows what works, how to fix the rest and how to use it</td></tr><tr><td class="m">foreshell settings</td><td>Shows or changes everything, including the AI model</td></tr><tr><td class="m">foreshell suggestions</td><td>Shows or changes what is suggested after each command</td></tr><tr><td class="m">foreshell teach</td><td>Teach a follow-up</td></tr><tr><td class="m">foreshell update [VERSION]</td><td>Install the latest or a specific version</td></tr><tr><td class="m">foreshell predict --after "git add ."</td><td>What it would suggest, and why</td></tr><tr><td class="m">foreshell stats</td><td>Keystrokes saved, what to teach it and what you use most</td></tr>

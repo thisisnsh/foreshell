@@ -37,7 +37,7 @@ rules you've taught it.
 | `git push `, `git pull `, `git fetch ` | Remotes, then branches |
 | `git add `, `git diff ` | Changed files, and new ones for `git add` |
 | `mv `, `cp `, `ln ` | Existing sources and destinations, including files that could be overwritten. Multiple sources require a directory |
-| `claude --resume `, `claude -r ` | Claude sessions in this project, most recently modified first. [Put this tab's session first](../README.md#resume-the-session-from-this-tab) |
+| `claude --resume `, `claude -r ` | Claude sessions in this project, most recently modified first. [Put this tab's session first](#claude-and-codex-in-several-tabs) |
 | `codex resume `, `codex fork ` | Recent interactive sessions in this directory and `--last`. Use `--all ` to include other directories |
 | `cargo run --bin `, `--example `, `-p ` | Binaries, examples and workspace packages from offline Cargo metadata |
 | `brew info `, `aws --profile `, `tmux attach -t ` | Installed packages, configured profiles and tmux sessions |
@@ -47,6 +47,35 @@ In zsh, `↓` lists up to 20 and scrolls. When you accept a folder with a `/` at
 in it. In bash 4 or newer, press `→` after typing the start. bash 3.2 can't show these.
 
 Docker, GitHub, Kubernetes and Terraform names are [off by default](settings.md#live-lookups).
+
+## Claude and Codex in several tabs
+
+An advanced, optional setup for when you run several Claude or Codex sessions in the same folder. It tells foreshell
+which tab each session is in, so `claude --resume ` and `codex resume ` suggest the one from the tab you're in.
+
+> **Without this,** foreshell suggests the most recent session in the folder, whichever tab it was in. The older ones
+> are still under `↓` in zsh, or `→` again in bash 4 or newer.
+
+For Claude, add this [hook](https://code.claude.com/docs/en/hooks) to `~/.claude/settings.json`, next to any you
+already have:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "foreshell session-hook claude"}]}
+    ]
+  }
+}
+```
+
+For Codex, add the same to `~/.codex/hooks.json`, with `foreshell session-hook codex` as the command
+([Codex hooks](https://developers.openai.com/codex/hooks/)).
+
+It works for sessions you start after adding it. The hook passes the session ID and folder to foreshell's background
+process, on your device. That process keeps them in memory, so after it restarts you get the most recent session
+again until the next one starts. Flags you used before, including ones that skip permissions, can appear in
+suggestions.
 
 ## Commands
 

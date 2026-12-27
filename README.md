@@ -98,19 +98,30 @@ foreshell never 'rm -rf ...'
 
 [Teaching and patterns](docs/suggestions.md)
 
-## AI that writes your commit messages
+## AI, on device or in the cloud
 
-Suggestions don't need AI. It's optional, on device and private, and cloud ready. It has one job today: run
-`git add`, type `g`, and the commit message is there, written from the changes you staged. Tell it how you like them:
+foreshell can use AI to write things for you. It's optional, and suggestions work without it. On a Mac with Apple
+Intelligence it works from the start. You choose where it runs:
+
+| Where | What you can use |
+|---|---|
+| **On device** | Apple's model on your Mac, Ollama, LM Studio, or your own command |
+| **In the cloud** | Any server you trust that speaks the OpenAI API. foreshell asks you before it sends anything |
+
+```sh
+foreshell settings ai ollama qwen2.5-coder:1.5b
+```
+
+**Commit messages come first.** Run `git add`, type `g`, and the message is there, written from the changes you
+staged. Tell it how you like them:
 
 ```sh
 foreshell teach 'git add ...' 'git commit -m "{ai: lowercase, present tense, under 50 characters}"'
 ```
 
-Use Apple's on-device model, Ollama, or any model you run or trust, in the cloud too. You can also turn it off.
-[Choose a model](docs/settings.md#ai-commit-messages)
+**More is on the way.** If you know what it should write next, [tell us](https://github.com/thisisnsh/foreshell/issues).
 
-If you know what it should write next, [tell us](https://github.com/thisisnsh/foreshell/issues).
+[Choose a model](docs/settings.md#ai-commit-messages)
 
 ## Let your agent teach you
 
@@ -139,29 +150,6 @@ history or change anything unless I ask.
 
 **Learn more:** [keys and all commands](docs/usage.md) · [suggestions](docs/suggestions.md) ·
 [settings](docs/settings.md) · [versions and uninstall](docs/install.md) · [how it works](docs/how-it-works.md)
-
-### Resume the session from this tab
-
-`claude --resume ` and `codex resume ` work without any setup: foreshell offers the sessions in this folder, newest
-first. If you keep several open in the same folder, a hook can put the one from this tab first. You add it once.
-
-For Claude, put this in `~/.claude/settings.json`, next to any
-[hooks](https://code.claude.com/docs/en/hooks) you already have. For Codex, put it in `~/.codex/hooks.json` with
-`foreshell session-hook codex` as the command ([Codex hooks](https://developers.openai.com/codex/hooks/)).
-
-```json
-{
-  "hooks": {
-    "SessionStart": [
-      {"hooks": [{"type": "command", "command": "foreshell session-hook claude"}]}
-    ]
-  }
-}
-```
-
-It tells foreshell which session belongs to which tab. foreshell remembers that until its background process
-restarts, and everything stays on the device. Flags you used before, including ones that skip permissions, can
-appear in suggestions.
 
 ## Contributing
 

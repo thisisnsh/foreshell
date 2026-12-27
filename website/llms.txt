@@ -48,7 +48,7 @@ Do this when asked to explain or teach foreshell. It needs no access to their hi
 6. **Correct it.** `foreshell never 'rm -rf ...'` hides suggestions and keeps history. `foreshell suggestions remove` deletes a follow-up. `foreshell forget TEXT` deletes recorded commands, so ask first.
 7. **Make it theirs.** `foreshell settings` for the look, the keys and the AI, `foreshell stats` for the typing saved and what to teach next, and `foreshell report` for bugs.
 
-Optional: after `claude --resume ` or `codex resume `, it can put the session from the current terminal tab first. That needs a SessionStart hook, described at https://github.com/thisisnsh/foreshell#resume-the-session-from-this-tab. Without it, sessions in the folder are offered newest first.
+Optional: after `claude --resume ` or `codex resume `, it can put the session from the current terminal tab first. That needs a SessionStart hook, described at https://foreshell.dev/usage.html#usage-sessions. Without it, sessions in the folder are offered newest first.
 
 ## Training steps
 
